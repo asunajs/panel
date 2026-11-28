@@ -55,9 +55,14 @@ declare module 'node:fs/promises' {
   export function mkdir(p: string, opts?: { recursive?: boolean }): Promise<any>;
   export function rm(p: string, opts?: { recursive?: boolean; force?: boolean }): Promise<void>;
   export function readdir(p: string, opts?: any): Promise<any[]>;
-  export function stat(p: string): Promise<{ isDirectory(): boolean; isFile(): boolean; size?: number }>;
+  export function stat(p: string): Promise<{ isDirectory(): boolean; isFile(): boolean; size?: number; mtimeMs?: number }>;
   export function rename(a: string, b: string): Promise<void>;
   export function chmod(p: string, mode: number): Promise<void>;
+  export function open(
+    p: string,
+    flags?: string,
+    mode?: number,
+  ): Promise<{ write(data: string): Promise<unknown>; close(): Promise<void> }>;
   const fsp: Record<string, unknown>;
   export default fsp;
 }
