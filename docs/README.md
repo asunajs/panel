@@ -62,6 +62,53 @@ node tools/bundle/build.mjs                   # 重写 vendor/llrt/bundle/js
 ⚠ `vendor/` 里有**一处本仓库补丁**（`llrt_process` 的环境变量初始化，见
 [api.md §7](api.md)）。重新 vendor 上游时必须重打：`grep -rn 'PANEL PATCH' vendor/`。
 
+## 代码地图
+
+### 宿主（`src/`）
+
+| 文件 | 干什么 |
+|---|---|
+| `main.rs` | 启动、参数、加载全部插件、按需加载的判定（`should_start_unloaded`） |
+| `web.rs` | 全部 HTTP：路由、鉴权中间件、插件 WebUI 反代、错误页（最长的文件） |
+| `scheduler.rs` | 单线程 actor：注册、派发、熔断、按需加载/唤醒/空闲卸载、任务表真源 |
+| `engine.rs` | LLRT 运行时封装：一次 invocation 一个 `AsyncRuntime`、CPU 预算、panic 转 `Err` |
+| `hostapi.rs` | 插件能 `import 'panel:host'` 到什么（全 async，清单见 [host-api.md](host-api.md)） |
+| `notify.rs` | 通知：渠道（13 种）+ 推送路线 + 发件箱退避 |
+| `db.rs` | SQLite actor（`Db::call`）：表结构、迁移、常用查询 |
+| `scripts.rs` | 脚本 = 第三方程序子进程（不进 JS 引擎），预算/回收 |
+| `migrate.rs` | 从 0.3.x（QuickJS）面板搬插件状态。本机已迁移完，代码留给还没搬的实例 |
+| 其余 | `auth` / `backup` / `install` / `upload` / `pluginfs` / `manifest` / `plan` / `cron` / `log` / `retention` / `outbound` / `ssrf` / `sync_bridge` / `alerts` / `disk` / `update` / `platform` … |
+
+### WebUI（`web/`）
+
+页面加载压缩产物 `panel.min.js` / `panel.min.css`（rolldown 打 JS + lightningcss 压 CSS，构建在
+`tools/web`）；源文件 `index.html` + `app.css` + `app.js`（视图渲染与轮询）+ `ui.js`（控件）+
+`schedule.js`（排程表单，可脱离浏览器测）+ `highlight.js`（极简高亮）+ `ui-kit.*`（插件作者样板页）。
+
+## 门禁（`scripts/`）
+
+`gate.sh` 一把跑完 16 道（`fast` 只跑不起面板的那几条）：`ui-check.mjs`、`ui-kit-check.mjs`、
+`check-docs.sh`、`check-pitfalls.sh`、`check-unsafe-budget.sh`、`check-web-build.sh`、
+`check-lazy-load.sh`、`check-wake.sh`、`check-catchup.sh`、`check-cron-owner.sh`、
+`check-task-delete.sh`、`check-token-change.sh`、`check-plugin-boundary.sh`、
+`check-plugin-style.mjs`、`check-css-tokens.py`、`deploy-daily.sh`（部署到 3030）。
+提交前至少：cargo test + ui-check + check-docs + check-pitfalls。
+
+## 本机实例与发版
+
+- `8787`：开发实例，无令牌只绑回环。`cargo build --release` 后可 `panel --replace` 热替换（PID 不变）。
+- `3030`：日常实例（`~/panel-3030`），部署用 `bash scripts/deploy-daily.sh`，起来后看 `/readyz`。
+  日志在库里的 `logs` 表（界面「日志」页），别去 grep 文件。
+- **发版前先跑 `bash scripts/pre-release.sh`**：查版本号三处一致、货架对得上、工作区干净。
+  发版是**三条线** —— 面板 tag、插件 tag、货架 `catalog.json`，前两条不会自动带动第三条
+  （已发生过两次「发版漏更新货架」）。
+- **更新日志分两份**：`CHANGELOG.md` 简版（一版一节、每条一行，只写用户能感知的变化，
+  它就是 Release 说明的来源）；[changelog-full.md](changelog-full.md) 完整版留档
+  （为什么这么改、踩了什么坑、哪条门禁盯着）。守卫条数/行号/内部重构不进简版。
+- 发版步骤：① 改 `Cargo.toml` 版本 ② 两份更新日志各加一段 ③ 把读数记进对应文档
+  ④ 提交 `release: <版本>（一句话）` ⑤ 确认后打 tag 并推（CI 出资产、发 Release）。
+- 读数会漂：文档不写死单测条数/文件行数，以命令实际输出为准。
+
 ## 文档索引
 
 > **两区**：`user/` 是给**装面板、用面板的人**看的（装、配、排障，按步骤能照抄）；
@@ -86,7 +133,7 @@ node tools/bundle/build.mjs                   # 重写 vendor/llrt/bundle/js
 
 | 文档 | 内容 |
 |---|---|
-| [HANDOFF.md](HANDOFF.md) | 接手说明：冷启动所需的自包含上下文 |
+| [../AGENTS.md](../AGENTS.md) | 会话协作规范：工程纪律、环境与 git、手机号泄露边界与占位规范 |
 | [plugin-contract.md](plugin-contract.md) | 插件契约：两个仓库、两条部署路径、十条铁律（唯一口径） |
 | [host-api.md](host-api.md) | host API：能力、限额、SSRF 门、日志脱敏 |
 | [plugins.md](plugins.md) | 插件生命周期、自带界面、上传规则、与旧面板的对照 |

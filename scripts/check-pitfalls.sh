@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 把 docs/HANDOFF.md §7 里「踩过的坑」变成跑得出来的守卫。
+# 把踩过的坑（pitfalls.md）变成跑得出来的守卫。
 #
 # 为什么要有它：那些坑写在文档里，读得到但不会有人主动逐条去查；
 # 能写成静态检查的就写成检查 —— 改坏了当场红，而不是等到线上发现限流是装饰品。
@@ -17,7 +17,7 @@ bad()  { printf '  \033[31m✗\033[0m %s\n' "$1"; FAIL=$((FAIL+1)); }
 # 命中数（剔除纯注释行）
 hits() { grep -rn "$1" "$2" 2>/dev/null | grep -vE "$CODE" | wc -l | tr -d ' '; }
 
-echo '坑的守卫（HANDOFF §7 + ui.md §7）'
+echo '坑的守卫（pitfalls.md + ui.md §7）'
 
 # §7.12 限流键必须按 IP：按 IP:端口分桶等于每个请求一个新桶，限流器变装饰
 if [ "$(grep -c 'SocketAddr' src/ratelimit.rs 2>/dev/null || true)" = "0" ]; then
@@ -76,7 +76,7 @@ fi
 # scripts.md（2026-11-14 起失效）：脚本改第三方子进程模型，不再占 JS 名额 ——
 # max_concurrent 的守卫随之退役；「不碰引擎」由下面 §102 的守卫接手。
 
-# HANDOFF §7.16：启动时要收尾僵尸 running 行
+# 启动时要收尾僵尸 running 行
 if grep -q 'reap_stale_runs' src/main.rs; then
   ok '启动时会收尾上次没跑完的运行记录（reap_stale_runs）'
 else

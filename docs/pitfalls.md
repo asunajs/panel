@@ -1,7 +1,7 @@
 # 踩过的坑（按踩到的顺序）
 
-> 这篇原来在 HANDOFF.md 的 §7，后来整段搬出来。把第 1–60 条（0.4 重写期的一次性坑）
-> 拆到 [handoff/pitfalls-0.4.md](handoff/pitfalls-0.4.md) —— 那篇是历史判据，这篇是现在还在守的东西。
+> 第 1–60 条（0.4 重写期的一次性坑）拆到了 [handoff/pitfalls-0.4.md](handoff/pitfalls-0.4.md)
+> —— 那篇是历史判据，这篇是现在还在守的东西。
 
 > 每条尽量配了守卫：scripts/check-pitfalls.sh 能静态查的都在那儿；查不了的写了怎么复现。
 

@@ -83,6 +83,15 @@ sqlite3 data/panel.db "SELECT started_at, task, status, error FROM runs \
 > 已删掉的：公式注入防护（`=` 开头垫单引号）。理由：这是**自己的**库、自己导出、自己用 Excel 打开，
 > 唯一的内容来源是自家插件；真要防，用 `sqlite3` 更没有这个问题。留个记号免得以后又当新发现。
 
+## 安全面与硬边界（逐条遵守）
+
+1. **只有一处安全面：令牌。** 插件是可信代码，不做 fs/dns jail（信任模型见
+   [plugins.md](plugins.md)，取舍见 [gaps.md](gaps.md) N1）。
+2. **写接口必须带 `x-panel: 1`**（挡跨站简单请求）；鉴权只走请求头，只有 `/plugins/*` 认 `?t=`。
+3. **机密不进响应**：渠道 secret 打码成 `@***`@ + `has_secret`；错误 `detail` 只进日志（见下节）。
+4. **凭据不外借**：转发给插件 handler 的请求头里剥掉 `cookie` / `authorization` / `x-panel-token`。
+5. 每条 `/api/*` 路由都被 `web_tests::every_api_route_requires_a_token` 盯着必须鉴权。
+
 ## 面板令牌
 
 三态：**已定**＝有一手读数 / **建议**＝未拍板 / **❓**＝未测（附测法）。
