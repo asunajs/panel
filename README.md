@@ -45,7 +45,7 @@ ARM64 的 Windows 走 x64 产物（系统自带 x64 模拟）。
 `panel service install` 直接建。
 
 > ⚠ Windows 版是较新的产物：装与启动的流程都验证过，但桌面细节（SmartScreen 提示、
-> 含空格路径等）还没在真机过一遍。遇到问题看 [docs/windows.md](docs/windows.md)。
+> 含空格路径等）尚未在真机验证。遇到问题看 [docs/windows.md](docs/windows.md)。
 
 ### 2. 运行
 

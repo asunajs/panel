@@ -25,7 +25,7 @@ declare module 'node:fs' {
   export function statSync(p: string): { isDirectory(): boolean; isFile(): boolean; mtimeMs?: number; size?: number; mode?: number };
   export function lstatSync(p: string): { isDirectory(): boolean; isFile(): boolean; mtimeMs?: number; size?: number; mode?: number };
   export function accessSync(p: string, mode?: number): void;
-  /** 存在性判断：Node 语义 —— **任何错误都返回 false，不抛**（第 253 轮面板补的）。 */
+  /** 存在性判断：Node 语义 —— **任何错误都返回 false，不抛**（面板补的）。 */
   export function existsSync(p: string): boolean;
   export function symlinkSync(target: string, path: string): void;
   export const constants: Record<string, number>;
@@ -165,7 +165,7 @@ declare function clearTimeout(handle: any): void;
 declare function setInterval(fn: (...args: any[]) => void, ms?: number, ...args: any[]): any;
 declare function clearInterval(handle: any): void;
 
-// ── WHATWG 压缩流（面板在第 254 轮补的；原生 flate2/brotli/zstd）──────
+// ── WHATWG 压缩流（面板补的；原生 flate2/brotli/zstd）──────
 declare class CompressionStream {
   constructor(format?: 'gzip' | 'deflate' | 'deflate-raw');
   readonly readable: ReadableStream<Uint8Array>;

@@ -178,7 +178,7 @@ for (const file of files) {
 // R8 原生对话框：插件里不许再用 confirm() / alert() / prompt()。
 //
 // 为什么：那是**浏览器自己的窗口** —— macOS 上跑到屏幕正中、和面板完全不是一个东西
-// （用户截图就是那块「localhost:3030 显示 …」），iframe 里还可能被浏览器直接拦掉。
+// （现象就是那块「localhost:3030 显示 …」），iframe 里还可能被浏览器直接拦掉。
 // 面板自己就不用了（自绘 askConfirm），插件现在也有：`PanelUI.confirm()` /
 // `PanelUI.prompt()`（都在 /ui.js 里，返回 Promise）。
 //

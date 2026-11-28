@@ -318,7 +318,7 @@ const HOOK_SRC = '(() => {' +
   '    window.__probeRuns.calls += 1;' +
   '    window.__probeRuns.rows.push(body ? body.children.length : -1);' +
   '    window.__probeRuns.at.push(Date.now());' +
-  '    // 真的重建了没有：第一行的节点身份变了才算（第 181 轮的去抖就是让它别变）' +
+  '    // 真的重建了没有：第一行的节点身份变了才算（去抖的目标就是让它别变）' +
   '    if (before && after && before !== after) window.__probeRuns.rebuilt += 1;' +
   '    return out;' +
   '  };' +
@@ -562,7 +562,7 @@ async function main() {
       const avg = rows.length ? (rows.reduce((a, b) => a + b, 0) / rows.length).toFixed(1) : '—';
       const uniq = [...new Set(rows)].join('/');
       console.log('    renderRuns 被调 ' + rr.calls + ' 次 · **真重建 ' + (rr.rebuilt || 0) + ' 次** · DOM 行数 ' + uniq +
-        '（调用后的行数，不是重建次数；第 181 轮的去抖就是让「调用 ≠ 重建」）');
+        '（调用后的行数，不是重建次数；去抖的目标就是让「调用 ≠ 重建」）');
     }
     return stage;
   }
@@ -712,7 +712,7 @@ async function main() {
     console.log('    切到运行记录页（可见行 ' + onRuns.runsRows + '）：挂载 ' + onRuns.elems +
       ' · 总节点 ' + fmt(onRuns.nodes) + '（GC 后 ' + fmt(onRunsGc.nodes) + '）');
     const perRowSafe = reproStage.perRow > 0 ? reproStage.perRow : 8.5;
-    console.log('    ⇒ 用户截图 112,681 节点 ≈ ' + Math.round((112681 - 2100) / perRowSafe) + ' 行被隐藏视图留着');
+    console.log('    ⇒ 实测样本 112,681 节点 ≈ ' + Math.round((112681 - 2100) / perRowSafe) + ' 行被隐藏视图留着');
   }
 
   // 判定

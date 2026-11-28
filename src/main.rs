@@ -558,7 +558,7 @@ async fn load_all(
         // 没有这一层，一个插件卡住 = 后面的插件永远不加载 + 启动永远不结束（实测）。
         // 60 秒对「读配置 + 建路由 + 打一次 API」足够宽；超时算加载失败，界面能看到原因。
         // 第一次见到这个插件 = 装它：这次注册的 cron 建议直接采纳（复制成生效计划）。
-        // 之后重载 / 重启都只更新建议，不动生效计划 —— 用户说了算。
+        // 之后重载 / 重启都只更新建议，不动生效计划 —— 生效计划以用户改动为准。
         let adopt = !known.contains_key(&name);
         let loaded = tokio::time::timeout(
             std::time::Duration::from_secs(60),

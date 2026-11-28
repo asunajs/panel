@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 醒晚了也必须跑（用户报「8 点没跑」）。
+# 醒晚了也必须跑（线上「8 点没跑」）。
 #
 # 按需加载的插件靠「到点前 N 分钟」唤醒。进程被冻结 / 机器休眠 / 唤醒卡住时，
 # 醒来那拍已经过期 —— 修之前这种拍会被**静默吃掉**：不跑、不记、next 顺延，
@@ -77,7 +77,7 @@ for _ in $(seq 1 30); do
   sleep 4
   if q "select count(*) from runs where plugin='cp'" | grep -q '^[1-9]'; then RAN=1; break; fi
 done
-[ "$RAN" = "1" ] && ok "醒晚了也补跑了一次（runs 里有记录）" || bad "丢拍：醒晚了没跑（这就是用户报的 8 点没跑）"
+[ "$RAN" = "1" ] && ok "醒晚了也补跑了一次（runs 里有记录）" || bad "丢拍：醒晚了没跑（这就是那次「8 点没跑」）"
 
 if q "select count(*) from logs where plugin='cp' and message like '%补跑%'" | grep -q '^[1-9]';
 then ok "日志写明了补跑（不是悄悄跑）"; else bad "补跑没有日志，用户还是看不出来"; fi

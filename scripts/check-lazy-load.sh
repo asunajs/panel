@@ -179,7 +179,7 @@ start
 [ "$(state_of uiface)" = "00" ] && ok "空闲窗口压到 1s：启动时 uiface 照常装（有界面）" || bad "uiface 启动状态不对：$(state_of uiface)"
 echo "    等一拍空闲检查（30s）…"
 sleep 34
-[ "$(state_of uiface)" = "01" ] && ok "有界面的插件闲着也会被卸载（第 188 轮放开）" || bad "界面插件没被空闲卸载：$(state_of uiface)"
+[ "$(state_of uiface)" = "01" ] && ok "有界面的插件闲着也会被卸载（对有界面插件放开的豁免已取消）" || bad "界面插件没被空闲卸载：$(state_of uiface)"
 ping2=$(curl -s -o /dev/null -w '%{http_code}' -b "$D/jar" -X POST -H 'content-type: application/json' \
   -H 'x-panel: 1' -d '{}' "http://127.0.0.1:$PORT/plugins/uiface/api/ping")
 [ "$ping2" = "200" ] && ok "空闲卸载之后再点界面：不是「插件未加载」，自动装回照常可用" || bad "空闲卸载后界面坏了：HTTP $ping2"
@@ -195,7 +195,7 @@ sleep 1
 [ "$(state_of uiface)" = "00" ] && ok "暂停前置：uiface 在内存里、已暂停" || bad "暂停前置不对：$(state_of uiface)"
 echo "    等一拍空闲检查（30s）…"
 sleep 34
-[ "$(state_of uiface)" = "01" ] && ok "暂停的插件闲着也会被卸载（第 189 轮放开）" || bad "暂停插件没被卸载：$(state_of uiface)"
+[ "$(state_of uiface)" = "01" ] && ok "暂停的插件闲着也会被卸载（暂停不再豁免于空闲卸载）" || bad "暂停插件没被卸载：$(state_of uiface)"
 stop
 
 echo ''

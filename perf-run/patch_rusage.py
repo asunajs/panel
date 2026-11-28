@@ -6,7 +6,7 @@ start = t.index('#[cfg(target_os = "macos")]\nfn resident_kb() -> u64 {')
 end = t.index('#[cfg(target_os = "macos")]\nfn resident_kb_basic() -> u64 {')
 new_impl = '''#[cfg(target_os = "macos")]
 fn resident_kb() -> u64 {
-    // 用 proc_pid_rusage(RUSAGE_INFO_V4).ri_phys_footprint —— 和 footprint(1)/我们的
+    // 用 proc_pid_rusage(RUSAGE_INFO_V4).ri_phys_footprint —— 和 footprint(1)/同文件旧
     // 采样器完全同一个口径。为什么不用 task_info：TASK_VM_INFO 的结构体随 SDK 增长，
     // 字段偏移一旦对不上就读到 0（实测看门狗一次都没触发，就是因为这个）。
     extern "C" {

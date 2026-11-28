@@ -189,7 +189,7 @@ async function main() {
   check('勾选态的画的是 SVG 勾', rc.checkedImg === true, rawCheck);
   check('未勾选态没有勾（只剩空框）', rc.offImg === 'none', rc.offImg);
   // 旧面板那套卡片/分区类名（.card-head / .card-actions / .section-head）：
-  // 0.4.0 一度**一个都没定义**，插件里标题、徽章和五个按钮挤成一坨（用户报「过于紧凑」）。
+  // 0.4.0 一度**一个都没定义**，插件里标题、徽章和五个按钮挤成一坨（反馈：「过于紧凑」）。
   const oldClasses = JSON.parse(await js(
     "(()=>{const d=document.createElement('div');d.innerHTML='<div class=\"card-head\"><div class=\"card-head-main\"></div><div class=\"card-actions\"></div></div><div class=\"section\"><div class=\"section-head\"></div></div>';" +
     "document.body.append(d);const head=getComputedStyle(d.querySelector('.card-head'));" +
@@ -268,10 +268,10 @@ async function main() {
     "new Promise((res)=>{const s=document.getElementById('d-sms');const i=s.querySelector('input');" +
     "i.value='138a';i.dispatchEvent(new Event('input',{bubbles:true}));" +
     "const half={v:s.value,dis:s.querySelector('.btn').disabled};" +
-    "i.value='13800000000';i.dispatchEvent(new Event('input',{bubbles:true}));" +
+    "i.value='13800013800';i.dispatchEvent(new Event('input',{bubbles:true}));" +
     "res(JSON.stringify({half,full:s.value,dis:s.querySelector('.btn').disabled}));})"
   ));
-  check('输入滤成数字 + 满 11 位才放开', gated.half.v === '138' && gated.half.dis === true && gated.full === '13800000000' && gated.dis === false, JSON.stringify(gated));
+  check('输入滤成数字 + 满 11 位才放开', gated.half.v === '138' && gated.half.dis === true && gated.full === '13800013800' && gated.dis === false, JSON.stringify(gated));
 
   // 点按钮派 send（请求归插件，demo.js 里假装发了 600ms）+ 在途时禁住防连点
   const sent = JSON.parse(await js(
@@ -280,7 +280,7 @@ async function main() {
     "s.querySelector('.btn').click();" +
     "setTimeout(()=>res(JSON.stringify({got,dis:s.querySelector('.btn').disabled})),120);})"
   ));
-  check('点行内按钮派 send + 请求在途时禁住防连点', sent.got === '13800000000' && sent.dis === true, JSON.stringify(sent));
+  check('点行内按钮派 send + 请求在途时禁住防连点', sent.got === '13800013800' && sent.dis === true, JSON.stringify(sent));
 
   await sleep(800); // 等 demo.js 的假发码（600ms）走完、startResend 起来
   const cd = JSON.parse(await js(
@@ -296,7 +296,7 @@ async function main() {
   check('stopResend 后回到「获取验证码」且按位数重新放开', restored.text === '获取验证码' && restored.dis === false, JSON.stringify(restored));
 
   // 同一列控件对齐
-  // 用户报的是「表单输入框没对齐」：手机号那格 358px、验证码那格 200px，左边还对不上。
+  // 回归场景：「表单输入框没对齐」：手机号那格 358px、验证码那格 200px，左边还对不上。
   // 根因不在插件 —— 面板给搜索框写的 `.field input { width: 200px }` 漏进了所有插件页，
   // 每个插件再各自写 `.field > .input{width:100%}` 去盖，补漏的那个就歪。
   // 现在排布归面板（/app.css「表单行 .field」），这条断言钉住它。
@@ -316,7 +316,7 @@ async function main() {
 
   // 确认 / 输入弹窗
   // 插件里到处是原生 confirm()/prompt() —— 那是**另一个窗口**，和面板完全不是一个东西
-  // （用户截图里就是 macOS 中间那块「localhost:3030 显示」）。面板自己就不用了，
+  // （macOS 上就是屏幕中间那块「localhost:3030 显示」）。面板自己就不用了，
   // 但插件一直没得用；这里把「插件也有自绘的确认框」钉住。
   const hasApi = JSON.parse(await js(
     "JSON.stringify({c:typeof PanelUI!=='undefined'&&typeof PanelUI.confirm==='function'," +
@@ -547,8 +547,8 @@ async function main() {
   check('p-log 迟到的旧行归位、屏上时间不倒流', logTs.join(',') === '1000,1500,2000,3000', logTs.join(','));
   check('p-log 实时帧补上 id 后不再重复画', (logRows.find((r) => r.text === 'C') || {}).id === '3', JSON.stringify(logRows));
   // PanelUI 的纯函数
-  const masks = await js(`[PanelUI.mask('13800138000',3,4), PanelUI.mask(''), PanelUI.mask('123456',3,4)]`);
-  check('PanelUI.mask：留头尾、空串不炸、短串原样', masks[0] === '138***8000' && masks[1] === '' && masks[2] === '123456', JSON.stringify(masks));
+  const masks = await js(`[PanelUI.mask('13800013800',3,4), PanelUI.mask(''), PanelUI.mask('123456',3,4)]`);
+  check('PanelUI.mask：留头尾、空串不炸、短串原样', masks[0] === '138***3800' && masks[1] === '' && masks[2] === '123456', JSON.stringify(masks));
 
   const escRes = await js(`[PanelUI.esc('<a href="x">&'), PanelUI.esc(null)]`);
   check('PanelUI.esc：尖括号/引号/& 都转、null 不炸', escRes[0] === '&lt;a href=&quot;x&quot;&gt;&amp;' && escRes[1] === '', JSON.stringify(escRes));

@@ -77,7 +77,7 @@ writeFileSync(path.join(plugins, 'seed.webui', 'index.html'), [
   '</head><body>',
   '<div class="page">',
   '  <h1>种子插件页</h1>',
-  '  <label class="field"><span>手机号</span><input class="input" type="text" value="13800000000" /></label>',
+  '  <label class="field"><span>手机号</span><input class="input" type="text" value="13800013800" /></label>',
   '  <label class="field"><span>备注</span><textarea class="input"></textarea></label>',
   '  <label class="field"><span>渠道</span><select class="input"><option>A</option></select></label>',
   '  <div class="row"><button class="btn btn-sm">立即执行</button><button class="btn btn-sm">取消</button></div>',

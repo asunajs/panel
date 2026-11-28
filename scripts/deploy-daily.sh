@@ -94,7 +94,7 @@ owner="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)"
 if [ -n "$owner" ]; then
   ocmd="$(ps -o command= -p "$owner" 2>/dev/null | head -1)"
   case "$ocmd" in
-    "$DEST/panel"*) ;; # 还是上一轮的自己，正常
+    "$DEST/panel"*) ;; # 还是上次部署的进程，正常
     *)
       echo "端口 $PORT 被别的进程占着：pid=$owner $ocmd" >&2
       echo "如果是 0.3.x 的旧面板（com.asunajs.panel），先停掉它的自启动：" >&2
@@ -176,7 +176,7 @@ while [ "$WAITED" -lt 300 ]; do
   # 直接报「没就绪」会让人去查本程序的日志，而日志里只有 EADDRINUSE。
   if [ -n "$BODY" ] && ! printf %s "$BODY" | grep -q '"failed_plugins"'; then
     o2="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)"
-    echo "❌ $PORT 上回的不是我们的 /readyz：pid=${o2:-?} $(ps -o command= -p "${o2:-0}" 2>/dev/null | head -1)" >&2
+    echo "❌ $PORT 上回的不是面板的 /readyz：pid=${o2:-?} $(ps -o command= -p "${o2:-0}" 2>/dev/null | head -1)" >&2
     echo "   多半是旧 0.3 面板抢了端口，见上面「旧 0.3 面板的 launchd job」那条。" >&2
     exit 1
   fi

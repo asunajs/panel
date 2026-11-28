@@ -66,15 +66,15 @@ iOS Safari 对 `font-size < 16px` 的 `input/select/textarea` 在**聚焦时自�
 
 | # | 问题 | 状态 |
 |---|---|---|
-| P1 | 输入控件 12–14px → iOS 聚焦放大整页 | ✅ 已修（≤720 全 16px） |
-| P2 | 插件页横向溢出（`.head-actions` 438px 撑到 454px） | ✅ 已修（换行 + 搜索框独占一行） |
-| P3 | 日志时间列溢出（64px 容器装 105px） | ✅ 已修（`auto` 列宽） |
-| P4 | 缺 `-webkit-text-size-adjust` | ✅ 已修 |
-| P5 | 触屏目标 26–38px | ✅ 已修（≥40px） |
-| P6 | 长文本只有 ellipsis、没有出口 | ⏳ 待做（列表 `title` + 详情页已能看到全文） |
-| G2 | mcloud 1355 行 CSS 只有 2 个断点（终端 / 兑换表） | ⏳ 待做（账号卡、表单、对话框） |
-| G3 | cmcc 有 3 档 grid，但只覆盖 `.grid` | ⏳ 待做 |
-| G5 | mcloud `.picker-panel` 固定 280px | ✅ 已修（`min(280px, 100vw - 24px)`） |
+| P1 | 输入控件 12–14px → iOS 聚焦放大整页 | 已修（≤720 全 16px） |
+| P2 | 插件页横向溢出（`.head-actions` 438px 撑到 454px） | 已修（换行 + 搜索框独占一行） |
+| P3 | 日志时间列溢出（64px 容器装 105px） | 已修（`auto` 列宽） |
+| P4 | 缺 `-webkit-text-size-adjust` | 已修 |
+| P5 | 触屏目标 26–38px | 已修（≥40px） |
+| P6 | 长文本只有 ellipsis、没有出口 | 待做（列表 `title` + 详情页已能看到全文） |
+| G2 | mcloud 1355 行 CSS 只有 2 个断点（终端 / 兑换表） | 待做（账号卡、表单、对话框） |
+| G3 | cmcc 有 3 档 grid，但只覆盖 `.grid` | 待做 |
+| G5 | mcloud `.picker-panel` 固定 280px | 已修（`min(280px, 100vw - 24px)`） |
 
 ## 五、插件侧（重要）
 

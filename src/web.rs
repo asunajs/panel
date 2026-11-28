@@ -301,7 +301,7 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        // 500 一定有编号：用户报「出错」时，一个编号能把日志精确到一行。
+        // 500 一定有编号：排查「出错」反馈时，一个编号能把日志精确到一行。
         let ref_id = if self.status.is_server_error() {
             Some(self.ref_id.clone().unwrap_or_else(new_ref_id))
         } else {
@@ -621,7 +621,7 @@ pub fn router(st: AppState) -> Router {
         .route("/api/plugins/install", post(plugins_install))
         .route("/api/plugins", post(plugin_create))
         .route("/api/plugins/{name}", axum::routing::delete(plugin_delete))
-        // 删插件前先看「它会留下什么数据」；删的时候可以选一并带走（第 274 轮）
+        // 删插件前先看「它会留下什么数据」；删的时候可以选一并带走
         .route("/api/plugins/{name}/data", get(api_plugin_data))
         .route("/api/plugins/{name}/source", get(plugin_source).put(plugin_save))
         .route(
@@ -1555,7 +1555,7 @@ fn presented_token(h: &HeaderMap) -> Option<String> {
 ///
 /// 用「一分钟窗口 + 计数」而不是令牌桶：这里要的是「一屏之内不被刷爆」，
 /// 精确平滑没有意义，简单到不会出错更重要。
-/// 同一来源、同一条错误在窗口内只记一条（用户报「日志流 401 反复刷 WARN」）。
+/// 同一来源、同一条错误在窗口内只记一条（线上「日志流 401 反复刷 WARN」）。
 ///
 /// 现场：一台**没登进来**的设备（手机 / 另一个浏览器）每几秒重连一次 SSE，每次都 401，
 /// 面板日志被同一行刷满，真告警反而看不见。这不是「面板出故障」，是同一件事重复了 N 次。
@@ -2010,7 +2010,7 @@ async fn api_state(State(st): State<AppState>) -> Result<Json<Value>, ApiError> 
     }
     let mut tasks = st.sched.tasks().await.map_err(internal)?;
     // 「跑过」= 历史累计（runs 表），不是 TaskView.runs 那个本进程计数 ——
-    // 后者在重启 / 插件重载后归零，界面上会「全是 0」（用户截图）。
+    // 后者在重启 / 插件重载后归零，界面上会「全是 0」。
     // 一次聚合覆盖全部任务；查不到就当 0，不该让 /api/state 因此失败。
     let totals = crate::runs::totals_by_task(&st.db).await.unwrap_or_default();
     for t in tasks.iter_mut() {
@@ -2204,7 +2204,7 @@ async fn reload_saved(st: &AppState, saved: &crate::upload::Saved) -> ReloadOutc
     let disabled = crate::db::plugin_disabled_names(&st.db).await;
     // 名字**由装的那一侧给**（`Saved::names`），不从文件路径反推。
     //
-    // 反推在两种形状下都推不对（第 270 轮）：
+    // 反推在两种形状下都推不对：
     //   · 收拢形状 `mgmusic/mgmusic.js` —— 顶层目录名是插件名，但第二个组件是
     //     `mgmusic.js` 而不是 `index.js`，旧代码一个名字都认不出来；
     //   · 一包多插件 `mcloud/mcloud-daily.js` —— 更认不出来。
@@ -4894,7 +4894,7 @@ async fn plugin_create(
     }
 }
 
-/// `GET /api/plugins/{name}/data` —— 删之前先看它会留下什么（第 274 轮）。
+/// `GET /api/plugins/{name}/data` —— 删之前先看它会留下什么。
 ///
 /// 界面的删除确认框要能说出「还有 16 个文件、36 条状态、2 张表」，
 /// 而不是让用户猜「我的账号会不会没」。
@@ -5019,7 +5019,7 @@ async fn plugin_delete(
 ) -> Result<Json<Value>, ApiError> {
     guard_write(&h)?;
     plugin_path(&st.plugins_dir, &name)?; // 只做名字/路径校验
-    // 数据去留（第 274 轮）：默认**保留**（重装不用重登），`keep_data=0` 才一起清。
+    // 数据去留：默认**保留**（重装不用重登），`keep_data=0` 才一起清。
     // 默认值选「保留」是因为它可逆 —— 清掉就找不回来了。
     let keep_data = q.keep();
     // 插件的界面目录（`<name>.webui/`）也跟着进回收站：只删 .js 会留一堆孤儿文件。
@@ -5059,7 +5059,7 @@ async fn plugin_delete(
         }
     }
     // **先把文件搬走**，再动内存和库。顺序反了就会出现「提示删除失败 / 重启后插件又回来」：
-    // 文件还在，下次启动自然又被加载（用户报的两个症状是同一个根因）。
+    // 文件还在，下次启动自然又被加载（线上报的两个症状是同一个根因）。
     // 另外 `rename` 跨设备会 EXDEV（插件目录在别的卷、数据目录在系统盘就是这种情况），
     // 交给 fsx::move_path 走「复制 + 删除」。
     let mut moved: Vec<String> = Vec::new();

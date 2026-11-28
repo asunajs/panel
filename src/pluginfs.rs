@@ -311,7 +311,7 @@ pub fn total_bytes(dir: &Path, name: &str) -> u64 {
 ///   · 绝对路径直接用；
 ///   · 入口模块的 base 是引擎给的名字（`eval_script`），这种情况落回插件目录；
 ///   · 没写扩展名时补 `.js` / `.mjs`；指向目录时补 `index.js`；
-///   · **不限制跑出插件目录** —— `node:fs` 本来就能读整台机器（用户要求与 Node 对齐），
+///   · **不限制跑出插件目录** —— `node:fs` 本来就能读整台机器（与 Node 语义对齐），
 ///     再给 import 上一道「只能读插件自己的文件」的锁就是自欺欺人，而且会让面板与
 ///     Node/LLRT 语义分叉。文件不存在才算失败。
 pub fn resolve_module(root: &Path, base: &str, name: &str) -> Option<PathBuf> {

@@ -166,9 +166,9 @@
    见 web/vendor/puredashboard/FORK.md。它的每个组件都按
    `var(--panel, var(--pd-panel, Canvas))` 这样的链读变量 —— **先读通用名**。
 
-   所以我们把通用名接到自己的变量上，而不是去写它的 `--pd-*`：
+   所以把通用名接到面板自己的变量上，而不是去写它的 `--pd-*`：
    ① 这是上游文档给的扩展点；
-   ② 好处是**以后再加它的组件也会自动跟着我们的主题走**，不用一个个配。
+   ② 好处是**以后再加它的组件也会自动跟着面板主题走**，不用一个个配。
 
    只接「名字不一样」的那些 —— `--text` / `--accent` / `--accent-ink` /
    `--success` / `--warning` / `--border` 双方同名，什么都不用写。
@@ -189,7 +189,7 @@
   /* 形状与动效 */
   --radius: var(--r-md);
   --radius-sm: var(--r-sm);
-  /* 我们的 `--t-fast` 是 `120ms ease` 这个**简写**，而它要的是分开的两个值 */
+  /* 面板的 `--t-fast` 是 `120ms ease` 这个**简写**，而它要的是分开的两个值 */
   --duration-fast: 120ms;
   --ease-standard: ease;
   --focus-ring: 0 0 0 3px var(--accent-soft);

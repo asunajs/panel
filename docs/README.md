@@ -86,7 +86,7 @@ node tools/bundle/build.mjs                   # 重写 vendor/llrt/bundle/js
 
 | 文档 | 内容 |
 |---|---|
-| [HANDOFF.md](HANDOFF.md) | 接手说明：给下一个模型的自包含上下文 |
+| [HANDOFF.md](HANDOFF.md) | 接手说明：冷启动所需的自包含上下文 |
 | [plugin-contract.md](plugin-contract.md) | 插件契约：两个仓库、两条部署路径、十条铁律（唯一口径） |
 | [host-api.md](host-api.md) | host API：能力、限额、SSRF 门、日志脱敏 |
 | [plugins.md](plugins.md) | 插件生命周期、自带界面、上传规则、与旧面板的对照 |

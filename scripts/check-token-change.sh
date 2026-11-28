@@ -89,7 +89,7 @@ ls "$D/data"/auth.json.bak-* >/dev/null 2>&1 && ok "旧凭据有备份（auth.js
 
 # 8) 重启（不带 PANEL_TOKEN，从磁盘读）：只有 CLI 设的新口令能进（新进程，额度重置）
 start ""
-[ "$(login new-token-123)" = "401" ] && ok "重启后上一轮的口令失效" || bad "旧口令还活着"
+[ "$(login new-token-123)" = "401" ] && ok "重启后旧口令失效" || bad "旧口令还活着"
 [ "$(login cli-token-999)" = "200" ] && ok "重启后 CLI 设的口令生效" || bad "CLI 口令不生效"
 
 echo ''

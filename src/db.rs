@@ -196,7 +196,7 @@ fn migrate(conn: &mut Connection) -> Result<(), String> {
     // 有界面的必须立刻加载（用户可能正打开着它），没有的可以等下一次到点前再装。
     // 日志要能按「来源」分开看 —— 面板自己的、插件内部的、脚本的、
     // 以及 **HTTP 请求错误**。最后一种最需要隔离：有人刷 404/401 的时候，
-    // 它会以每秒几十条的速度把面板自己的日志挤没（用户报的就是这个）。
+    // 它会以每秒几十条的速度把面板自己的日志挤没。
     if !has_column(conn, "logs", "source")? {
         conn.execute(
             "ALTER TABLE logs ADD COLUMN source TEXT NOT NULL DEFAULT ''",
@@ -231,7 +231,7 @@ fn migrate(conn: &mut Connection) -> Result<(), String> {
         // 任务删除的墓碑（NULL = 没删）。插件重载时靠它判断「这条是用户删的」
         ("deleted_at", "ALTER TABLE tasks ADD COLUMN deleted_at INTEGER"),
         // cron 归「面板所有、插件只给建议」——
-        //   生效的是 cron / budget_ms（用户说了算），下面这四个存插件最近一次的建议。
+        //   生效的是 cron / budget_ms（以用户在界面上的改动为准），下面这四个存插件最近一次的建议。
         ("suggest_cron", "ALTER TABLE tasks ADD COLUMN suggest_cron TEXT"),
         (
             "suggest_budget_ms",

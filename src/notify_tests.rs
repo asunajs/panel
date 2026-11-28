@@ -445,7 +445,7 @@ fn a_route_filters_by_event_and_plugin_patterns() {
     assert!(!mk(vec![], vec![], vec![], false).accepts(&n("task_fail", "x"), 600));
 }
 
-/// 「任务成功」这个事件是新加的（用户报「缺少事件：某个插件运行成功」）。
+/// 「任务成功」这个事件是新加的（需求：「缺少事件：某个插件运行成功」）。
 /// 白名单要认它，并且**不能**顺手把所有未知事件都放过去。
 #[test]
 fn task_ok_is_a_known_event_and_unknown_ones_are_still_refused() {

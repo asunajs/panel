@@ -577,7 +577,7 @@ fn catch_up_gives_up_on_a_long_dead_beat() {
     assert_eq!(catch_up_at(now + CATCH_UP_MAX_MS + 1, now), None);
 }
 
-// ---- 恢复 override 不能吞掉「马上要跑的那一拍」（用户报「咪咕今天没触发」）
+// ---- 恢复 override 不能吞掉「马上要跑的那一拍」（线上「咪咕今天没触发」）
 //
 // 现场：`override_expr` 是带 30m 抖动的 json；任务 12:05 那拍抖到 12:18。
 // 12:15 空闲唤醒 → 12:18 注册，`apply_saved` 走 `set_schedule()` 重算 = 22:05，

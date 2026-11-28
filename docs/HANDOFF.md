@@ -1,18 +1,18 @@
 # 接手说明（HANDOFF）
 
-给下一个模型：本文自包含，读完即可继续。仓库 `/Users/catlair/mobile/workspace/panel-llrt`。
+本文自包含，覆盖冷启动接手所需的全部上下文。仓库 `/Users/catlair/mobile/workspace/panel-llrt`。
 细节与读数在各篇 docs（索引见 [README.md](README.md)），本文只给「冷启动需要的一切」。
 
-## 0. 一句话现状（2026-11-18）
+## 0. 现状
 
 **旧面板（0.3.x / QuickJS）迁移已完成**：日常实例上跑的就是 LLRT 这一版，插件都是搬过来的
-（mcloud 系列 4 个、mgmusic、cmcc、quark、shop，另有一个 webui-demo 样例）。`v0.6.3` 已发（tag 已推、Release 三件资产 + SHA256SUMS，
-CI 发布后还拿真产物跑了一遍 `install.sh`）。
+（mcloud 系列 4 个、mgmusic、cmcc、quark、shop，另有一个 webui-demo 样例）。`v0.6.3` 已发
+（tag 已推、Release 三件资产 + SHA256SUMS）。
 
-之后的两笔只改文档与口径，没有发新版：2026-11-18 的红队演练
-按「插件可信」结案 —— 那 8 个「成功」的向量是**插件的权限**，不是面板漏洞（[gaps.md](gaps.md) N7）。
+红队演练（2026-11-18）按「插件可信」结案 —— 那 8 个「成功」的向量是**插件的权限**，
+不是面板漏洞（[gaps.md](gaps.md) N7）。
 
-自己核一遍（数字会漂，以命令为准）：
+复核读数（数字会漂，以命令实际输出为准）：
 
     cargo test --offline          # 单测（当前 511）
     bash scripts/gate.sh          # 全部门禁一把跑完（当前 16 道）
@@ -27,7 +27,7 @@ CI 发布后还拿真产物跑了一遍 `install.sh`）。
   要看界面就自己起一个（`PANEL_BIND=127.0.0.1:8787 ./target/debug/panel`，临时目录当数据目录，别指向 3030 的）。
   插件/任务数以 `/readyz` 为准，不在本文写死。
 
-## 1. 三条口径（比代码更优先，别再反复来回）
+## 1. 四条口径（比代码更优先，别再反复来回）
 
 1. **插件是可信代码**：跟面板同进程、同一个 `panel.db`、同一份 `process.env`、同源界面。
    不给它加围栏（不做 fs/dns jail、不做 ATTACH 限制、不改 `process.exit` 语义）。
@@ -36,6 +36,8 @@ CI 发布后还拿真产物跑了一遍 `install.sh`）。
    （[user/scripts.md](user/scripts.md)）。
 3. **面板只做该做的**：守自己的边界 —— 单令牌鉴权（令牌只走 header）、`/api/*` 一条不漏、
    `/api/setup` 的 Host 闸、转给插件的请求头里不带面板凭据、临时文件不跟随软链。
+4. **不为旧插件契约写垫片**（原始决策记录只在 git 历史里：基线选 QuickJS 之外的 LLRT 支、
+   插件要能跑 20 分钟以上，结论已落进本节与 [engine.md](engine.md)）。
 
 ## 1.1 只改了前端？走界面包，别发面板版本
 
@@ -50,14 +52,6 @@ CI 发布后还拿真产物跑了一遍 `install.sh`）。
 面板一升级旧包自动失效、回到内置（内置就是新版本带的 `web/`）。所以这条不增加用户的维护负担。
 插件如果要依赖补丁包里的共用件，写 `min_ui`（见 [plugin-contract.md](plugin-contract.md) R15）。
 
-## 2. 起点
-
-最初那张订单（"这不是重构是重写"、基线 = QuickJS 那一支、插件要能跑 20 分钟以上）的结论
-已经落进 §1 与 [engine.md](engine.md)，原始记录只在 git 历史里留档。
-
-需要现在就记住的只有两条：**不为旧插件契约写垫片**、
-**插件是可信代码（安全面只在令牌一处）**。
-
 ## 3. 硬边界（安全相关，逐字遵守）
 
 1. **只有一处安全面：令牌。** 插件是可信代码，不做 fs/dns jail —— 别再「顺手加个沙箱」。
@@ -66,7 +60,7 @@ CI 发布后还拿真产物跑了一遍 `install.sh`）。
 4. **凭据不外借**：转给插件 handler 的请求头里剥掉 `cookie` / `authorization` / `x-panel-token`。
 5. 每加一条 `/api/*` 路由，`web_tests.rs::every_api_route_requires_a_token` 会盯着它必须鉴权。
 
-## 4. 接手第一个坑：工作目录
+## 4. 环境坑：工作目录
 
 `workspace/` 下有多个**同名不同代**的仓库（`rust-plugin-panel` 的 QuickJS 支、Node 支、本站
 `panel-llrt`）。`pwd` 不在 `panel-llrt` 时，先确认要改的是哪一个 —— 改错仓库是本项目最容易犯的错。
@@ -109,7 +103,7 @@ CI 发布后还拿真产物跑了一遍 `install.sh`）。
 `check-token-change.sh`、`check-plugin-boundary.sh`、`check-plugin-style.mjs`、`check-css-tokens.py`、
 `deploy-daily.sh`（部署到 3030）。**提交前至少**：cargo test + ui-check + check-docs + check-pitfalls。
 
-## 6. 已经能用的（按子系统，细节在 docs）
+## 6. 当前能力（按子系统，细节在 docs）
 
 - **插件**：增删改查、目录式（`<name>/index.js`）与单文件、清单 `panel.json`、按需加载 + 空闲卸载 +
   用到就装（[engine.md](engine.md)）。
@@ -121,7 +115,7 @@ CI 发布后还拿真产物跑了一遍 `install.sh`）。
 - **备份/恢复**：明文 HTTP + 加密 CLI（X25519+ChaCha20-Poly1305，私钥不进 HTTP）。
 - **运维**：口令改/重置、在线更新**检查+下载**（不自动替换）、磁盘告警、保留策略。
 
-## 7. 明确没做的（就这几条）
+## 7. 明确不做的（范围边界）
 
 1. 插件之间的隔离（每插件独立库 / `state` 键前缀 / 隔离子源 / 按插件签发会话）—— 插件可信，见 [gaps.md](gaps.md) N7。
 2. 插件市场/货架：不内置（商店是侧载插件）。
@@ -142,7 +136,7 @@ CI 发布后还拿真产物跑了一遍 `install.sh`）。
 4. **CSP 禁内联**：`web/index.html` 里写 `<script>` 不会执行，改动只会静默无效。
 5. **改了 `web/` 下的源文件必须重建压缩产物**（`cd tools/web && node build.mjs`），否则页面跑旧产物 ——
    `check-web-build.sh` 会拦。
-6. **改文档先看行数上限**（1000 行/篇，`check-docs.sh` 会红）；整篇 `write` 会截断，优先 `edit`。
+6. **改文档先看行数上限**（1000 行/篇，`check-docs.sh` 会红）；大文件整篇重写有截断风险，优先局部编辑。
 
 ## 9. 运行中的面板
 
@@ -157,9 +151,9 @@ CI 发布后还拿真产物跑了一遍 `install.sh`）。
   `git push ssh-origin main`（远端 `ssh://git@ssh.github.com:443/asunajs/panel.git`）。
 - 发版 = ① 改 `Cargo.toml` 版本 ② **两份日志各加一段**（见下）③ 把读数记进对应文档（pitfalls / engine / ui 等）
   ④ 提交 `release: 0.6.x（一句话）` ⑤ 确认后再打 tag 并推（CI 出资产、发 Release，说明用**简版**那段）。
-- **发版前先跑 `bash scripts/pre-release.sh`**（第 275 轮）：它查版本号三处一致、货架对不对得上、
+- **发版前先跑 `bash scripts/pre-release.sh`**：它查版本号三处一致、货架对不对得上、
   工作区干不干净。发版是**三条线** —— 面板 tag、插件 tag、货架 `catalog.json`，
-  前两条都不会自动带动第三条（用户报过两次「发版又没更新商店数据」）。
+  前两条都不会自动带动第三条（已发生过两次「发版漏更新货架」）。
 - **更新日志分两份**：
   - `CHANGELOG.md` = **简版**，一版一节、每条一行，只写用户能感知的变化 —— 它就是 Release 说明的来源；
   - [changelog-full.md](changelog-full.md) = **完整版**，留档：为什么这么改、踩了什么坑、哪条门禁盯着、反向例。
@@ -179,13 +173,13 @@ CI 发布后还拿真产物跑了一遍 `install.sh`）。
     bash scripts/check-lazy-load.sh       # 按需加载 + 空闲卸载 + 用到就装（真起面板，约 2 分钟）
     bash scripts/deploy-daily.sh          # 部署到 3030 并验证 readyz
 
-## 12. 协作规矩
+## 12. 工程纪律
 
-1. **中文、极短**。有数字就给数字（前/后对比、实测毫秒、DOM 尺寸），别写形容词。
-2. **先看证据再动手**：报障要先去代码与库里找根因，别猜。
+1. **中文、极短**。有数字就给数字（前/后对比、实测毫秒、DOM 尺寸），不写形容词。
+2. **先看证据再动手**：报障先去代码与库里找根因，不猜。
 3. **改完必须自证**：跑门禁 + 真起实例复现一遍；声称「好了」之前要有读数或截图。
-4. **别问废话**：能从仓库/日志判断的自己判断；真拿不准才问，且一次问清。
+4. 能从仓库/日志判断的问题先自查；确需问人的，一次问清。
 5. **不做兼容垫片**，不留过时注释；删掉的东西连注释一起删。
-6. 别把实现细节当交互设计：按需加载那一课就是——用到的东西自己装，别让用户点。
-7. **别把「审计报告」当圣旨**：先对一遍口径（§1）。之前就是照着红队建议给插件加围栏，当场把
-   mgmusic 的 `MGMUSIC_MCLOUD_STORE` 覆盖开关挡掉了，随后全部回退。
+6. 不把实现细节当交互设计：按需加载的教训 —— 用到的东西自己装，不让用户点。
+7. **不把「审计报告」当结论**：先对一遍口径（§1）。照红队建议给插件加围栏的一次，
+   当场把 mgmusic 的 `MGMUSIC_MCLOUD_STORE` 覆盖开关挡掉了，随后全部回退。

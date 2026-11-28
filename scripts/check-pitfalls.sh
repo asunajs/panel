@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 把 docs/HANDOFF.md §7 里「踩过的坑」变成跑得出来的守卫。
 #
-# 为什么要有它：那些坑写在文档里，下一个接手的人（或模型）读得到、但不会主动去查；
+# 为什么要有它：那些坑写在文档里，读得到但不会有人主动逐条去查；
 # 能写成静态检查的就写成检查 —— 改坏了当场红，而不是等到线上发现限流是装饰品。
 #
 # 只放**不会有歧义**的判据：注释里出现关键词不算违规（用 CODE 过滤器把纯注释行剔掉）。
@@ -108,7 +108,7 @@ else
   bad 'web/app.js 里没有 DOM 行数封顶 —— 日志页开着会无界追加节点'
 fi
 
-# 同一轮：SSE 的 event: lagged 是「广播掉帧」的提示，payload 不是日志行。
+# 关联改动：SSE 的 event: lagged 是「广播掉帧」的提示，payload 不是日志行。
 # 以前一律当 data: 塞进 appendLog，日志页会多出空白行且躲过按 id 去重。
 if grep -q "=== 'lagged'" web/app.js; then
   ok 'SSE 的 event: lagged 帧没被当日志行'
@@ -116,7 +116,7 @@ else
   bad 'web/app.js 没识别 event: lagged —— 会往日志页插空白行'
 fi
 
-# 同一轮：5s 轮询的重渲染必须带签名去抖。没有它，数据没变也每轮重造几百个节点，
+# 关联改动：5s 轮询的重渲染必须带签名去抖。没有它，数据没变也每轮重造几百个节点，
 # DevTools 的「DOM 节点」就长成一条只涨不跌的曲线（游离节点没被 GC 收走也算）。
 SIG_N=$(grep -c 'sameAsLast(' web/app.js)
 if [ "$SIG_N" -ge 6 ]; then
@@ -235,7 +235,7 @@ done
 # 事故：`.sched-item .modal-input { background: var(--surface) }` —— 简写把
 # background-repeat/position/size 一起重置成初始值。深色主题另有一条只设 background-image
 # 的规则（特异性更高），图被加回来、repeat 还是 repeat → 「多计划」第 1 条那个下拉变成
-# 一整块**平铺箭头**（用户截图报的）。浅色主题则相反：图直接被抹掉，箭头消失。
+# 一整块**平铺箭头**。浅色主题则相反：图直接被抹掉，箭头消失。
 # 判据：凡是可能命中 `<select>` 的规则（选择器含 select / .modal-input / .inp），
 # 都不许用 background 简写；要改底色就写 background-color。
 css_bad=$(python3 - <<'PY'
@@ -274,7 +274,7 @@ else
   bad "web/app.css 这些规则对 select 用了 background 简写，会把 chevron 变成平铺箭头：$css_bad"
 fi
 
-# 坑 112（用户反馈 #6「dark 刷新闪白」）：首帧主题必须在 head 里就定下来。
+# 坑 112（「dark 刷新闪白」）：首帧主题必须在 head 里就定下来。
 # 少了它，用户选的深色要等 body 末尾 255KB 的 app.js 跑完才挂上 —— 中间那段「CSS 已到、
 # 脚本还没跑」的窗口里，页面先按浅色画一帧再翻深，就是那一下白闪。
 # 动态版（真量 first-paint 与 data-theme 的先后）：node scripts/theme-flash-check.mjs
@@ -321,7 +321,7 @@ fi
 
 # ㉔ 空闲卸载 / 按需装回是 debug 级
 #
-# 事故：用户截图——同一个插件「空闲已卸载」一天刷好几遍、全是 info，把真正的任务日志挤到后面。
+# 事故：同一个插件「空闲已卸载」一天刷好几遍、全是 info，把真正的任务日志挤到后面。
 # 判据：这两条 emit 的级别必须是 Level::Debug。退回 Info 当场红（它们成对出现，一条 = 两条噪音）。
 life_ok=1
 # 认的是 emit 的**消息行**（format! 开头），不是随便一句提到这件事的注释/别的日志。

@@ -4426,7 +4426,7 @@ async fn toggling_a_synthesized_route_materializes_it() {
 
 /// 日志按来源分开：面板 / 插件 / 脚本 / HTTP 各看各的。
 ///
-/// 用户报的是「有人恶意刷 40x/50x 会把面板日志淹没」—— 这些行必须留，
+/// 威胁场景：有人恶意刷 40x/50x 会把面板日志淹没 —— 这些行必须留，
 /// 但不能和面板自己的日志混在一起看。所以接口要能按 source 精确过滤，
 /// 写错值要报错（静默回 0 条会让人以为「真没有」）。
 #[tokio::test]
@@ -4517,7 +4517,7 @@ async fn a_missing_webui_dir_says_reinstall_not_just_404() {
     assert!(e.contains("webui"), "要点明缺的是界面目录：{e}");
 }
 
-/// 用户反馈 #2：日志里连续刷 `GET /api/plugins/files → 400 code=bad_request detail=`。
+/// 故障：日志里连续刷 `GET /api/plugins/files → 400 code=bad_request detail=`。
 ///
 /// 根因不是浏览器乱请求，是**插件目录不存在**（实测：两个实例的 `PANEL_PLUGINS_DIR`
 /// 指向已被删掉的 /tmp 路径）。界面每几秒轮询一次这个接口，于是每几秒刷一条 400，把日志刷满。
@@ -4568,7 +4568,7 @@ async fn error_log_detail_falls_back_to_message() {
 async fn error_logs(db: &Db) -> Vec<String> {
     db.call(|c| {
         let mut st = c
-            // HTTP 错误日志是 **warn** 级（用户截图里就是 WARN panel），500 才升到 error
+            // HTTP 错误日志是 **warn** 级（线上就是 WARN panel），500 才升到 error
             .prepare("SELECT message FROM logs WHERE level IN ('warn','error') ORDER BY id")
             .map_err(|e| e.to_string())?;
         let rows = st
@@ -4684,7 +4684,7 @@ async fn dir_plugin_is_listed_read_and_deleted_as_a_whole() {
     );
 }
 
-/// 通知落日志时的级别要跟着通知自己的级别走（用户截图报的）：
+/// 通知落日志时的级别要跟着通知自己的级别走：
 /// 一条「任务成功 — 正常结束」的 info 通知，不该在日志里顶着 WARN 黄标签。
 #[tokio::test]
 async fn info_notification_is_logged_as_info_not_warn() {
@@ -5283,7 +5283,7 @@ async fn write_apis_require_the_csrf_header() {
     let _ = std::fs::remove_dir_all(plugins.parent().unwrap());
 }
 
-// ---------------------------------------------------------------- 删插件的数据去留（第 274 轮）
+// ---------------------------------------------------------------- 删插件的数据去留
 
 /// 造一个「有数据」的插件：代码 + plugin-data 目录 + state 键 + 自建表。
 async fn seed_plugin_with_data(
@@ -5754,7 +5754,7 @@ await host.register_handler('head', async () => {
 }
 
 
-/// 本地构建更新（第 276 轮）：`POST /api/update/local` 把本机二进制暂存，
+/// 本地构建更新：`POST /api/update/local` 把本机二进制暂存，
 /// 之后的排水/替换与在线更新同一条路。这里用「会报版本的脚本 + 填充到 1MB」模拟二进制，
 /// 只验暂存和状态，不触发真正替换。
 #[cfg(unix)]

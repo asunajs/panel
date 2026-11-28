@@ -3627,12 +3627,12 @@ async function savePluginSource() {
 }
 
 /**
- * 卸载插件（第 274 轮）：先问一次「它的数据留不留」，像 Windows 卸载程序那样
+ * 卸载插件：先问一次「它的数据留不留」，像 Windows 卸载程序那样
  * 把要删的和要留的分两栏列出来。
  *
  * 为什么不是简单一句「确定吗」：这个插件的账号、token 都在
- * `<data>/plugin-data/<name>/` 和库里，删了要重新登录。而「我就是要清干净」
- * 也是正当需求 —— 所以摊开让人选，默认选可逆的那一边。
+ * `<data>/plugin-data/<name>/` 和库里，删了要重新登录。而「彻底清干净」
+ * 也是正当需求 —— 所以摊开让用户选，默认选可逆的那一边。
  */
 async function deletePlugin(name) {
   let info = null;
@@ -6449,7 +6449,7 @@ async function stageLocal(path, version, btn) {
   }
 }
 
-/** 第一步：只下载、校验、暂存；完成后问用户什么时候重启。 */
+/** 更新阶段一：只下载、校验、暂存；完成后问用户什么时候重启。 */
 async function downloadUpdate(btn) {
   if (btn) { btn.disabled = true; btn.textContent = '下载中…'; }
   state.updateJob = { phase: 'downloading' };
@@ -6477,7 +6477,7 @@ async function downloadUpdate(btn) {
   }
 }
 
-/** 第二步：确认安装。后台排水，页面每秒拉状态；切进程后自动探活。 */
+/** 更新阶段二：确认安装。后台排水，页面每秒拉状态；切进程后自动探活。 */
 async function restartUpdate() {
   if (state.updateWatching) return;
   state.updateWatching = true;

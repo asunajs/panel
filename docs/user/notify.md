@@ -27,7 +27,7 @@
     "dedupe_secs": 600,
     "channels": [
       { "id": "sct", "name": "Server酱", "kind": "serverchan", "enabled": true, "secret": "SCT…" },
-      { "id": "hooks", "name": "我们的 webhook", "kind": "custom", "enabled": true,
+      { "id": "hooks", "name": "自定义 webhook", "kind": "custom", "enabled": true,
         "url": "https://example.com/hook", "method": "POST", "content_type": "form",
         "headers": { "X-Token": "…" },
         "template": "title={{title}}&desp={{body}}" }

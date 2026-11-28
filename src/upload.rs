@@ -32,7 +32,7 @@ pub enum Kind {
 pub struct Saved {
     pub files: Vec<String>,
     /// 这次装到的**插件名**（`mcloud`、`mcloud-daily`…）。重载只认这个 ——
-    /// 从文件路径反推名字在「一包多插件折进属地」的形状下推不出来（第 270 轮）。
+    /// 从文件路径反推名字在「一包多插件折进属地」的形状下推不出来。
     pub names: Vec<String>,
     /// 其中**覆盖了已有文件**的那些（相对上传根）。界面据此说实话：
     /// 「已上传」和「已覆盖」是两件事，用户要能立刻分辨。
@@ -249,7 +249,7 @@ fn classify_top(top: &str, rels: &[PathBuf]) -> Result<(String, Shape), String> 
 /// 用户看到的是「插件目录被污染了」。更严重的是：恶意 zip 可以借此**覆盖别的插件**的
 /// `xxx.js` / `xxx.webui/`，或塞一个 `evil.panel.json` 让面板去加载它。
 ///
-/// 第 270 轮起**允许一包多插件**（mcloud 的发布包就是 4 个插件 12 个文件）：
+/// **允许一包多插件**（mcloud 的发布包就是 4 个插件 12 个文件）：
 /// 原来那句「一次只能装一个」把它挡在门外，商店里更新 mcloud 直接失败。
 /// 现在的判据是「每一项都得是插件形状，且每个名字都得有代码」：
 ///   · 每个顶层名必须能归到某个插件（`X.js` / `X.panel.json` / `X.webui` / `X/` 带入口）；
@@ -525,7 +525,7 @@ fn save_zip(kind: Kind, root: &Path, data: &[u8], overwrite: bool) -> Result<Sav
         }
     }
     // 插件包必须是插件形状（源码包/杂物包在这里被挡掉，别污染 plugins/）；
-    // 一包多插件（mcloud 的 4 个）也认（第 270 轮）
+    // 一包多插件（mcloud 的 4 个）也认
     let mut bundle = Bundle {
         stems: Vec::new(),
         group: None,
@@ -904,7 +904,7 @@ mod tests {
     }
 
     /// 一包多插件（mcloud 的发布包：4 个插件 12 个文件）必须能装 ——
-    /// 原来那句「一次只能装一个」把它挡在门外，商店里更新 mcloud 直接失败（第 270 轮）。
+    /// 原来那句「一次只能装一个」把它挡在门外，商店里更新 mcloud 直接失败。
     #[test]
     fn a_bundle_of_several_plugins_is_accepted() {
         let rels: Vec<PathBuf> = [
@@ -973,7 +973,7 @@ mod tests {
 
     /// 老布局（`mcloud/mcloud/index.js` 这种嵌套目录形态）升级到新布局时，
     /// 旧目录要跟着清掉 —— 否则属地里同时躺着两套（1.2 MB 死重量），
-    /// 而面板按名字去重时用的是哪个也不好说（第 270 轮真机升 0.7.4→0.7.6 验过）。
+    /// 而面板按名字去重时用的是哪个也不好说（真机升 0.7.4→0.7.6 验过）。
     #[test]
     fn upgrading_a_nested_bundle_removes_the_old_dirs() {
         let root = std::env::temp_dir().join(format!("panel-prune-{}", std::process::id()));
@@ -1306,7 +1306,7 @@ mod tests {
         // 而「按实际字节记账」这条是 upload.rs 自己的不变式，不该寄存在别人身上。
         assert!(
             err.contains("太大") || err.contains("declared uncompressed size"),
-            "应当按大小拒绝（我们的上限或 zip 的声明值校验），实际: {err}"
+            "应当按大小拒绝（面板的上限或 zip 的声明值校验），实际: {err}"
         );
         assert!(!root.join("js/f0.js").exists(), "被拒的条目不能落盘");
         let _ = std::fs::remove_dir_all(&root);

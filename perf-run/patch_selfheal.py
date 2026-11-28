@@ -55,7 +55,7 @@ old = """    let kb = std::env::var("PLUGIN_MAX_RSS_KB")
     if kb == 0 {
         return;
     }"""
-new = """    // 默认 24MB：对绝大多数人来说永远碰不到（我们的压测 24h 才 9.7MB），
+new = """    // 默认 24MB：对绝大多数人来说永远碰不到（本仓压测 24h 才 9.7MB），
     // 只在插件真泄漏时兜底。用户不需要维护这个数 —— 0 才表示关掉。
     let kb = std::env::var("PLUGIN_MAX_RSS_KB")
         .ok()

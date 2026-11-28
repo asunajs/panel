@@ -67,7 +67,7 @@ mkdirSync(scripts, { recursive: true });
 // 一个脚本：脚本源码复用插件那个编辑器，高亮要跟着走
 // 脚本源码故意写长（1200 行）。行号层是一个 `pre`，它会按全文行数把
 // `.code-editor` 撑高 —— 500 行时只是抽屉长得难看，14,726 行（mcloud.js）时抽屉变成
-// 29 万像素高，textarea 只占 55vh、往下全是空行号，用户报「编辑源码不能使用」。
+// 29 万像素高，textarea 只占 55vh、往下全是空行号，线上反馈「编辑源码不能使用」。
 // 这里用 1200 行当探子，编辑器高度必须有界。
 writeFileSync(
   path.join(scripts, 'seed-script.js'),
@@ -431,7 +431,7 @@ async function main() {
 
   // 错误页会被装进**插件 iframe**（`/plugins/<不存在>/` 就是那个 404）。
   // 它的「回面板首页」必须 target="_top"，否则导航的是 iframe 自己 → 面板套面板
-  // （用户截图：地址栏 #plugin:mgmusic1，里面又套了一个完整的面板）。
+  // （现场：地址栏 #plugin:mgmusic1，里面又套了一个完整的面板）。
   // fetch 偶尔会第一次就 Failed to fetch（面板刚起来 / devtools 通道抖）：重试几次，
   // 别让一条既有抖动把整轮 175 条断言变成 exit 2。
   const errPage = await waitFor(
@@ -557,7 +557,7 @@ async function main() {
   const leaks = await js("document.body.innerText.includes('SCT_UI_CHECK_1')");
   check('页面任何地方不出现明文密钥', leaks === false);
 
-  // 发件箱的「推送 / 渠道」要写名字，不写内部 id（用户截图问「这是啥渠道」——
+  // 发件箱的「推送 / 渠道」要写名字，不写内部 id（读不出「这是啥渠道」——
   // 表里只有 ch0 / ch0-default）。表里存 id 是对的（改名、删规则不改历史），所以这里
   // 直接往库里塞一行，再走界面渲染，验的就是「显示时查名字」这一步。
   const nstate = await (await fetch('http://127.0.0.1:' + PORT + '/api/notify')).json();
@@ -623,7 +623,7 @@ async function main() {
   await js("location.hash = '#settings'");
   await sleep(700);
 
-  // 事件勾选里必须有「任务成功」（用户报「缺少事件：某个插件运行成功」）。
+  // 事件勾选里必须有「任务成功」（需求：「缺少事件：某个插件运行成功」）。
   // 顺带钉住「只收」这条文案 —— 只推单个插件就是靠它，别哪天被删了还以为功能在。
   // 打开**已有**的那条推送看勾选项（新建一条会把下面「推送行显示条件」的条数断言搞乱）
   await js("(()=>{[...document.querySelectorAll('#notify-seg .seg-item')].find(b=>b.dataset.seg==='routes').click();return 1;})()");
@@ -748,7 +748,7 @@ async function main() {
   await sleep(1300);
   const routeRows = JSON.parse(await js("JSON.stringify([...document.querySelectorAll('#notify-rows .nrow')].map(r=>r.innerText.replace(/\\s+/g,' ')))"));
   check('推送行显示条件与渠道', routeRows.some((r) => r.includes('任务失败 → 手机') && r.includes('熔断')), JSON.stringify(routeRows.slice(0, 3)));
-  // 回归（用户反馈 #5，0.5.1 带进来的）：在「只收」里回车填前缀、在「不收」里勾一个插件，
+  // 回归（0.5.1 带进来的）：在「只收」里回车填前缀、在「不收」里勾一个插件，
   // 点保存之后**必须真的存进配置**，重新打开还得在。
   // 原来保存读的是 `inc.value`，而多选控件返回的是 {node, input} —— undefined 被 splitList
   // 当成空数组，于是界面上填了、存盘变空、重新打开显示「全部插件（不限制）」。
@@ -1171,7 +1171,7 @@ async function main() {
     declaredNav.some((t) => t.startsWith('样例页')), JSON.stringify(declaredNav));
   check('声明式插件不再被标「缺界面」（它本来就不需要 .webui）',
     !declaredNav.some((t) => t.includes('样例页') && t.includes('缺界面')), JSON.stringify(declaredNav));
-  // （用户截图）：preview-demo 有 4 个 views，却因为**没加载**被标「缺界面」——
+  // （现场：preview-demo 有 4 个 views，却因为**没加载**被标「缺界面」——
   // `hasDeclaredUI` 只查 state.plugins（已加载的）。判据要能对没加载的插件算，
   // 所以 /api/plugins/files 现在带 declared_ui（来自磁盘清单）。
   const filesUi = JSON.parse(await js(
@@ -1243,7 +1243,7 @@ async function main() {
   check('页头是清单里的标题 + 描述', pvPage.title === '声明插件' && pvPage.desc.includes('面板按声明渲染'), JSON.stringify([pvPage.title, pvPage.desc]));
   check('表单按 schema 渲染（6 字段，含 bool / select / textarea）',
     pvPage.fields === 6 && pvPage.hasBool && pvPage.hasSelect, JSON.stringify([pvPage.fields, pvPage.hasBool, pvPage.hasSelect]));
-  // 表单布局（用户截图：「有一点丑」）：照「设置 → 配置」的 .cfg-row ——
+  // 表单布局：照「设置 → 配置」的 .cfg-row ——
   // 190px 标签列 + 控件限宽 + 提示落在控件列下面 + 行间虚线；勾选框不能被拉成一条。
   const pvLayout = JSON.parse(await js(
     "JSON.stringify((()=>{const f=document.querySelector('#plugin-declared .schema-form');" +
@@ -1277,7 +1277,7 @@ async function main() {
     JSON.stringify([pvPage.buttons, pvPage.primary]));
 
   // 发验证码：成功后按钮进冷却（cooldown_s）
-  await js(`(()=>{document.querySelector('#plugin-declared [data-f=account]').value='13800000000';})()`);
+  await js(`(()=>{document.querySelector('#plugin-declared [data-f=account]').value='13800013800';})()`);
   await js(`(()=>{[...document.querySelectorAll('#plugin-declared .pv-actions button')].find((b)=>b.dataset.action==='send_code').click();})()`);
   await sleep(1200);
   const pvCode = JSON.parse(await js(`JSON.stringify((()=>{
@@ -1463,7 +1463,7 @@ async function main() {
     groups.reduce((a, g) => a + g.n, 0) === allCards,
     JSON.stringify({ groups: groups.map((g) => g.n), allCards }),
   );
-  // 用户口径「两个及以上才是系列，一个的放一起」：
+  // 分组规则「两个及以上才是系列，一个的放一起」：
   //   · 成员 ≥2 的组叫「X 系列（n）」，带组级批量按钮；
   //   · 只有 1 个成员的组**不叫系列**，全部并进末尾一组「独立插件（n）」，没有批量按钮。
   const isSolo = (g) => g.t.startsWith('独立插件');
@@ -1537,7 +1537,7 @@ async function main() {
   await sleep(1100);
   await js("showPlugin('seed')");
   await sleep(1600);
-  // 运行详情抽屉（用户截图「实际日志部分太窄了」）：
+  // 运行详情抽屉（实际日志部分太窄）：
   // 520px 宽的四列日志行把消息挤成三四行。运行详情必须用宽抽屉，且隐藏插件列。
   await js("location.hash = '#runs'");
   await sleep(600);
@@ -1758,7 +1758,7 @@ async function main() {
   ));
   check('已用上那一版界面包就不再提示', uiPillB.hidden === true, JSON.stringify(uiPillB));
 
-  // 首页更新提示 + 更新日志弹窗（第 276 轮）：有新版时仪表盘冒一块，
+  // 首页更新提示 + 更新日志弹窗：有新版时仪表盘冒一块，
   // 「更新内容」来自编进二进制的 CHANGELOG（离线可读），不是空框。
   const dashUpd = JSON.parse(await js(
     "JSON.stringify((()=>{state.update={current:'0.0.1',latest:'9.9.9',has_update:true,show:true,skipped:false," +
@@ -1974,7 +1974,7 @@ async function main() {
   // 仪表盘在窄屏也要能用（卡片单列）
   await js("location.hash = '#dashboard'");
   await sleep(1200);
-  // 窄屏侧栏：浮层要能收起（遮罩 / Esc / ✕）。用户报「无法收起 / 点击无效」，
+  // 窄屏侧栏：浮层要能收起（遮罩 / Esc / ✕）。线上报「无法收起 / 点击无效」，
   // 当时汉堡按钮在侧栏底下，点上去是侧栏本身。
   const drawerState = () => js("document.getElementById('sidebar').classList.contains('open')");
   await js("setSidebar(true)");
@@ -2027,7 +2027,7 @@ async function main() {
   // position:absolute 找不到已定位的祖先 → 按文档顶部定位，页面一滚就滚出视口。
   // 判据用 offsetParent（= 定位祖先）而不是「滚动后还在不在」—— 数据集小时页面根本滚不动，
   // 那种断言会因为「没滚」而假通过/假失败。
-  // 提示条（用户报「配色难以看清」+「应该放顶部」）：
+  // 提示条（反馈：「配色难以看清」+「应该放顶部」）：
   // 位置要在视口上部（避开 sticky 顶栏），文字对比度要够 —— 两套主题都验。
   await js("location.hash='#dashboard'");
   await sleep(800);
@@ -2072,7 +2072,7 @@ async function main() {
   check('通知弹层整个在视口里', popRect.top >= 0 && popRect.bottom <= popRect.vh + 1, JSON.stringify(popRect));
   await js("document.getElementById('bell').click()");
   await sleep(200);
-  // 弹窗的「取消 / 点遮罩 / Esc」：用户报「改计划不支持取消，点击无效」。
+  // 弹窗的「取消 / 点遮罩 / Esc」：线上报「改计划不支持取消，点击无效」。
   // 那时候只有 #drawer / #confirm / #clash 各自绑了处理器，改计划 / 新建插件 / 新建脚本
   // 这三个弹窗的「取消」是死按钮。这里把它钉成回归检查。
   const openModal = (id) => js("document.getElementById('" + id + "').classList.remove('hidden')");
@@ -2098,7 +2098,7 @@ async function main() {
   await js("document.querySelector('#new-script .modal-actions .btn').click()");
   await sleep(250);
   check('新建脚本的「取消」也能关掉', await modalHidden('new-script'));
-  // 长弹窗：内容超过一屏时，按钮行必须还在卡片里（用户截图：cmcc 的「添加账号」
+  // 长弹窗：内容超过一屏时，按钮行必须还在卡片里（现场：cmcc 的「添加账号」
   // 按钮行掉到卡片外面、压在遮罩和页面背景上）。`.dialog-body` 是滚动区，
   // 插件没自己包时由 <p-dialog> 替它包上 —— 这条钉住「自动包 + 按钮不跟着滚」。
   // 面板自己的页面**不引** /ui.js（那套 p-* 组件是给插件页的），这里按需装进来再测。
@@ -2147,7 +2147,7 @@ async function main() {
   check('长弹窗：内容区自动包成 .dialog-body 并自己滚', tall.scroller && tall.bodyScrolls, JSON.stringify(tall));
   check('长弹窗：按钮行还留在卡片里（不掉到遮罩上）', tall.inside === true, JSON.stringify(tall));
   await js("(()=>{const d=document.getElementById('tall-dlg');if(d)d.remove();return 1;})()");
-  // 勾选框的勾必须是一张居中的 SVG（以前是「两条边框转 40 度」拼的，用户报「勾是歪的」）
+  // 勾选框的勾必须是一张居中的 SVG（以前是「两条边框转 40 度」拼的，线上报「勾是歪的」）
   const tickInfo = JSON.parse(await js(
     "(()=>{const i=document.getElementById('runs-only-failed');i.checked=true;i.dispatchEvent(new Event('change',{bubbles:true}));" +
     "const b=i.nextElementSibling;const cs=getComputedStyle(b);const af=getComputedStyle(b,'::after');" +
@@ -2195,7 +2195,7 @@ async function main() {
     check('试跑输出对比度 ≥ 4.5（' + (theme === 'dark' ? '暗色' : '亮色') + '主题）', c.ratio >= 4.5, c.fg + ' on ' + c.bg + ' = ' + c.ratio);
   }
   await js("document.documentElement.setAttribute('data-theme','light')");
-  // 下拉框的 chevron（用户截图：「第 1 条」那个框里整片平铺箭头）
+  // 下拉框的 chevron（现象：「第 1 条」那个框里整片平铺箭头）
   //
   // 根因是 `.sched-item .modal-input { background: ... }` 这个**简写**把 select 那条规则
   // 画的 chevron 的 repeat/position/size 一起重置了；深色主题另一条规则又把图补回来
@@ -2229,7 +2229,7 @@ async function main() {
   );
   check('预算输入框没有原生步进器（appearance: textfield）', budgetAppearance === 'textfield', String(budgetAppearance));
 
-  // 侧栏溢出（用户截图报「插件界面加载太多后，菜单栏溢出了」）：
+  // 侧栏溢出（插件界面加载太多后，菜单栏会溢出）：
   // 侧栏是 100vh 的 flex 列，插件入口一多就把底部的「引擎正常 / 版本 / 令牌」顶出视口 ——
   // 那几样恰恰是一直要看的。修法是品牌与底部固定、中间段 `flex:1; min-height:0; overflow-y:auto`。
   // 这里故意把插件入口塞到 14 条、再把视口压到 620 高，钉住三件事：
@@ -2268,7 +2268,7 @@ async function main() {
     navFit.scrollable === true && navFit.overflowY === 'auto', JSON.stringify(navFit));
   check('滚到底能看到最后一条插件入口',
     navFit.lastBottom !== null && navFit.lastBottom <= navFit.footTop + 1, JSON.stringify(navFit));
-  // 可选：把这一屏存成图（用户报的就是**看出来的**问题，有张图比读数字快）
+  // 可选：把这一屏存成图（界面问题往往靠**看**出来，有张图比读数字快）
   //   UI_SHOT=/tmp/sidebar.png node scripts/ui-check.mjs
   if (process.env.UI_SHOT) {
     try {
@@ -2279,7 +2279,7 @@ async function main() {
       console.log('  截图失败（不影响结论）：' + (e && e.message));
     }
   }
-  // 矮窗口（用户原话：「再加几个就直接后面的看都不能看了」）：窗口一压，固定部分
+  // 矮窗口（插件再多点，后面的入口就完全看不到）：窗口一压，固定部分
   // （品牌 + 底部）先吃掉高度，中间段必须还能滚 —— 这是最容易露馅的场景。
   for (const h of [420, 320]) {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1100, height: h, deviceScaleFactor: 1, mobile: false });
@@ -2326,7 +2326,7 @@ async function main() {
   await js("setSidebar(false)");
   await sleep(300);
 
-  // 操作列钉在右边（用户截图问「操作固定位置？」）：
+  // 操作列钉在右边（横向滚动时不滑走）：
   // 运行记录七列在窄窗口横向滚动时，「日志」按钮会跟着滑出视口 —— 而那正是每行要点的东西。
   // 这里把表格人为撑宽造出横向溢出（数据不动），在「滚到最左 / 滚到最右」两个位置量按钮的 x：
   // 位置必须不变，而且始终在容器可视范围内。
@@ -2477,7 +2477,7 @@ async function main() {
   );
   const hd = JSON.parse(hiddenDeleted);
   check('删掉的任务默认不出现（但按钮上标了数量）', delStatus === 200 && !hd.hasDeleted && hd.toggle.includes('显示已删除'), hiddenDeleted);
-  // （用户截图：一行里同时挂「已启用」和「已删除」）：
+  // （现场：一行里同时挂「已启用」和「已删除」）：
   // 状态列只给一个结论；开关要像邻居一样是个有边框的控件（不是一行灰字）。
   const toggleLook = JSON.parse(await js(
     "(()=>{const b=document.getElementById('tasks-show-deleted');const s=getComputedStyle(b);" +
@@ -2568,7 +2568,7 @@ async function main() {
     edBox.h <= 900 && Math.abs(edBox.taH - edBox.gH) <= 2, JSON.stringify(edBox));
 
 
-  // （用户反馈 #8「脚本定时页面疑似时间显示异常」）：脚本页的表头只有 7 个 <th>
+  // （「脚本定时页面疑似时间显示异常」）：脚本页的表头只有 7 个 <th>
   // （名字/计划/预算/上次运行/下次运行/状态/操作），而 renderScripts 每行塞 9 个单元格
   // （任务名/文件/运行时/计划/预算/…）—— 每个表头都右移两列，「预算 2 分 0 秒」正好落在
   // 「上次运行」标题底下，读起来就是「上次运行 2 分 0 秒前」。报障记录里这么误读过一次。
@@ -2619,8 +2619,8 @@ async function main() {
   check('源码编辑器能跳到指定行（第 2500 行 + 滚到位 + 工具条报位置）',
     jump.line === 2500 && jump.scrollTop > 0 && /第 2500 行/.test(jump.pos), JSON.stringify(jump));
 
-  // ---------------------------------------------------------------- 卸载插件（第 274 轮）
-  // 用户问的是「删插件数据会保留吗」。这里要能**说出**会留什么、并且真的能选。
+  // ---------------------------------------------------------------- 卸载插件
+  // 界面要能**说出**删插件会留什么、并且真的能选。
   // 四条：弹窗列出数据 / 默认保留 / 勾掉后提示变危险色 / 真删之后数据还在。
   // 两个种子插件都要有数据：`seed` 用来验「预览接口」，`seed-extra` 用来验「弹窗里
   // 真的列出了东西」（只给其中一个造数据的话，弹窗那条会因为「没有数据」而空着 ——

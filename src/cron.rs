@@ -103,7 +103,7 @@ impl CronSchedule {
         self.next_after_in(from)
     }
 
-    /// 同一份算法，换一个时区（unpanel 2.3 第二步）。
+    /// 同一份算法，换一个时区（unpanel 2.3）。
     ///
     /// 生产走 `Local`，DST 用例走 `chrono_tz` 的具体时区 —— **代码完全相同**。
     pub fn next_after_in<Tz: TimeZone>(&self, from: DateTime<Tz>) -> Option<DateTime<Tz>>

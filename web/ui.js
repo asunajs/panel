@@ -1360,7 +1360,7 @@
       // 实时流可能抢在前面画了行（历史这一枪要绕一圈网络）——那就别再铺，
       // 否则旧行会盖在新行后面，屏上时间倒流。
       if (this._lines > 0) return;
-      // 走 _ingest：历史行同样要过一遍去重/保序（它和实时帧会重叠）
+      // 走 _ingest：历史行同样要做去重/保序（它和实时帧会重叠）
       for (const row of rows.slice().reverse()) this._ingest(row);
     }
 
@@ -1542,7 +1542,7 @@
   }
 
   // ── 给插件页的纯函数（不碰网络、不碰布局）────────────────────────────
-  //  这四个东西四个插件的 webui 各实现过一遍：掩码、时间格式、提示行、忙碌按钮。
+  //  这四个东西四个插件的 webui 各自实现过一份：掩码、时间格式、提示行、忙碌按钮。
   //  收在面板一处，插件调用即可；口径要改只改这里。
   const pMask = (v, head = 3, tail = 4) => {
     const s = v === undefined || v === null ? '' : String(v);
@@ -1576,7 +1576,7 @@
     else if (kind === 'warn' || kind === 'warning') node.classList.add('hint-warn');
   };
 
-  /** HTML 转义：拼 innerHTML 时把用户数据过一遍（四个插件里只有 mcloud 自己写了一份）。 */
+  /** HTML 转义：拼 innerHTML 前对用户数据逐个转义（四个插件里只有 mcloud 自己写了一份）。 */
   const pEsc = (s) => String(s === undefined || s === null ? '' : s)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')

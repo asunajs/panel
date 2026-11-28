@@ -341,7 +341,7 @@ async function main() {
   check('⑫ 设完浮层收起、面板能用',
     (await visible('setup-gate')) === false && (await js("document.querySelectorAll('#cards-engine .card').length")) > 0);
 
-  // 13. 登出（用户报「没有退出登录」）：设置口令之后，侧栏底部要能退出
+  // 13. 登出（功能缺口：「没有退出登录」）：设置口令之后，侧栏底部要能退出
   const logoutShown = await js("!document.getElementById('sidebar-logout').classList.contains('hidden')");
   check('⑬ 有口令时侧栏显示「退出登录」', logoutShown === true, String(logoutShown));
   await js("document.getElementById('sidebar-logout').click()");

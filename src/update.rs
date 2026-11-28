@@ -1,6 +1,6 @@
 //! 检查更新 + 暂存 + 优雅安装。
 //!
-//! 行为契约（第 275 轮）：
+//! 行为契约：
 //!
 //! 1. **下载和安装分开**。自己编译的那台机器用 POST /api/update/local 直接拿本地二进制；
 //!    其它情况用 POST /api/update/apply 查最新、按本机挑资产、下载校验并暂存；
@@ -395,11 +395,11 @@ pub async fn download(dir: &Path, name: &str, url: &str, sums_url: Option<&str>)
 }
 
 
-/// 按**这台机器**挑更新资产（第 268 轮）。
+/// 按**这台机器**挑更新资产。
 ///
 /// ⚠ 不能用浏览器的 `navigator.userAgent`：下载是**服务端**动作，落到面板所在的那台机器上。
-/// 用 Windows 的浏览器打开一台 Linux 面板 → 挑了 `.exe` → 到 Linux 上根本替换不了
-/// （用户 2026-11-26 报的就是这个）。同理架构也看主机，不看浏览器。
+/// 用 Windows 的浏览器打开一台 Linux 面板 → 挑了 `.exe` → 到 Linux 上根本替换不了。
+/// 同理架构也看主机，不看浏览器。
 pub fn pick_asset_for(os: &str, arch: &str, assets: &[Value]) -> Option<(String, String)> {
     let name_of = |a: &Value| a.get("name").and_then(Value::as_str).unwrap_or("").to_string();
     let url_of = |a: &Value| a.get("url").and_then(Value::as_str).unwrap_or("").to_string();
@@ -465,7 +465,7 @@ pub fn changelog_for(version: &str) -> Option<String> {
 
 /// 用**本地已有的二进制**暂存更新（自己构建的那台机器不该先传上 GitHub 再下回来）。
 ///
-/// `src` 是本地文件（例如 `target/release/panel`）。我们把它当作「新版本」签下来：
+/// `src` 是本地文件（例如 `target/release/panel`）。把 `src` 当作「新版本」签下来：
 /// 复制到 updates/、记下 sha256 和它的版本号，之后的排水/替换/重启与在线更新完全同一条路。
 /// 版本号取自该二进制自己报的 `panel version`（而不是猜）。
 pub fn stage_local(dir: &Path, src: &Path) -> Result<Value, String> {
@@ -512,7 +512,7 @@ pub fn stage_local(dir: &Path, src: &Path) -> Result<Value, String> {
         path: path.display().to_string(),
         bytes: bytes.len() as u64,
         sha256: sha,
-        // 本地构建没有发布方签名：我们把**自己算的**哈希记下来，提交前再核一次
+        // 本地构建没有发布方签名：把**本地算的**哈希记下来，提交前再核一次
         // （防的是「暂存后被别的进程改过」，不是防发布方）。
         verified: false,
         os: crate::platform::os_name().to_string(),

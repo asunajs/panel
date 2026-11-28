@@ -40,11 +40,11 @@ use super::*;
 
     #[test]
     fn redacts_phone_keeping_first_and_last() {
-        assert_eq!(redact("账号 19900199001 未登录"), "账号 199****9001 未登录");
+        assert_eq!(redact("账号 13800013800 未登录"), "账号 138****3800 未登录");
         // 12 位不是手机号，别误伤
-        assert_eq!(redact("id=199001990012"), "id=199001990012");
+        assert_eq!(redact("id=138000138002"), "id=138000138002");
         // 前一位是数字也不算（可能是更长数字的一部分）
-        assert_eq!(redact("919900199001"), "919900199001");
+        assert_eq!(redact("913800013800"), "913800013800");
     }
 
     #[test]

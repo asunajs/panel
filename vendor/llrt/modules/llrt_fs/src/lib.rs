@@ -127,7 +127,7 @@ impl ModuleDef for FsModule {
 
             default.set("promises", promises)?;
             default.set("accessSync", Func::from(access_sync))?;
-            // Node 的 existsSync：**任何错误都当 false**，不抛（第 253 轮补）。
+            // Node 的 existsSync：**任何错误都当 false**，不抛（本仓补）。
             default.set("existsSync", Func::from(exists_sync))?;
             default.set("mkdirSync", Func::from(mkdir_sync))?;
             default.set("mkdtempSync", Func::from(mkdtemp_sync))?;
