@@ -12,7 +12,7 @@
 //
 // 依赖：本机有 Microsoft Edge 或 Chrome；node >= 22（用全局 WebSocket）。
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -21,6 +21,23 @@ const CDP_PORT = Number(process.env.UI_CHECK_CDP_PORT || 9334);
 const KEEP = process.argv.includes('--keep');
 const ROOT = process.cwd();
 const BIN = path.join(ROOT, 'target', 'debug', 'panel');
+// 二进制必须是**当前源码**编出来的：门禁只跑 cargo test / check 时，target/debug/panel
+// 还是旧版本 —— 界面检查会拿老二进制跑一遍，报一堆「新功能不存在」的假红（2026-11-29 踩到：
+// 0.9.5 的二进制跑 0.9.7 的断言，失败信息里 state 全是 null，看着像前端坏了）。
+// 版本号对不上就当场说清楚，别让人去猜。
+try {
+  const want = (readFileSync(path.join(ROOT, 'Cargo.toml'), 'utf8').match(/^version = "([^"]+)"/m) || [])[1];
+  const got = execFileSync(BIN, ['version'], { encoding: 'utf8' }).trim();
+  if (want && !got.includes(want)) {
+    console.error(`✗ target/debug/panel 是旧版本（${got}），当前源码是 ${want}`);
+    console.error('  先 cargo build，再跑这条门禁。');
+    process.exit(2);
+  }
+} catch (e) {
+  console.error('✗ 读不到 target/debug/panel 的版本：' + (e && e.message ? e.message : e));
+  console.error('  先 cargo build。');
+  process.exit(2);
+}
 // 用固定标识重签一次：不签的话每跑一次门禁就弹一轮「正在验证 panel-<哈希>」，
 // 那个框只有最小化按钮 ⇒ Dock 里攒一堆关不掉的空白图标。见 scripts/sign-panel.sh。
 try {

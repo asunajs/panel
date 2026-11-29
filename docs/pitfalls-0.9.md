@@ -252,3 +252,15 @@ CDP 的 `Runtime.evaluate` 带 `awaitPromise: true`，于是这次求值永远�
 `web/ui.js` 里明明实现了。cmcc 仓自己补在 `types/panel-ui.d.ts` 里，于是
 `check-plugin-shared` 报「cmcc 与面板不一致」，方向正好相反（是**面板漏了**，
 不是插件多写了）。补齐后另外四个插件仓要各自 `sync-types` 才对齐。
+
+## 276. 界面门禁跑的是 target/debug/panel，不是你的源码
+
+**症状**：改了前端/后端，跑 `node scripts/ui-check.mjs` 得到一堆莫名其妙的红，
+失败详情里 `state` 全是 `null`、版本号还是两版之前 —— 看着像前端整体崩了。
+
+**原因**：`ui-check.mjs` 直接 `spawn(target/debug/panel)`。只跑过 `cargo test` / `cargo check`
+时，那个二进制还是旧的；断言是拿新源码写的，程序是老二进制 → 假红。
+
+**现在**：脚本启动前先比对 `Cargo.toml` 的版本与 `panel version` 的输出，不一致直接退出并提示
+`先 cargo build`。同版本的源码改动仍可能漏（版本号没变时比对不出来），所以改完后端记得先
+`cargo build` 再跑界面门禁。
