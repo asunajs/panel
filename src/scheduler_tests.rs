@@ -630,3 +630,41 @@ fn restoring_a_passed_beat_still_fires_it() {
     assert_eq!(t.next_fire.timestamp_millis(), beat.timestamp_millis());
     assert!(trigger_at(&t) <= now, "恢复之后应当立刻算「到点」");
 }
+
+#[test]
+fn override_budget_wins_over_the_registration() {
+    // 没人改：跟着插件注册的建议走
+    assert_eq!(budget_after_override(600_000, None), 600_000);
+    // 人改过：覆盖赢（第 207 轮用户报的「改了还是 600 秒」就是这里没实现）
+    assert_eq!(budget_after_override(600_000, Some(900_000)), 900_000);
+    // 覆盖也夹上限，但不静默 —— 夹只发生在内存态，路由层会先报错
+    assert_eq!(
+        budget_after_override(600_000, Some(u64::MAX)),
+        crate::scheduler::max_budget_ms()
+    );
+    // 覆盖 0 会变成 1 毫秒（每拍立刻超预算），所以夹到 1
+    assert_eq!(budget_after_override(600_000, Some(0)), 1);
+    // 建议是 0（老库缺省）：退回默认预算，不能变成 1 毫秒
+    assert_eq!(budget_after_override(0, None), default_budget_ms());
+}
+
+
+/// 日志里展示「当前生效的调度」要说人话，不能吐原始 JSON（2026-11-29 用户报：
+/// 一条 INFO 里塞着 `json:{"type":"expr","expr":"0 5 0,12,22 * * *","jitter":"30m"}`）。
+#[test]
+fn describe_schedule_speaks_human() {
+    assert_eq!(describe_schedule("0 5 * * *"), "0 5 * * *", "普通 cron 原样");
+    assert_eq!(
+        describe_schedule("json:{\"type\":\"expr\",\"expr\":\"0 5 0,12,22 * * *\",\"jitter\":\"30m\"}"),
+        "0 5 0,12,22 * * *（抖动 30m）"
+    );
+    // 没有 jitter：只给 expr
+    assert_eq!(
+        describe_schedule("json:{\"type\":\"expr\",\"expr\":\"0 9 * * *\"}"),
+        "0 9 * * *"
+    );
+    // 坏 JSON / 缺 expr：退回原文（不能把日志搞没）
+    assert_eq!(describe_schedule("json:{oops"), "json:{oops");
+    assert_eq!(describe_schedule("json:{\"type\":\"expr\"}"), "json:{\"type\":\"expr\"}");
+    assert_eq!(describe_schedule(""), "");
+}

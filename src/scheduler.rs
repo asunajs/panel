@@ -56,6 +56,7 @@ type TaskRow = (
     Option<i64>,
     i64,
     Option<i64>,
+    Option<i64>,
 );
 
 pub fn default_budget_ms() -> u64 {
@@ -133,6 +134,25 @@ fn saved_lead(lead_override: bool, lead_ms: u64) -> Option<u64> {
     lead_override.then_some(lead_ms)
 }
 
+/// 生效预算：有「人改的那份」就用它（并夹到上限），否则跟着插件注册的建议走。
+///
+/// 纯函数，因为这条判据错了的代价是「用户改了预算却按旧值跑」——
+/// 第 207 轮用户报的就是这个现象（配置改了、任务仍按 600 秒）。
+fn budget_after_override(suggest: u64, over: Option<u64>) -> u64 {
+    match over {
+        Some(v) => v.clamp(1, max_budget_ms()),
+        // 建议可能是 0（老库里 suggest_budget_ms 缺省是 0）：退回默认预算，别变成 1 毫秒
+        None => {
+            let s = suggest.max(1).clamp(1, max_budget_ms());
+            if suggest == 0 {
+                default_budget_ms().clamp(1, max_budget_ms())
+            } else {
+                s
+            }
+        }
+    }
+}
+
 /// 这次运行是被**主动停掉**的（插件重载/卸载、进程收尾把 invocation 停了），
 /// 不是任务自己失败。rquickjs 那边冒出来的是 `AbortError: invocation 已停止`。
 ///
@@ -187,6 +207,11 @@ struct Task {
     base_cron: String,
     /// 插件建议的预算（毫秒）。生效的是 budget_ms。
     suggest_budget_ms: u64,
+    /// 人改过的预算（毫秒）。None = 跟着插件注册走。
+    ///
+    /// 和 `lead_override` 同一个道理：注册值每次加载都会重算，而**人改的那份**必须落库，
+    /// 否则插件一重载就被冲回去（第 207 轮用户报的「改了预算还是按 600 秒跑」）。
+    override_budget: Option<u64>,
     /// 插件建议的提前量（毫秒）。
     suggest_lead_ms: u64,
     /// 这条任务只是建议、还没被采纳（插件更新引入的新任务名）→ 不调度、界面标「待采纳」。
@@ -276,6 +301,27 @@ struct Task {
 /// 为什么要单独算：调度器只认「现在到点了」，不知道中间那段时间进程没在跑。
 /// 醒来时它会**补跑一次**然后按现在的节拍继续（不补一长串，否则插件会被打爆），
 /// 但「少了 6 拍」这件事得说出来 —— 否则用户看到的是「日志里少了几次」，无从判断。
+/// 把「生效的调度」说成人话：
+///
+/// `json:{"type":"expr","expr":"0 5 0,12,22 * * *","jitter":"30m"}` → `0 5 0,12,22 * * *（抖动 30m）`。
+/// 日志里直接吐原始 JSON 是一屏噪音：用户要看的是「几点跑」，不是存储格式。
+fn describe_schedule(expr: &str) -> String {
+    let Some(rest) = expr.strip_prefix("json:") else {
+        return expr.to_string();
+    };
+    let Ok(v) = serde_json::from_str::<Json>(rest) else {
+        return expr.to_string();
+    };
+    let e = v.get("expr").and_then(Json::as_str).unwrap_or("");
+    if e.is_empty() {
+        return expr.to_string();
+    }
+    match v.get("jitter").and_then(Json::as_str) {
+        Some(j) if !j.is_empty() => format!("{e}（抖动 {j}）"),
+        _ => e.to_string(),
+    }
+}
+
 fn skipped_beats(
     schedule: &crate::cron::Schedule,
     at: DateTime<Local>,
@@ -365,6 +411,7 @@ impl Task {
             name,
             base_cron: cron.clone(),
             suggest_budget_ms: budget_ms.clamp(1, max_budget_ms()),
+            override_budget: None,
             suggest_lead_ms: lead_ms,
             pending_adopt: false,
             cron,
@@ -408,6 +455,7 @@ impl Task {
             cron: String::new(),
             base_cron: String::new(),
             suggest_budget_ms: budget_ms,
+            override_budget: None,
             suggest_lead_ms: 0,
             pending_adopt: false,
             override_expr: None,
@@ -456,6 +504,7 @@ impl Task {
             cron: String::new(),
             base_cron: String::new(),
             suggest_budget_ms: budget_ms.clamp(1, max_budget_ms()),
+            override_budget: None,
             suggest_lead_ms: 0,
             pending_adopt: false,
             override_expr: None,
@@ -579,6 +628,8 @@ pub struct TaskView {
     pub cron_base: String,
     /// 插件建议的预算；和 budget_ms 不一样时可以提示「采纳建议」。
     pub suggest_budget_ms: u64,
+    /// 人改过的预算（None = 跟着插件注册走）。界面据此决定「恢复插件建议」显不显示。
+    pub budget_override: Option<u64>,
     /// 只有建议、还没采纳（插件更新引入的新任务名）：不调度，界面标「待采纳」。
     pub pending_adopt: bool,
     /// 插件写的一行摘要（set_job_summary）。
@@ -777,6 +828,13 @@ pub enum Cmd {
         plugin: String,
         name: String,
         expr: Option<String>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// 改一条任务的**单次预算**。None = 恢复成插件注册时给的那个。
+    SetBudget {
+        plugin: String,
+        name: String,
+        budget: Option<u64>,
         reply: oneshot::Sender<Result<(), String>>,
     },
     /// 各 runtime 的 JS 堆占用。回 (字节合计, 取到的个数, 插件总数)。
@@ -1165,6 +1223,28 @@ impl Scheduler {
         .await?
     }
 
+    /// 改一条任务的单次预算（None = 恢复插件注册的建议）。
+    ///
+    /// 为什么要有（第 207 轮）：用户改了插件配置里的预算，任务仍按旧值跑 ——
+    /// tasks.budget_ms 只由「插件注册」和「采纳建议」写，面板没有入口，
+    /// 而插件注册要等它重新加载。这条入口让人改的那份**落库**，
+    /// 插件重载、面板重启都不回退（和「改计划」同一个口径）。
+    pub async fn set_budget(
+        &self,
+        plugin: &str,
+        task: &str,
+        budget: Option<u64>,
+    ) -> Result<(), String> {
+        let (plugin, task) = (plugin.to_string(), task.to_string());
+        self.call(|reply| Cmd::SetBudget {
+            plugin,
+            name: task,
+            budget,
+            reply,
+        })
+        .await?
+    }
+
     pub fn unload(&self, name: &str) {
         let _ = self.tx.send(Cmd::Unload {
             name: name.to_string(),
@@ -1471,6 +1551,8 @@ struct PersistJob {
     suggest_budget_ms: i64,
     suggest_lead_ms: i64,
     pending_adopt: bool,
+    /// 人改过的预算（NULL = 跟着插件注册走）。
+    override_budget: Option<i64>,
 }
 
 /// 起调度器。`config` 是所有插件共享的只读配置（`host.config()`）。
@@ -1535,8 +1617,8 @@ pub fn start(
                 .call(move |c| {
                     c.execute(
                         "INSERT INTO tasks(plugin,name,cron,budget_ms,enabled,next_at,override_expr,summary,blockers,lead_ms,deleted_at,
-                                           suggest_cron,suggest_budget_ms,suggest_lead_ms,pending_adopt)
-                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+                                           suggest_cron,suggest_budget_ms,suggest_lead_ms,pending_adopt,override_budget_ms)
+                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
                          ON CONFLICT(plugin,name) DO UPDATE SET
                            cron=excluded.cron, budget_ms=excluded.budget_ms,
                            enabled=excluded.enabled, next_at=excluded.next_at,
@@ -1546,12 +1628,13 @@ pub fn start(
                            suggest_cron=excluded.suggest_cron,
                            suggest_budget_ms=excluded.suggest_budget_ms,
                            suggest_lead_ms=excluded.suggest_lead_ms,
-                           pending_adopt=excluded.pending_adopt",
+                           pending_adopt=excluded.pending_adopt,
+                           override_budget_ms=excluded.override_budget_ms",
                         rusqlite::params![
                             j.plugin, j.name, j.cron, j.budget, j.enabled, j.next, j.ov,
                             j.summary, j.blockers, j.lead, j.deleted_at,
                             j.suggest_cron, j.suggest_budget_ms, j.suggest_lead_ms,
-                            j.pending_adopt as i64
+                            j.pending_adopt as i64, j.override_budget
                         ],
                     )
                     .map(|_| ())
@@ -1672,6 +1755,8 @@ struct SavedTask {
     suggest_budget_ms: u64,
     suggest_lead_ms: u64,
     pending_adopt: bool,
+    /// 人改过的预算（None = 跟着插件注册走）。
+    override_budget: Option<u64>,
 }
 
 async fn load_saved(db: &Db) -> HashMap<(String, String), SavedTask> {
@@ -1680,7 +1765,8 @@ async fn load_saved(db: &Db) -> HashMap<(String, String), SavedTask> {
             let mut st = c
                 .prepare(
                     "SELECT plugin,name,override_expr,enabled,summary,blockers,lead_ms,deleted_at,
-                        suggest_cron,suggest_budget_ms,suggest_lead_ms,pending_adopt,next_at FROM tasks",
+                        suggest_cron,suggest_budget_ms,suggest_lead_ms,pending_adopt,next_at,
+                        override_budget_ms FROM tasks",
                 )
                 .map_err(|e| e.to_string())?;
             let out: Vec<TaskRow> = st
@@ -1699,6 +1785,7 @@ async fn load_saved(db: &Db) -> HashMap<(String, String), SavedTask> {
                         r.get::<_, Option<i64>>(10)?,
                         r.get::<_, i64>(11)?,
                         r.get::<_, Option<i64>>(12)?,
+                        r.get::<_, Option<i64>>(13)?,
                     ))
                 })
                 .map_err(|e| e.to_string())?
@@ -1710,7 +1797,7 @@ async fn load_saved(db: &Db) -> HashMap<(String, String), SavedTask> {
     match rows {
         Ok(list) => list
             .into_iter()
-            .map(|(p, n, ov, en, sum, bl, lead, del, sg, sgb, sgl, pend, nx)| {
+            .map(|(p, n, ov, en, sum, bl, lead, del, sg, sgb, sgl, pend, nx, ovb)| {
                 (
                     (p, n),
                     SavedTask {
@@ -1725,6 +1812,7 @@ async fn load_saved(db: &Db) -> HashMap<(String, String), SavedTask> {
                         suggest_budget_ms: sgb.map(|v| v.max(0) as u64).unwrap_or(0),
                         suggest_lead_ms: sgl.map(|v| v.max(0) as u64).unwrap_or(0),
                         pending_adopt: pend != 0,
+                        override_budget: ovb.map(|v| v.max(1) as u64),
                     },
                 )
             })
@@ -2183,6 +2271,44 @@ impl Inner {
                             self.tasks[i].cron = e.clone();
                             self.tasks[i].override_expr = Some(e);
                             self.tasks[i].pending_adopt = false;
+                        }
+                    }
+                    self.persist_task(i);
+                    Ok(())
+                })();
+                let _ = reply.send(out);
+            }
+            Cmd::SetBudget {
+                plugin,
+                name,
+                budget,
+                reply,
+            } => {
+                let out = (|| -> Result<(), String> {
+                    let i = self
+                        .find(&plugin, &name)
+                        .ok_or_else(|| format!("没有这个任务: {plugin}/{name}"))?;
+                    match budget {
+                        Some(v) => {
+                            // 超上限**报错不静默夹**：和 lead_ms 一个口径。静默夹住的话，
+                            // 用户以为「改成 3 小时了」，实际只有 90 分钟，日志里一个字都没有。
+                            if v == 0 {
+                                return Err("预算不能是 0（要恢复插件的建议请传 null）".to_string());
+                            }
+                            if v > max_budget_ms() {
+                                return Err(format!(
+                                    "预算最大 {} 毫秒（{} 分钟），给的是 {v}",
+                                    max_budget_ms(),
+                                    max_budget_ms() / 60_000
+                                ));
+                            }
+                            self.tasks[i].override_budget = Some(v);
+                            self.tasks[i].budget_ms = v;
+                        }
+                        None => {
+                            self.tasks[i].override_budget = None;
+                            self.tasks[i].budget_ms =
+                                budget_after_override(self.tasks[i].suggest_budget_ms, None);
                         }
                     }
                     self.persist_task(i);
@@ -2665,6 +2791,7 @@ impl Inner {
                 },
                 cron_base: t.base_cron.clone(),
                 suggest_budget_ms: t.suggest_budget_ms,
+                budget_override: t.override_budget,
                 pending_adopt: t.pending_adopt,
                 summary: t.summary.clone(),
                 blockers: t.blockers.clone(),
@@ -2840,6 +2967,7 @@ impl Inner {
                 suggest_budget_ms: t.suggest_budget_ms,
                 suggest_lead_ms: t.suggest_lead_ms,
                 pending_adopt: t.pending_adopt,
+                override_budget: t.override_budget,
             },
         );
     }
@@ -2864,6 +2992,8 @@ impl Inner {
             }
         }
         self.tasks[i].budget_ms = self.tasks[i].suggest_budget_ms.clamp(1, max_budget_ms());
+        // 采纳 = 回到插件当前的建议，人改的那份作废
+        self.tasks[i].override_budget = None;
         if self.tasks[i].suggest_lead_ms > 0 {
             self.tasks[i].lead_ms = self.tasks[i].suggest_lead_ms.min(LEAD_MAX_MS);
             self.tasks[i].lead_override = true;
@@ -2893,6 +3023,12 @@ impl Inner {
         if s.suggest_budget_ms > 0 {
             self.tasks[i].suggest_budget_ms = s.suggest_budget_ms;
         }
+        // 人改过的预算优先：注册值只更新「建议」，生效值按覆盖算。
+        self.tasks[i].override_budget = s.override_budget;
+        self.tasks[i].budget_ms = budget_after_override(
+            self.tasks[i].suggest_budget_ms,
+            self.tasks[i].override_budget,
+        );
         self.tasks[i].suggest_lead_ms = s.suggest_lead_ms;
         self.tasks[i].pending_adopt = s.pending_adopt;
         self.tasks[i].summary = s.summary;
@@ -3140,12 +3276,16 @@ impl Inner {
                                 }
                             }
                         } else if before != cron && !self.tasks[i].pending_adopt {
+                            // 这条**不配当 INFO**：它是「插件版本变了」的副产品，用户要看
+                            // 的是任务行上的「采纳建议」按钮，不是每次重载都在日志里读一段 JSON
+                            //（2026-11-29 用户原话：谁没事看日志啊）。降到 debug，留痕可查。
                             self.log.emit(
                                 &plugin,
                                 None,
-                                Level::Info,
+                                Level::Debug,
                                 format!(
-                                    "任务 {name} 的建议改成了 {cron}；当前仍按 {before} 跑（重载不自动采纳，要采纳请点「采纳建议」或重装插件）"
+                                    "任务 {name} 的建议计划变成 {cron}；当前按 {} 跑（任务行上有「采纳建议」）",
+                                    describe_schedule(&before)
                                 ),
                             );
                         }
@@ -3293,6 +3433,7 @@ impl Inner {
             suggest_budget_ms: t.suggest_budget_ms as i64,
             suggest_lead_ms: t.suggest_lead_ms as i64,
             pending_adopt: t.pending_adopt,
+            override_budget: t.override_budget.map(|v| v as i64),
         };
         let (p, n) = (job.plugin.clone(), job.name.clone());
         if self.persist.send(job).is_err() {

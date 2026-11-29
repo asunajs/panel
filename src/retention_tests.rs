@@ -254,7 +254,7 @@ fn minute_offset_is_stable_and_off_the_hour() {
     // 不同目录大概率不同时刻（多实例不同时动手）；这里只验它在范围内、可为 0 的可能性被排除
     for seed in ["a", "b", "panel-3030", "panel-3031", "/tmp/x"] {
         let m = minute_offset(seed);
-        assert!(m >= 3 && m <= 52, "{seed} 的偏移越界: {m}");
+        assert!((3..=52).contains(&m), "{seed} 的偏移越界: {m}");
     }
 }
 

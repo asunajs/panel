@@ -1031,6 +1031,56 @@ async function main() {
   check('保存后弹窗自己关掉',
     (await js("document.getElementById('task-action').classList.contains('hidden')")) === true);
 
+  // 单次预算能就地改（第 207 轮）：以前只有「插件注册」和「采纳建议」写 tasks.budget_ms，
+  // 面板没有入口 —— 用户改了插件配置里的预算，任务仍按旧值跑。
+  await js(
+    "(async()=>{const tr=[...document.querySelectorAll('#tasks-body tr')].find(r=>r.textContent.includes('tick'));" +
+    " tr.querySelector('.task-more').click(); await new Promise(r=>setTimeout(r,250));" +
+    " document.querySelector('[data-ta-tab=plan]').click(); return 1;})()");
+  await sleep(300);
+  const budgetUi = JSON.parse(await js(
+    "(()=>{const i=document.querySelector('#sched-form .sched-budget-input');" +
+    "const note=document.querySelector('#sched-form .sched-budget-note');" +
+    "return JSON.stringify({has:!!i,val:i?i.value:'',max:i?i.max:'',note:note?note.textContent:''});})()"));
+  check('计划页有「单次预算」输入框且预填当前值',
+    budgetUi.has === true && Number(budgetUi.val) > 0, JSON.stringify(budgetUi));
+  check('预算输入框旁边写清上限和插件建议',
+    /上限/.test(budgetUi.note) && /建议/.test(budgetUi.note), budgetUi.note);
+
+  // 填一个超过上限的值 → 保存前就被拦（不发请求、不假装成功）
+  await js(
+    "(()=>{const i=document.querySelector('#sched-form .sched-budget-input');" +
+    "i.value='999999';i.dispatchEvent(new Event('input',{bubbles:true}));return 1;})()");
+  await sleep(200);
+  const overNote = await js("document.querySelector('#sched-form .sched-budget-note').className");
+  check('填超过上限时那一行变红字', /err-text/.test(overNote || ''), overNote);
+
+  // 改成 900 秒 → 保存 → 后端 budget_ms 真的是 900000
+  await js(
+    "(()=>{const i=document.querySelector('#sched-form .sched-budget-input');" +
+    "i.value='900';i.dispatchEvent(new Event('input',{bubbles:true}));return 1;})()");
+  await sleep(200);
+  await js("document.getElementById('task-action-save').click()");
+  const savedBudget = await waitFor(async () => {
+    const s2 = await (await fetch('http://127.0.0.1:' + PORT + '/api/state')).json();
+    const t = s2.tasks.find((x) => x.plugin === 'seed' && x.name === 'tick');
+    return t && t.budget_ms === 900000 ? t : null;
+  }, 6000, '预算写回后端').catch(() => null);
+  check('计划页改预算真的写回后端（900 秒）', !!savedBudget, savedBudget ? 'ok' : '后端 budget_ms 没变');
+  // 重新打开弹窗看页脚：「恢复插件建议」在**改过预算**之后也要出现
+  // （以前只看 cron_override，改预算的人看不到它）
+  await js(
+    "(async()=>{const tr=[...document.querySelectorAll('#tasks-body tr')].find(r=>r.textContent.includes('tick'));" +
+    " tr.querySelector('.task-more').click(); await new Promise(r=>setTimeout(r,250));" +
+    " document.querySelector('[data-ta-tab=plan]').click(); return 1;})()");
+  await sleep(300);
+  const resetVisible = (await js(
+    "document.getElementById('task-action-reset').classList.contains('hidden')")) === false;
+  check('改过预算后「恢复插件建议」出现', resetVisible);
+  // 收尾：关掉弹窗，后面的断言还要看列表
+  await js("document.querySelector('#task-action [data-close]').click()");
+
+
   // 暂停也走弹窗：点 ⋯ → 运行页 → 暂停
   const pauseClicked = await js(
     "(async()=>{const tr=[...document.querySelectorAll('#tasks-body tr')].find(r=>r.textContent.includes('tick'));" +
@@ -1841,6 +1891,21 @@ async function main() {
   await js("state.update={};state.updateJob={phase:'idle'};renderUpdate();1");
   await sleep(150);
 
+  // 日志默认不显示 debug（2026-11-29）：建议变更、空闲卸载这类副产品都降到 debug，
+  // 如果「常规」视图仍然铺出来，等于没降级。
+  const dbg = JSON.parse(await js(
+    "JSON.stringify((()=>{const box=document.getElementById('logs-view');" +
+    "state.logs=[{ts:Date.now(),level:'debug',plugin:'p',message:'调试行'}," +
+    "{ts:Date.now(),level:'info',plugin:'p',message:'信息行'}];" +
+    "state.logLevel='';state.logMode=false;state.logQuery='';renderLogs();" +
+    "const plain=[...box.querySelectorAll('.log-line')].map(n=>n.textContent);" +
+    "document.querySelector('.seg-item[data-level=debug]').click();" +
+    "return {plain,check:1};})())"
+  ));
+  check('日志默认不铺 debug 行（点 debug 档才看）',
+    dbg.plain.length === 1 && /信息行/.test(dbg.plain[0]), JSON.stringify(dbg));
+  await js("document.querySelector('.seg-item[data-level=\"\"]').click();1");
+
   // 优雅更新：下载后先暂存，确认前不重启；排水时显示等待项和取消入口。
   const updReady = JSON.parse(await js(
     "JSON.stringify((()=>{state.updateJob={phase:'ready',version:'9.9.9',verified:true};renderUpdate();" +
@@ -2433,8 +2498,9 @@ async function main() {
     // humanMs 把 300000 渲染成「5 分 0 秒」—— 断言认这个，别写死一种排版
     !!budgetCard.text && /5 分|300 秒/.test(budgetCard.text) && !/30\.0 秒|30 秒/.test(budgetCard.text),
     JSON.stringify(budgetCard));
-  check('卡片写清了改哪里（PANEL_BUDGET_MS）',
-    !!budgetCard.text && /PANEL_BUDGET_MS/.test(budgetCard.text), JSON.stringify(budgetCard));
+  // 改哪里：环境变量（旧文案）或「任务 → ⋯ → 计划」（新文案）都算说清了。
+  check('卡片写清了改哪里（环境变量或任务页）',
+    !!budgetCard.text && /PANEL_BUDGET_MS|计划/.test(budgetCard.text), JSON.stringify(budgetCard));
 
   // 收尾：还原注入的假入口，后面的断言还得看真实数据
   await js(`(()=>{const box=document.getElementById('nav-plugin-list');

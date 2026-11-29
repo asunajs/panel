@@ -542,7 +542,7 @@ function renderCards() {
     setCard(engine, 'JS 内存', humanBytes(s.js_memory_bytes), jsNote);
     setCard(taskBox, '插件', String(state.plugins.length), busy ? busy + ' 个正在跑' : '全部空闲');
     setCard(taskBox, '任务', String(state.tasks.length), tripped ? tripped + ' 个熔断中' : '全部正常');
-    setCard(taskBox, '单次预算', humanMs(s.default_budget_ms), '默认值（PANEL_BUDGET_MS 可改），可按任务覆盖');
+    setCard(taskBox, '单次预算', humanMs(s.default_budget_ms), '默认值；单条任务在「任务 → ⋯ → 计划」里改');
     setCard(taskBox, '预算打断', String(s.budget_kills === undefined ? 0 : s.budget_kills), 'CPU 预算耗尽次数');
   } else {
     clear(engine);
@@ -556,7 +556,7 @@ function renderCards() {
     taskBox.append(
       card('插件', String(state.plugins.length), busy ? busy + ' 个正在跑' : '全部空闲'),
       card('任务', String(state.tasks.length), tripped ? tripped + ' 个熔断中' : '全部正常'),
-      card('单次预算', humanMs(s.default_budget_ms), '默认值（PANEL_BUDGET_MS 可改），可按任务覆盖'),
+      card('单次预算', humanMs(s.default_budget_ms), '默认值；单条任务在「任务 → ⋯ → 计划」里改'),
       card('预算打断', String(s.budget_kills === undefined ? 0 : s.budget_kills), 'CPU 预算耗尽次数'),
     );
   }
@@ -1253,7 +1253,11 @@ function setTaskTab(name) {
   const t = taskActionTarget;
   const isPlan = name === 'plan' && !!t && !t.manual && !t.deleted;
   $('task-action-save').classList.toggle('hidden', !isPlan);
-  $('task-action-reset').classList.toggle('hidden', !isPlan || !t.cron_override);
+  // 计划或预算任一是人改过的，就给「恢复插件建议」
+  $('task-action-reset').classList.toggle(
+    'hidden',
+    !isPlan || (!t.cron_override && t.budget_override == null),
+  );
 }
 
 /** 「运行」页：会改状态的动作。每条带一句人话，不指望 tooltip。 */
@@ -1309,7 +1313,13 @@ function renderTaskMorePane(t) {
   kv('任务', t.name, true);
   kv('计划', t.manual ? '手动（由代码决定）' : cronLabel(t.cron), !t.manual);
   if (t.cron_base && t.cron_base !== t.cron) kv('插件注册', t.cron_base, true);
-  kv('单次预算', humanMs(t.budget_ms) + '（超过就掐断这一次；连续超会被熔断）');
+  kv(
+    '单次预算',
+    humanMs(t.budget_ms) +
+      (t.budget_override != null
+        ? '（你改的；插件建议 ' + humanMs(t.suggest_budget_ms) + '）'
+        : '（超过就掐断这一次；连续超会被熔断）'),
+  );
   if (t.suggest_budget_ms && t.suggest_budget_ms !== t.budget_ms) {
     kv('插件建议预算', humanMs(t.suggest_budget_ms));
   }
@@ -1373,8 +1383,53 @@ function prepareScheduleEdit(t) {
   schedAdvOpen = false;
   const hint = $('task-action-hint');
   hint.classList.remove('err-text');
-  hint.textContent = '只换计划，运行历史和暂停状态都保留。';
+  hint.textContent = '只换计划和预算，运行历史和暂停状态都保留。';
   renderScheduleForm();
+  form.append(budgetRow(t));
+}
+
+/** 计划页的「单次预算（秒）」一行。
+ *
+ * 为什么要在这儿（第 207 轮）：用户改了插件配置里的预算，任务仍按旧值跑 ——
+ * tasks.budget_ms 只由「插件注册」和「采纳建议」写，而注册要等插件重新加载。
+ * 这一行直接改**生效值**，落库，插件重载和面板重启都不回退（和改计划同一个口径）。
+ */
+function budgetRow(t) {
+  const wrap = el('div', 'sched-budget');
+  const row = el('label', 'field-inline');
+  row.append(el('span', 'muted', '单次预算'));
+  const inp = el('input', 'input sched-budget-input');
+  inp.type = 'number';
+  inp.min = '1';
+  inp.max = String(Math.round((state.stats && state.stats.max_budget_ms || 5400000) / 1000));
+  inp.step = '1';
+  inp.value = String(Math.round((t.budget_ms || 0) / 1000));
+  inp.dataset.budget = '1';
+  row.append(inp, el('span', 'muted', '秒'));
+  const unit = el('span', 'sched-budget-note');
+  const maxS = Math.round((state.stats && state.stats.max_budget_ms || 5400000) / 1000);
+  const sync = () => {
+    const n = Number(inp.value);
+    const bad = !Number.isFinite(n) || n < 1 || Math.round(n) > maxS;
+    unit.classList.toggle('err-text', bad);
+    unit.textContent = bad
+      ? '要在 1–' + maxS + ' 秒之间'
+      : '上限 ' + humanMs(maxS * 1000) + '；插件建议 ' + humanMs(t.suggest_budget_ms || 0);
+  };
+  inp.addEventListener('input', sync);
+  sync();
+  wrap.append(row, unit);
+  return wrap;
+}
+
+/** 计划页填的预算（秒 → 毫秒）；没填/没变就是 null。 */
+function budgetFromForm(t) {
+  const inp = document.querySelector('#sched-form .sched-budget-input');
+  if (!inp) return { ms: null, changed: false };
+  const n = Number(inp.value);
+  if (!Number.isFinite(n) || n < 1) return { ms: null, changed: false, bad: true };
+  const ms = Math.round(n) * 1000;
+  return { ms, changed: ms !== t.budget_ms };
 }
 
 /** 一行「标签 + 控件」。 */
@@ -1747,16 +1802,38 @@ function planShortLabel(plan) {
 
 async function saveTaskSchedule(expr) {
   if (!scheduleTarget) return;
+  const target = scheduleTarget;
   const btn = $('task-action-save');
   btn.disabled = true;
   try {
-    await api(taskPath(scheduleTarget, 'schedule'), { method: 'POST', body: { expr } });
+    // 预算先算：它要是填坏了，计划也别存一半（两个请求、一次点击，要么都成要么都别动）
+    const budget = budgetFromForm(target);
+    if (budget.bad) {
+      const hint = $('task-action-hint');
+      hint.textContent = '单次预算要在 1 秒以上';
+      hint.classList.add('err-text');
+      return;
+    }
+    await api(taskPath(target, 'schedule'), { method: 'POST', body: { expr } });
+    // expr === null 是「恢复插件建议」：计划和预算一起回退（按钮文案也是这么写的）
+    if (expr === null) {
+      if (target.budget_override != null) {
+        await api(taskPath(target, 'budget'), { method: 'POST', body: { budget_ms: null } });
+      }
+    } else if (budget.changed) {
+      await api(taskPath(target, 'budget'), { method: 'POST', body: { budget_ms: budget.ms } });
+    }
     closeTaskPanel();
     // 提示语要短：结构化计划存的是 `json:{...}`，而 toSentence 是英文短句
     // （"every day at 09:00"）—— 拼进「计划已改成「…」」就超过 20 字，被当成「长提示」
     // 钉到右上角，用户还得手动关掉它。这里给一句中文、能装进 20 字的标签。
     const shown = expr !== null && schedJson ? planShortLabel(schedJson) : cronLabel(expr);
-    notify(expr === null ? '已恢复插件注册的计划' : '计划已改成「' + shown + '」', 'ok');
+    notify(
+      expr === null
+        ? (target.budget_override != null ? '已恢复插件注册的计划和预算' : '已恢复插件注册的计划')
+        : '计划已改成「' + shown + '」',
+      'ok',
+    );
     await refresh();
   } catch (e) {
     if (e instanceof Unauthorized) { showGate(true, '令牌无效或已过期'); return; }
@@ -2076,6 +2153,9 @@ function logLine(l) {
 
 function logMatches(l) {
   if (state.logLevel && l.level !== state.logLevel) return false;
+  // 「全部」= 常规视图，**不含 debug**：debug 是给排查用的（空闲卸载、建议变更这类
+  // 副产品都降到了 debug），默认铺在日志页等于没降级。要看就点 debug。
+  if (!state.logLevel && l.level === 'debug') return false;
   return matches(l.message, state.logQuery) || matches(l.plugin, state.logQuery);
 }
 
@@ -2131,7 +2211,10 @@ function renderLogSearch(box) {
     emptyState(box, '没有匹配的日志', '换个词试试；搜索的是全部历史，不只是屏幕上这些');
     return;
   }
-  const rows = state.logRows.slice().reverse();
+  const rows = state.logRows
+    .filter((l) => state.logLevel || l.level !== 'debug')
+    .slice()
+    .reverse();
   for (const l of rows) box.append(logLine(l));
   const foot = el('div', 'log-foot');
   foot.append(el('span', '', '已显示 ' + state.logRows.length + ' / 共 ' + state.logTotal + ' 条'));
