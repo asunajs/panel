@@ -6,7 +6,7 @@
 //! 这两张当初漏了。
 //!
 //! 策略：**只留最近 N 条**（按 id，不按时间 —— id 单调，不会因为系统时钟回拨而误删），
-//! 后台每 5 分钟剪一次，启动时也剪一次。删了就删了，不归档：运行记录是「看最近发生了什么」
+//! 后台**每小时**剪一次，落在整点之外的固定分钟（见 minute_offset）。删了就删了，不归档：运行记录是「看最近发生了什么」
 //! 的东西，不是审计账本；要留证据自己导出备份。
 
 use std::time::Duration;
@@ -20,13 +20,45 @@ use crate::log::{Level, LogHub};
 pub const RUNS_KEEP: i64 = 20_000;
 /// 日志保留条数。
 pub const LOGS_KEEP: i64 = 20_000;
-/// 清理周期。跟通知发件箱一样是 30 秒级太频繁，5 分钟足够。
-pub const TICK: Duration = Duration::from_secs(300);
+/// 清理周期：一小时一次。
+///
+/// 以前是 5 分钟 —— 对「只增不减的两张表」这个量级完全没必要，反而把日志刷成流水账。
+pub const TICK: Duration = Duration::from_secs(3600);
+
+/// 每小时**第几分钟**开始清。
+///
+/// 不能落在整点：整点是所有定时任务、备份、监控一起醒来的时候，裁剪要扫 2 万行、
+/// 还可能 `wal_checkpoint`，撞上去只会让整点更卡。这里用数据目录路径散列出一个固定偏移
+/// （3–52 分），同一台机器每次都一样，多实例之间也不会同时动手。
+pub fn minute_offset(seed: &str) -> u32 {
+    // FNV-1a：稳定、无依赖，换个目录就换个时刻。
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in seed.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    3 + (h % 50) as u32
+}
+
+/// 下一次该跑的时刻：今天/本小时的 `minute` 分整点，已过就顺延一小时。
+pub fn next_run_at(now: chrono::DateTime<chrono::Local>, minute: u32) -> chrono::DateTime<chrono::Local> {
+    use chrono::Timelike;
+    let m = minute.min(59);
+    let mut t = now
+        .with_minute(m)
+        .and_then(|x| x.with_second(0))
+        .and_then(|x| x.with_nanosecond(0))
+        .unwrap_or(now);
+    if t <= now {
+        t += chrono::Duration::hours(1);
+    }
+    t
+}
 
 /// 日志裁剪的**低水位**：到顶后一次回落到 keep 的一半。
 ///
 /// 为什么要水位线（2026-11-29 现场）：裁剪完会写一行「清理旧记录：…」到 logs 表，
-/// 那一行让表又超一条 —— 下一拍再裁掉最旧的一条、再写一行，于是每 5 分钟一条自我循环。
+/// 那一行让表又超一条 —— 下一拍再裁掉最旧的一条、再写一行，于是每轮一条自我循环。
 /// 改成「到 keep 就裁回 keep/2」：
 ///   · 裁完瞬间腾出一半空间，下一次触发要再攒 10000 条日志；
 ///   · 每次触发都删一大批（而不是 -1 条），日志里那条 summary 才有信息量。
@@ -118,7 +150,7 @@ fn trim_runs(conn: &Connection, keep: i64) -> Result<i64, String> {
 /// 到顶才裁、一次回落到低水位：**超过 `keep` 就删到 `keep / 2`**。
 ///
 /// 直接「每次裁到 keep」会让「清理自己写的那行日志」立刻触发下一轮裁剪 ——
-/// 表里永远多一条，于是每拍都删一条、写一条（每 5 分钟一行，看着像套娃）。
+/// 表里永远多一条，于是每拍都删一条、写一条（现场每 5 分钟一行，看着像套娃）。
 /// 有了低水位，summary 行要再攒半个水位才轮到下一轮。
 fn trim_high_water(conn: &Connection, table: &str, keep: i64, low: i64) -> Result<i64, String> {
     if keep <= 0 {
@@ -152,14 +184,17 @@ fn trim(conn: &Connection, table: &str, keep: i64) -> Result<i64, String> {
     Ok(n as i64)
 }
 
-/// 后台每 [`TICK`] 剪一次；剪到东西就在日志里留一行（否则静默删除让人摸不着头脑）。
-pub fn spawn_ticker(db: Db, log: LogHub) -> tokio::task::JoinHandle<()> {
+/// 后台按小时清理：每次算「下一个非整点的整分时刻」再睡，醒来剪一次。
+///
+/// 为什么不用 `interval(1h)`：那样第一次 tick 立刻到（等于启动就剪一次），之后每小时
+/// 都落在「启动时刻」—— 而启动时刻完全可能是整点。按时刻算才能保证**永远不落整点**。
+pub fn spawn_ticker(db: Db, log: LogHub, seed: String) -> tokio::task::JoinHandle<()> {
+    let minute = minute_offset(&seed);
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(TICK);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // 第一次 tick 立刻到，正好当「启动时剪一次」用。
         loop {
-            tick.tick().await;
+            let at = next_run_at(chrono::Local::now(), minute);
+            let wait = (at - chrono::Local::now()).to_std().unwrap_or(TICK);
+            tokio::time::sleep(wait).await;
             match prune_configured(&db).await {
                 Ok(p) if !p.is_empty() => log.emit(
                     "panel",

@@ -4121,7 +4121,7 @@ const CFG_GROUPS = [
   },
   {
     title: '日志',
-    note: '清理每 5 分钟跑一次，改了下轮生效',
+    note: '清理每小时跑一次（整点之外的固定分钟），改了下轮生效',
     fields: [
       {
         path: 'log.keep',
@@ -6726,7 +6726,7 @@ function renderSettings() {
     dat.append(el("p", "settings-note",
       "运行记录保留最近 " + keep.runs_keep + " 条；日志上限 " + keep.logs_keep +
       " 条，到顶一次回落到 " + (keep.logs_keep_low || Math.floor(keep.logs_keep / 2)) +
-      " 条（可在「配置」里改），每 5 分钟检查一次。只删最旧的，不归档。"));
+      " 条（可在「配置」里改），每小时检查一次（不落整点）。只删最旧的，不归档。"));
   }
 
   const bar = el("div", "actions backup-bar");

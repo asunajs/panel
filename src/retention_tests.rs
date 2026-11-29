@@ -241,3 +241,41 @@ fn low_water_is_half_and_never_zero() {
     assert_eq!(low_water(1), 1, "keep=1 时不能退化成 0（0 会被 trim 当成「不清库」）");
     assert_eq!(low_water(0), 1);
 }
+
+// ── 时机：每小时一次，且不落整点（2026-11-29）
+
+/// 偏移必须是 3–52 分：0 分就是整点，59 分又贴着下一个整点。
+#[test]
+fn minute_offset_is_stable_and_off_the_hour() {
+    let a = minute_offset("/Users/x/panel-3030/data");
+    let b = minute_offset("/Users/x/panel-3030/data");
+    assert_eq!(a, b, "同一个目录必须每次一样，否则每次重启都换时刻");
+    assert!((3..=52).contains(&a), "偏移要落在 3–52 分，实际 {a}");
+    // 不同目录大概率不同时刻（多实例不同时动手）；这里只验它在范围内、可为 0 的可能性被排除
+    for seed in ["a", "b", "panel-3030", "panel-3031", "/tmp/x"] {
+        let m = minute_offset(seed);
+        assert!(m >= 3 && m <= 52, "{seed} 的偏移越界: {m}");
+    }
+}
+
+/// 下一次时刻：分秒都对，且**永远不是整点**；已过就顺延一小时。
+#[test]
+fn next_run_at_never_lands_on_the_hour() {
+    use chrono::Timelike;
+    let base = chrono::Local::now();
+    for m in [3u32, 7, 30, 52] {
+        let t = next_run_at(base, m);
+        assert_eq!(t.minute(), m);
+        assert_eq!(t.second(), 0);
+        assert!(t > base, "必须指向未来");
+        assert_ne!(t.minute(), 0, "不能落在整点");
+        assert!(t - base <= chrono::Duration::hours(1), "最多等一小时");
+    }
+    // 已经过了这个分钟：顺延到下一小时同一分（秒/纳秒归零，所以只比「大约一小时」）
+    let just_after = base.with_minute(20).unwrap().with_second(1).unwrap();
+    let t = next_run_at(just_after, 20);
+    assert_eq!(t.minute(), 20);
+    assert!(t > just_after);
+    let gap = t - just_after;
+    assert!(gap > chrono::Duration::minutes(58) && gap <= chrono::Duration::hours(1), "实际间隔 {gap}");
+}
