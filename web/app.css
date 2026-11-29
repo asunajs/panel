@@ -2298,6 +2298,10 @@ select option { background: var(--surface); color: var(--fg); }
 .sched-runs li { line-height: 1.7; }
 
 /* 高级选项：默认收起，展开后和内层控件留一点缝 */
+.sched-budget { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.sched-budget-input { width: 110px; }
+.sched-budget-note { display: block; margin-top: 4px; font-size: 11.5px; color: var(--dim); }
+.sched-budget-note.err-text { color: var(--err); }
 .sched-adv > summary {
   cursor: pointer;
   color: var(--dim);

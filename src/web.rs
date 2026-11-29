@@ -696,6 +696,9 @@ pub fn router(st: AppState) -> Router {
         .route("/api/tasks/{plugin}/{name}/reset", post(task_reset))
         // 改调度：`{"expr":"0 9 * * *"}` 或 `{"expr":null}` 恢复默认
         .route("/api/tasks/{plugin}/{name}/schedule", post(task_schedule))
+        // 单次预算（第 207 轮）：以前只能靠插件注册或「采纳建议」，面板没有入口 ——
+        // 于是用户改了插件配置里的预算，任务仍按旧值跑（它要等插件重新加载）。
+        .route("/api/tasks/{plugin}/{name}/budget", post(task_budget))
         // 删任务（打墓碑）
         .route("/api/tasks/{plugin}/{name}", axum::routing::delete(task_delete))
         .route("/api/tasks/{plugin}/{name}/restore", post(task_restore))
@@ -3128,6 +3131,47 @@ async fn task_reset(
     guard_write(&h)?;
     st.sched.reset_trip(&plugin, &name).await.map_err(bad)?;
     Ok(Json(json!({ "ok": true, "plugin": plugin, "name": name })))
+}
+
+/// `POST /api/tasks/{plugin}/{name}/budget` —— 改一条任务的**单次预算**。
+///
+/// 口径和改计划一样：人改的落库，插件重载、面板重启都不回退；
+/// 传 `{"budget_ms": null}` 恢复成插件注册时给的那个。
+async fn task_budget(
+    State(st): State<AppState>,
+    Path((plugin, name)): Path<(String, String)>,
+    h: HeaderMap,
+    body: Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    guard_write(&h)?;
+    // 严格键：{"budget": 900000} / {"ms": …} 这种拼错的键以前会被当成「没给 = 恢复默认」，
+    // 于是「改预算」看起来成功了、其实什么都没改（改计划踩过同一个坑）。
+    if let Some(o) = body.as_object() {
+        if let Some(k) = o.keys().find(|k| *k != "budget_ms") {
+            return Err(bad(format!(
+                "只认 budget_ms 这个键（收到 {k}）。改预算请传 {{\"budget_ms\": 900000}}，恢复请传 null"
+            )));
+        }
+    }
+    let budget = match body.get("budget_ms") {
+        Some(Value::Null) | None => None,
+        Some(Value::Number(n)) => {
+            let v = n.as_u64().ok_or_else(|| {
+                bad("budget_ms 要是正整数（毫秒）；要恢复插件的建议请传 null".to_string())
+            })?;
+            Some(v)
+        }
+        Some(_) => return Err(bad("budget_ms 只认数字或 null".to_string())),
+    };
+    st.sched
+        .set_budget(&plugin, &name, budget)
+        .await
+        .map_err(bad)?;
+    Ok(Json(json!({
+        "ok": true,
+        "budget_ms": budget,
+        "override": budget.is_some(),
+    })))
 }
 
 /// `POST /api/tasks/{plugin}/{name}/schedule` —— 改一条任务的调度。

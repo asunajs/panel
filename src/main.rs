@@ -534,6 +534,8 @@ async fn load_all(
                                 cron: r.2.clone(),
                                 suggest_cron: r.7.clone(),
                                 budget_ms: r.3,
+                                suggest_budget_ms: r.8,
+                                override_budget_ms: r.9,
                                 enabled: r.4,
                                 next_at: r.5,
                                 deleted_at: r.6,

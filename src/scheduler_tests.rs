@@ -494,6 +494,8 @@ fn lazy_row(cron: &str, suggest: Option<&str>) -> LazyTask {
         cron: cron.into(),
         suggest_cron: suggest.map(|s| s.to_string()),
         budget_ms: 600_000,
+        suggest_budget_ms: Some(600_000),
+        override_budget_ms: None,
         enabled: true,
         next_at: None,
         deleted_at: None,
@@ -667,4 +669,35 @@ fn describe_schedule_speaks_human() {
     assert_eq!(describe_schedule("json:{oops"), "json:{oops");
     assert_eq!(describe_schedule("json:{\"type\":\"expr\"}"), "json:{\"type\":\"expr\"}");
     assert_eq!(describe_schedule(""), "");
+}
+
+#[test]
+fn lazy_placeholder_keeps_budget_suggestion_and_override_apart() {
+    // 和第 207 轮那个坑同构：占位任务不能拿**生效预算**当建议，否则
+    // 「恢复插件建议」只是把覆盖再抄一遍（cron 上 2026-11-16 踩过）。
+    let mut row = lazy_row("0 8,20 * * *", Some("0 8,20 * * *"));
+    row.budget_ms = 900_000; // 生效值（人改过）
+    row.suggest_budget_ms = Some(300_000); // 插件这次注册的建议
+    row.override_budget_ms = Some(900_000);
+    let t = lazy_placeholder(&row).expect("parse");
+    assert_eq!(t.budget_ms, 900_000, "生效值照库里那份");
+    assert_eq!(t.suggest_budget_ms, 300_000, "建议必须来自 suggest 列，不是生效值");
+    assert_eq!(t.override_budget, Some(900_000), "覆盖要带过来，界面才知道能「恢复」");
+
+    // 没人改过：生效值就是建议，覆盖是 None
+    let mut row2 = lazy_row("0 8,20 * * *", Some("0 8,20 * * *"));
+    row2.budget_ms = 120_000;
+    row2.suggest_budget_ms = Some(120_000);
+    row2.override_budget_ms = None;
+    let t2 = lazy_placeholder(&row2).expect("parse");
+    assert_eq!(t2.budget_ms, 120_000);
+    assert_eq!(t2.suggest_budget_ms, 120_000);
+    assert_eq!(t2.override_budget, None, "没覆盖 ⇒ 界面上不出现「恢复插件建议」");
+
+    // 老库：suggest 列是 NULL ⇒ 建议留 0，界面显示「—」而不是编一个数
+    let mut row3 = lazy_row("0 8,20 * * *", Some("0 8,20 * * *"));
+    row3.suggest_budget_ms = None;
+    row3.override_budget_ms = None;
+    let t3 = lazy_placeholder(&row3).expect("parse");
+    assert_eq!(t3.suggest_budget_ms, 0);
 }

@@ -406,6 +406,35 @@ auth.json              185 字节，权限 600，字段 algo/hash/iter/salt/v �
         → 重启生效（确认弹窗）→ 页面刷新 → 令牌门 → 粘贴 → 解锁，侧栏变「令牌已启用」
 ```
 
+## 任务接口：/api/tasks/*
+
+写接口都要 `x-panel: 1`（见「安全面与硬边界」）。路径里的 `{plugin}` / `{name}` 都要 URL 编码。
+
+| 接口 | 作用 | 请求体 |
+|---|---|---|
+| `POST …/run` | 立刻执行一次（可带 params） | `{"params": {...}}` |
+| `POST …/pause` · `…/resume` | 暂停 / 恢复定时 | 无 |
+| `POST …/reset` | 重置熔断 | 无 |
+| `POST …/schedule` | 改计划 | `{"expr": "0 9 * * *"}`，`null` = 恢复插件注册的那条 |
+| `POST …/budget` | 改**单次预算** | `{"budget_ms": 900000}`，`null` = 恢复插件建议 |
+| `DELETE …/{plugin}/{name}` · `POST …/restore` | 删除（墓碑）/ 恢复 | 无 |
+
+### POST /api/tasks/{plugin}/{name}/budget
+
+改一条任务**生效的**单次预算（毫秒）。人改的落库（`tasks.override_budget_ms`），
+插件热重载和面板重启都不回退；插件 `register_cron` 报的预算从此只算「建议」。
+
+- 只认 `budget_ms` 一个键，拼错（`budget` / `ms`）一律 400 —— 否则「没给」会被当成「恢复默认」，
+  界面看着成功、其实什么都没改（改计划踩过同一个坑）。
+- `budget_ms` 要是正整数，或 `null`（恢复插件建议）。`0` 报错：0 会让每一拍立刻超预算。
+- 超过 `run.budget_max_ms`（默认 90 分钟）**报错不静默夹**，错误里带上限。
+- 未知任务 400（和 `/run` 一致：未知任务是「请求有问题」）。
+- 回 `{ok, budget_ms, override}`；`override` = 这次是不是人改的（false 表示恢复成建议值）。
+
+为什么要有这个接口：以前 `budget_ms` 只由「插件注册」和「采纳建议（重装）」写，
+用户改了插件配置里的预算，任务仍按旧值跑 —— 那要等插件**重新加载**才会重新注册。
+详见 [scheduler.md](scheduler.md)「任务状态：谁说了算」。
+
 ## 上传接口的覆盖语义
 
 `POST /api/plugins/upload?name=x.js|bundle.zip`、`POST /api/scripts/upload?name=…`

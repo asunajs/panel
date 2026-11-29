@@ -5790,3 +5790,52 @@ async fn local_binary_can_be_staged_for_update() {
     let (_, job) = get(&app, "/api/update/status").await;
     assert_eq!(job["phase"], "ready", "取消后回到「已就绪」: {job}");
 }
+
+#[tokio::test]
+async fn task_budget_route_validates_and_reports_the_override() {
+    let (app, _db) = setup().await;
+
+    // 没有 x-panel: 1 → 403（写接口的老规矩）
+    let (s, _b) = send(
+        &app,
+        Request::post("/api/tasks/seed/ok/budget")
+            .header("content-type", "application/json")
+            .body(Body::from("{\"budget_ms\": 900000}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // 拼错的键 → 400（不能当成「没给 = 恢复默认」）
+    let (s, b) = send(
+        &app,
+        with_csrf("POST", "/api/tasks/seed/ok/budget", Some(json!({ "budget": 900000 }))),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b["error"].as_str().unwrap_or("").contains("budget_ms"), "{b}");
+
+    // 负数 / 字符串 → 400
+    let (s, _b) = send(
+        &app,
+        with_csrf("POST", "/api/tasks/seed/ok/budget", Some(json!({ "budget_ms": -1 }))),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _b) = send(
+        &app,
+        with_csrf("POST", "/api/tasks/seed/ok/budget", Some(json!({ "budget_ms": "900000" }))),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // 不存在的任务 → 400（和 /run 那条既有约定一致：未知任务是「请求有问题」，
+    // 见 unknown_task_is_reported_not_silently_accepted）
+    let (s, b) = send(
+        &app,
+        with_csrf("POST", "/api/tasks/nope-xyz/nope/budget", Some(json!({ "budget_ms": 1000 }))),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b["error"].as_str().unwrap_or("").contains("没有这个任务"), "{b}");
+}

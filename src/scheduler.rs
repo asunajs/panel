@@ -353,6 +353,15 @@ fn skipped_beats(
 /// 2026-11-16 实测就是这个：改计划 → 重启（mcloud 那三条是按需加载的）→ 覆盖值成了新默认。
 fn lazy_placeholder(row: &LazyTask) -> Result<Task, String> {
     let budget = (row.budget_ms.max(1) as u64).clamp(1, max_budget_ms());
+    // 建议值单独带过来：它是「恢复插件建议」要回到的那个数。
+    // 用生效值当建议的话，点一下「恢复」只是把覆盖再抄一遍（cron 上踩过同一个坑）。
+    let suggest = row
+        .suggest_budget_ms
+        .map(|v| (v.max(0) as u64).clamp(1, max_budget_ms()))
+        .unwrap_or(0);
+    let over = row
+        .override_budget_ms
+        .map(|v| (v.max(1) as u64).clamp(1, max_budget_ms()));
     let mut t = if row.cron.is_empty() {
         // 库里那行记得上次的预算（插件注册时声明的），占位也按它来，
         // 别回退成默认 30 秒 —— 真注册晚到之前这段是「按这个列」的形状。
@@ -362,6 +371,8 @@ fn lazy_placeholder(row: &LazyTask) -> Result<Task, String> {
     };
     t.lazy = true;
     t.base_cron = row.suggest_cron.clone().unwrap_or_default();
+    t.suggest_budget_ms = suggest;
+    t.override_budget = over;
     t.enabled = row.enabled;
     t.deleted_at = row.deleted_at;
     if let Some(ms) = row.next_at {
@@ -379,6 +390,14 @@ fn lazy_placeholder_fallback(row: &LazyTask) -> Task {
     let mut t = Task::manual(row.plugin.clone(), row.name.clone(), budget);
     t.lazy = true;
     t.base_cron = row.suggest_cron.clone().unwrap_or_default();
+    // 建议与覆盖照带：这条虽然排不了期（cron 坏了），用户仍然能在界面上改预算、看建议
+    t.suggest_budget_ms = row
+        .suggest_budget_ms
+        .map(|v| (v.max(0) as u64).clamp(1, max_budget_ms()))
+        .unwrap_or(0);
+    t.override_budget = row
+        .override_budget_ms
+        .map(|v| (v.max(1) as u64).clamp(1, max_budget_ms()));
     t.enabled = row.enabled;
     t.deleted_at = row.deleted_at;
     t
@@ -677,7 +696,12 @@ pub struct LazyTask {
     pub cron: String,
     /// 插件注册时给的那条（`tasks.suggest_cron`）：用来判断「有没有覆盖」和「恢复默认」。
     pub suggest_cron: Option<String>,
+    /// 生效预算（`tasks.budget_ms`）。
     pub budget_ms: i64,
+    /// 插件注册时给的建议预算（`tasks.suggest_budget_ms`）：占位任务的 `base` 用它。
+    pub suggest_budget_ms: Option<i64>,
+    /// 人改过的预算（`tasks.override_budget_ms`，NULL = 跟着插件建议走）。
+    pub override_budget_ms: Option<i64>,
     pub enabled: bool,
     pub next_at: Option<i64>,
     pub deleted_at: Option<i64>,
@@ -3240,6 +3264,12 @@ impl Inner {
                         let was_manual = self.tasks[i].schedule.is_none();
                         self.tasks[i].base_cron = cron.clone();
                         self.tasks[i].suggest_budget_ms = budget;
+                        // 建议变了，生效值要跟着重算：没人覆盖时按新建议跑
+                        // （apply_saved 是用**库里那份旧建议**算的，这里得再算一次）
+                        self.tasks[i].budget_ms = budget_after_override(
+                            self.tasks[i].suggest_budget_ms,
+                            self.tasks[i].override_budget,
+                        );
                         self.tasks[i].suggest_lead_ms = lead_ms;
                         // 参数只能由插件给（是运行时 payload，不是配置）
                         self.tasks[i].params = params;
@@ -3334,6 +3364,10 @@ impl Inner {
                         // apply_saved 会把「库里记着的待采纳」套上；这次带 adopt 的话以采纳为准
                         self.tasks[i].base_cron = cron.clone();
                         self.tasks[i].suggest_budget_ms = budget;
+                        self.tasks[i].budget_ms = budget_after_override(
+                            self.tasks[i].suggest_budget_ms,
+                            self.tasks[i].override_budget,
+                        );
                         self.tasks[i].suggest_lead_ms = lead_ms;
                         if adopt {
                             self.adopt_suggestion(i);

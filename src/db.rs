@@ -246,6 +246,12 @@ fn migrate(conn: &mut Connection) -> Result<(), String> {
             "pending_adopt",
             "ALTER TABLE tasks ADD COLUMN pending_adopt INTEGER NOT NULL DEFAULT 0",
         ),
+        // 人改过的单次预算（NULL = 跟着插件注册走）。和 lead_ms 同构：
+        // 插件每次加载都会重算注册值，人改的那份必须落库，否则重载就冲回去。
+        (
+            "override_budget_ms",
+            "ALTER TABLE tasks ADD COLUMN override_budget_ms INTEGER",
+        ),
     ] {
         if !has_column(conn, "tasks", col)? {
             conn.execute(ddl, [])
@@ -400,10 +406,27 @@ pub async fn plugin_surfaces(db: &Db) -> std::collections::HashMap<String, (bool
 
 /// 库里记着的任务（还没删的），给懒加载起步用：不加载插件也能把它们列进任务表。
 ///
-/// 返回 (plugin, name, cron, budget_ms, enabled, next_at, deleted_at, suggest_cron)。
+/// 返回 (plugin, name, cron, budget_ms, enabled, next_at, deleted_at, suggest_cron,
+/// suggest_budget_ms, override_budget_ms)。
 #[allow(clippy::type_complexity)]
+/// 最后两项是预算的两个口径，占位任务必须分开用：
+/// `suggest_budget_ms` 是插件注册时给的**建议**，`override_budget_ms` 是人改的那份。
+/// 拿生效的 `budget_ms` 当建议，「恢复插件建议」就变成「把覆盖再抄一遍」——
+/// 和 `suggest_cron` 是同一个坑（2026-11-16 在 cron 上踩过，2026-11-29 在预算上又踩了一次）。
+///
 /// 库里 `tasks` 表的原始行（enabled 还是 0/1）。
-type RawTaskRow = (String, String, String, i64, i64, Option<i64>, Option<i64>, Option<String>);
+type RawTaskRow = (
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+);
 
 /// 库里存着的任务行（插件、任务名、标题、预算、启用、下次时间、上次时间）。
 /// clippy: too complex（review A2）——起名字比数位置强。
@@ -418,13 +441,16 @@ pub type SavedTaskRow = (
     Option<i64>,
     Option<i64>,
     Option<String>,
+    Option<i64>,
+    Option<i64>,
 );
 
 pub async fn saved_task_rows(db: &Db) -> Vec<SavedTaskRow> {
     db.call(|c| {
         let mut st = c
             .prepare(
-                "SELECT plugin, name, cron, budget_ms, enabled, next_at, deleted_at, suggest_cron
+                "SELECT plugin, name, cron, budget_ms, enabled, next_at, deleted_at, suggest_cron,
+                        suggest_budget_ms, override_budget_ms
                    FROM tasks ORDER BY plugin, name",
             )
             .map_err(|e| e.to_string())?;
@@ -439,6 +465,8 @@ pub async fn saved_task_rows(db: &Db) -> Vec<SavedTaskRow> {
                     r.get(5)?,
                     r.get(6)?,
                     r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
                 ))
             })
             .map_err(|e| e.to_string())?
@@ -446,7 +474,7 @@ pub async fn saved_task_rows(db: &Db) -> Vec<SavedTaskRow> {
             .map_err(|e| e.to_string())?;
         Ok(out
             .into_iter()
-            .map(|(p, n, c, b, e, nx, d, sg)| (p, n, c, b, e != 0, nx, d, sg))
+            .map(|(p, n, c, b, e, nx, d, sg, sb, ob)| (p, n, c, b, e != 0, nx, d, sg, sb, ob))
             .collect())
     })
     .await

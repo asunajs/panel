@@ -78,6 +78,29 @@
   「『跑过』显示历史次数（不是本进程计数）」；`cargo test` 的
   `historical_run_totals_are_counted_per_task` 钉住聚合口径。
 
+
+### 单次预算改成能就地改（第 207 轮）
+
+现象：用户在插件配置里把「日常预算」从 600 秒改成 900，任务仍按 600 秒跑。
+
+- 根因两层：① 插件 `entries/daily.ts` 把 `daily_budget_s` 夹在 60–600（`MAX_BUDGET_MS = 6e5`），
+  900 落盘了但注册时按 600 报；② 面板 `tasks.budget_ms` **只由「插件注册」和「采纳建议」写**，
+  `/api/tasks/*` 里没有改它的入口，`docs/scheduler.md` 那张表自己写着「面板没有改它的入口」。
+  而插件配置改完默认**不重载**（抽屉里「保存后重载插件」默认不勾），所以连建议值都不动。
+- 实测链条（临时实例，插件复刻 mcloud 的钳法）：初始 600000 → 改配置 300（不重载）仍 600000 →
+  只重启面板仍 600000 → 显式重载插件 300000。
+- 修法：`Task` 加 `override_budget: Option<u64>`（与 `lead_override` 同构）、库加
+  `tasks.override_budget_ms`、纯函数 `budget_after_override(suggest, over)` 决定生效值、
+  `Cmd::SetBudget` + `POST /api/tasks/{plugin}/{name}/budget`、计划页底部一行「单次预算（秒）」
+  （下面灰字写上限与插件建议，填超了当场变红）。
+- 口径与「改计划」完全一致：人改的落库，插件热重载和面板重启都不回退；
+  「恢复插件建议」把计划和预算一起清（显示条件从只看 `cron_override` 改成两者任一）。
+- 插件报的预算从此只是**建议**：mcloud 内部仍按自己的 600 秒节奏，面板不再在 600 秒掐断它。
+- 守卫：`ui-check` 4 条（输入框预填当前值、旁边写清上限与建议、超上限变红、保存后后端真是 900000）
+  + `cargo test` 的 `override_budget_wins_over_the_registration`、
+  `task_budget_route_validates_and_reports_the_override`。
+- 反向例：把 `budget_after_override` 里 `Some(v)` 那一支改成返回 `suggest`，第一条会红；
+  把路由的严格键校验去掉，「拼错的键 → 400」会红。
 ### 运行页「整行可点」改回「只有标签可点」
 
 现象：「这个可点击按钮范围太宽容易误触」。
