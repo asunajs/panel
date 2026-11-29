@@ -946,7 +946,7 @@ async function main() {
     "saveHidden:document.getElementById('task-action-save').classList.contains('hidden')," +
     "runItems:document.querySelectorAll('#task-action-run .act').length});})()"));
   check('弹窗有三个页签、默认开在运行页', tabInfo.tabs === 3 && tabInfo.sel === 'run', JSON.stringify(tabInfo));
-  check('运行页列动作且不显示「保存计划」', tabInfo.runItems >= 2 && tabInfo.saveHidden === true, JSON.stringify(tabInfo));
+  check('运行页列动作且不显示「保存」', tabInfo.runItems >= 2 && tabInfo.saveHidden === true, JSON.stringify(tabInfo));
   // 可点区域 = 标签本身，不是整行（整行能点 → 点空白处就执行了「恢复」「删除」）
   const hitArea = JSON.parse(await js(
     "(()=>{const b=document.querySelector('#task-action-run .act');" +

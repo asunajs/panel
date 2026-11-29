@@ -1853,7 +1853,7 @@ function renderTasks() {
   // state.disabled 也在键里：插件停用/启用会改任务行的状态药丸与「下次运行」
   if (sameAsLast('tasks', [state.tasks, state.pending, state.showDeleted, q, state.fp.tasks, state.sort.tasks, state.disabled])) return;
   // 弹窗开着的任务没了（插件重载后不再注册 / 换名）：弹窗跟着关 ——
-  // 留着它就是在对一条不存在的任务说「保存计划」。
+  // 留着它就是在对一条不存在的任务说「保存」。
   if (taskActionTarget && !state.tasks.some((x) => x.plugin === taskActionTarget.plugin && x.name === taskActionTarget.name)) {
     closeTaskPanel();
   }
