@@ -23,6 +23,17 @@ pub const LOGS_KEEP: i64 = 20_000;
 /// 清理周期。跟通知发件箱一样是 30 秒级太频繁，5 分钟足够。
 pub const TICK: Duration = Duration::from_secs(300);
 
+/// 日志裁剪的**低水位**：到顶后一次回落到 keep 的一半。
+///
+/// 为什么要水位线（2026-11-29 现场）：裁剪完会写一行「清理旧记录：…」到 logs 表，
+/// 那一行让表又超一条 —— 下一拍再裁掉最旧的一条、再写一行，于是每 5 分钟一条自我循环。
+/// 改成「到 keep 就裁回 keep/2」：
+///   · 裁完瞬间腾出一半空间，下一次触发要再攒 10000 条日志；
+///   · 每次触发都删一大批（而不是 -1 条），日志里那条 summary 才有信息量。
+pub fn low_water(keep: i64) -> i64 {
+    (keep / 2).max(1)
+}
+
 /// 一次清理删掉了多少。
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Pruned {
@@ -62,7 +73,7 @@ pub async fn prune_with(db: &Db, runs_keep: i64, logs_keep: i64) -> Result<Prune
     let out = db
         .call(move |c| {
             let runs = trim_runs(c, runs_keep)?;
-            let logs = trim(c, "logs", logs_keep)?;
+            let logs = trim_high_water(c, "logs", logs_keep)?;
             if runs > 0 || logs > 0 {
                 // 删完把 WAL 截回去：不 VACUUM 也不会把空间还给系统，但 WAL 可以截断，
                 // 否则它会一直停在 4MB 那个自动 checkpoint 水位上。
@@ -92,6 +103,24 @@ fn trim_runs(conn: &Connection, keep: i64) -> Result<i64, String> {
         )
         .map_err(|e| format!("清理 runs 失败: {e}"))?;
     Ok(n as i64)
+}
+
+/// 到顶才裁、一次回落到低水位：**超过 `keep` 就删到 `keep / 2`**。
+///
+/// 直接「每次裁到 keep」会让「清理自己写的那行日志」立刻触发下一轮裁剪 ——
+/// 表里永远多一条，于是每拍都删一条、写一条（每 5 分钟一行，看着像套娃）。
+/// 有了低水位，summary 行要再攒半个水位才轮到下一轮。
+fn trim_high_water(conn: &Connection, table: &str, keep: i64) -> Result<i64, String> {
+    if keep <= 0 {
+        return Ok(0);
+    }
+    let count: i64 = conn
+        .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+        .map_err(|e| format!("数 {table} 行数失败: {e}"))?;
+    if count <= keep {
+        return Ok(0);
+    }
+    trim(conn, table, low_water(keep))
 }
 
 /// 保留最新 `keep` 条，删掉更旧的。行数不足时子查询是 NULL，一条都不删。
@@ -125,11 +154,12 @@ pub fn spawn_ticker(db: Db, log: LogHub) -> tokio::task::JoinHandle<()> {
                     None,
                     Level::Info,
                     format!(
-                        "清理旧记录：运行记录 -{} 条、日志 -{} 条（保留最近 {} / {} 条）",
+                        "清理旧记录：运行记录 -{} 条（留 {} 条）、日志 -{} 条（上限 {}，回落到 {} 条）",
                         p.runs,
-                        p.logs,
                         crate::config::limits().runs_keep,
-                        crate::config::limits().logs_keep
+                        p.logs,
+                        crate::config::limits().logs_keep,
+                        low_water(crate::config::limits().logs_keep)
                     ),
                 ),
                 Ok(_) => {}

@@ -51,12 +51,13 @@ async fn keeps_the_newest_n() {
     seed(&db, 30, 30).await;
 
     let p = prune_with(&db, 10, 5).await.unwrap();
-    assert_eq!(p, Pruned { runs: 20, logs: 25 }, "删掉的数量要对得上");
+    // runs 裁到 keep（10）；logs 到顶后回落到低水位 keep/2（2）—— 见 low_water 的注释。
+    assert_eq!(p, Pruned { runs: 20, logs: 28 }, "删掉的数量要对得上");
     assert_eq!(count(&db, "runs").await, 10);
-    assert_eq!(count(&db, "logs").await, 5);
+    assert_eq!(count(&db, "logs").await, 2);
     // 留下的是**最新的**：30 条里留 10 条 ⇒ 最小 id 是第 21 条
     assert_eq!(min_id(&db, "runs").await, 21, "留的应该是最新的那批");
-    assert_eq!(min_id(&db, "logs").await, 26);
+    assert_eq!(min_id(&db, "logs").await, 29);
 }
 
 #[tokio::test]
@@ -114,7 +115,7 @@ async fn pruning_leaves_every_other_table_alone() {
 
     let p = crate::retention::prune_with(&db, 10, 10).await.unwrap();
     assert_eq!(p.runs, 30, "{p:?}");
-    assert_eq!(p.logs, 30, "{p:?}");
+    assert_eq!(p.logs, 35, "{p:?}");  // 40 条到顶 → 回落到 keep/2 = 5
     assert_eq!(count(&db, "notify_outbox").await, 1, "发件箱不能被清理带走");
     assert_eq!(count(&db, "tasks").await, 1, "任务状态（暂停等）不能被清理带走");
     // 暂停标记也得原样留着（enabled=0 是测试写入的值）
@@ -212,4 +213,31 @@ async fn a_running_row_is_never_pruned_even_when_it_is_the_oldest() {
         .await
         .unwrap();
     assert_eq!(running, 1, "正在跑的那条必须还在");
+}
+
+
+/// 现场回归（2026-11-29）：清理自己写的那行「清理旧记录：…」曾让表又超一条，
+/// 于是每 5 分钟删一条、写一条，日志里看着像无限套娃。
+///
+/// 现在：正好在 keep 上**一条都不删**；要到 keep+1 才整批回落到 keep/2。
+#[tokio::test]
+async fn a_summary_line_at_the_limit_does_not_trigger_another_prune() {
+    let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+    seed(&db, 0, 200).await;
+    let p = prune_with(&db, 10, 200).await.unwrap();
+    assert!(p.logs == 0 && p.runs == 0, "正好 200 条（= keep）不该删: {p:?}");
+    assert_eq!(count(&db, "logs").await, 200);
+
+    // 多一条（典型来源：清理自己写的那行 summary）→ 整批回落到 100
+    seed(&db, 0, 1).await;
+    let p = prune_with(&db, 10, 200).await.unwrap();
+    assert_eq!(p.logs, 101, "到顶后要回落到 keep/2，而不是只删多出来的那一条");
+    assert_eq!(count(&db, "logs").await, 100);
+}
+
+#[test]
+fn low_water_is_half_and_never_zero() {
+    assert_eq!(low_water(20_000), 10_000);
+    assert_eq!(low_water(1), 1, "keep=1 时不能退化成 0（0 会被 trim 当成「不清库」）");
+    assert_eq!(low_water(0), 1);
 }

@@ -6640,8 +6640,9 @@ function renderSettings() {
     "删掉的插件文件会进 trash 目录，需要时可以从那里捞回来。"));
   if (keep) {
     dat.append(el("p", "settings-note",
-      "运行记录与日志各保留最近 " + keep.runs_keep + " / " + keep.logs_keep +
-      " 条，超出的每 5 分钟自动清理一次（只删最旧的，不归档）。"));
+      "运行记录保留最近 " + keep.runs_keep + " 条；日志上限 " + keep.logs_keep +
+      " 条，**到顶一次回落到一半**（" + Math.floor(keep.logs_keep / 2) + " 条），每 5 分钟检查一次。" +
+      "只删最旧的，不归档。"));
   }
 
   const bar = el("div", "actions backup-bar");
