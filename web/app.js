@@ -4130,7 +4130,16 @@ const CFG_GROUPS = [
         unit: '条',
         min: 100,
         placeholder: '20000',
-        help: '默认 2 万条。面板日志、插件日志、脚本日志各算一条；HTTP 错误日志也在里面。',
+        help: '上限。默认 2 万条；面板日志、插件日志、脚本日志各算一条，HTTP 错误日志也在里面。',
+      },
+      {
+        path: 'log.keep_low',
+        label: '日志回落到',
+        kind: 'int',
+        unit: '条',
+        min: 100,
+        placeholder: '10000',
+        help: '到上限就一次裁到这个数（默认上限的一半）。腾出的空间够攒很久，不会每轮删一条、写一条。',
       },
       {
         path: 'log.http_per_min',
@@ -6384,24 +6393,96 @@ function renderDashUpdate() {
 
   const log = el('button', 'btn btn-sm', '更新内容');
   log.type = 'button';
-  log.addEventListener('click', () => openChangelog(
-    '本次更新内容',
-    job.version && (state.updateJob || {}).source === 'local' ? null : (u.notes_latest || u.notes_current),
-  ));
+  log.addEventListener('click', () => {
+    const want = (u.latest || job.version || state.version || '').replace(/^v/, '');
+    const picked = pickChangelog(want);
+    const note = picked.text && !picked.exact
+      ? '没有 ' + (want || '这一版') + ' 的单独说明，下面是 ' + (picked.version || '上一版') + ' 的：'
+      : null;
+    openChangelog('更新内容 ' + (picked.version || want || ''), picked.text, note);
+  });
   actions.append(log);
   body.append(actions);
 }
 
-/** 更新日志弹窗：正文是纯文本（CHANGELOG.md 的一段），用 pre-wrap 排。 */
-function openChangelog(title, text) {
+/** 从一段更新日志里取它自己的版本号（首行形如 0.9.7（2026-11-29））。 */
+function changelogVersionOf(text) {
+  const first = String(text || '').trim().split('\n')[0] || '';
+  const m = /^(\d+\.\d+\.\d+)/.exec(first);
+  return m ? m[1] : '';
+}
+
+/** 挑一段与目标版本对得上的说明；对不上就返回它的真实版本，让调用方标出来。 */
+function pickChangelog(version) {
+  const u = state.update || {};
+  const want = String(version || '').replace(/^v/, '');
+  const cur = String(u.notes_current || '').trim();
+  if (cur && changelogVersionOf(cur) === want) return { text: cur, version: want, exact: true };
+  const latest = String(u.notes_latest || '').trim();
+  const lv = changelogVersionOf(latest);
+  if (latest) return { text: latest, version: lv, exact: lv === want };
+  const fallback = cur || latest;
+  return { text: fallback, version: changelogVersionOf(fallback), exact: false };
+}
+
+/**
+ * 更新日志弹窗：正文是 CHANGELOG 的一段，做最小 Markdown 渲染。
+ *
+ * 以前用 pre 原样贴：**粗体** 和反引号代码在纯文本里就是一堆符号，像没排完版（2026-11-29 截图）。
+ * 只认三种：## 标题、- 列表、**粗体** / 反引号代码。不 innerHTML、不外链。
+ */
+function openChangelog(title, text, note) {
   const box = $('changelog-body');
   const t = $('changelog-title');
   if (!box) return;
   if (t) t.textContent = title || '更新内容';
   clear(box);
   const body = String(text || '').trim();
-  box.append(el('pre', 'changelog-pre', body || '这一版没有单独的更新说明。'));
+  if (note) box.append(el('p', 'changelog-note', note));
+  if (!body) {
+    box.append(el('p', 'changelog-note', '这一版没有单独的更新说明。'));
+  } else {
+    const doc = el('div', 'changelog-doc');
+    renderChangelog(doc, body);
+    box.append(doc);
+  }
   $('changelog').classList.remove('hidden');
+}
+
+/** 行级只认 ## 与 - ；行内只认粗体与反引号代码。反引号用 fromCharCode 取，源码里不写它。 */
+function renderChangelog(root, text) {
+  const TICK = String.fromCharCode(96);
+  const re = new RegExp('(\\*\\*[^*]+\\*\\*|' + TICK + '[^' + TICK + ']+' + TICK + ')');
+  const inline = (parent, s) => {
+    for (const part of String(s).split(re)) {
+      if (!part) continue;
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        parent.append(el('strong', '', part.slice(2, -2)));
+      } else if (part.length > 2 && part.startsWith(TICK) && part.endsWith(TICK)) {
+        parent.append(el('code', '', part.slice(1, -1)));
+      } else {
+        parent.append(document.createTextNode(part));
+      }
+    }
+  };
+  const lines = String(text || '').split('\n');
+  let list = null;
+  for (const raw of lines) {
+    const line = raw.replace(/\s+$/, '');
+    if (!line.trim()) { list = null; continue; }
+    if (line.startsWith('## ')) { list = null; root.append(el('h3', '', line.slice(3).trim())); continue; }
+    if (line.startsWith('- ')) {
+      if (!list) { list = el('ul', 'changelog-list'); root.append(list); }
+      const li = el('li');
+      inline(li, line.slice(2));
+      list.append(li);
+      continue;
+    }
+    list = null;
+    const p = el('p', 'changelog-p');
+    inline(p, line);
+    root.append(p);
+  }
 }
 
 /// 版本变了就自动弹一次更新内容（每个版本只弹一次，记在本机）。
@@ -6416,9 +6497,12 @@ function maybeAnnounceVersion() {
     return;
   }
   if (seen === v) return;
-  const notes = (state.update || {}).notes_current;
+  const picked = pickChangelog(v);
   try { localStorage.setItem('panel.seen-version', v); } catch (_) {}
-  openChangelog('已更新到 ' + v, notes);
+  const note = picked.text && !picked.exact
+    ? '没有 ' + v + ' 的单独说明，下面是 ' + (picked.version || '上一版') + ' 的：'
+    : null;
+  openChangelog('已更新到 ' + v, picked.text, note);
 }
 
 /** 用本机已有的二进制暂存更新（自己构建的那台机器走这条，不绕 GitHub）。 */
@@ -6641,8 +6725,8 @@ function renderSettings() {
   if (keep) {
     dat.append(el("p", "settings-note",
       "运行记录保留最近 " + keep.runs_keep + " 条；日志上限 " + keep.logs_keep +
-      " 条，**到顶一次回落到一半**（" + Math.floor(keep.logs_keep / 2) + " 条），每 5 分钟检查一次。" +
-      "只删最旧的，不归档。"));
+      " 条，到顶一次回落到 " + (keep.logs_keep_low || Math.floor(keep.logs_keep / 2)) +
+      " 条（可在「配置」里改），每 5 分钟检查一次。只删最旧的，不归档。"));
   }
 
   const bar = el("div", "actions backup-bar");

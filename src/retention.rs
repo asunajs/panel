@@ -50,7 +50,7 @@ impl Pruned {
 /// 按**当前配置**（`log.keep` / `runs.keep`）剪一次；配置改了下轮就生效。
 pub async fn prune_configured(db: &Db) -> Result<Pruned, String> {
     let l = crate::config::limits();
-    prune_with(db, l.runs_keep, l.logs_keep).await
+    prune_with_low(db, l.runs_keep, l.logs_keep, l.logs_keep_low).await
 }
 
 /// 按默认保留条数剪一次。
@@ -68,12 +68,22 @@ pub async fn prune(db: &Db) -> Result<Pruned, String> {
     prune_with(db, RUNS_KEEP, LOGS_KEEP).await
 }
 
-/// 剪到只留最近 `runs_keep` / `logs_keep` 条。
+/// 剪到只留最近 `runs_keep` 条；日志到 `logs_keep` 就回落到它的**一半**。
 pub async fn prune_with(db: &Db, runs_keep: i64, logs_keep: i64) -> Result<Pruned, String> {
+    prune_with_low(db, runs_keep, logs_keep, low_water(logs_keep)).await
+}
+
+/// 同上，但日志回落到 `logs_low`（界面上的两档配置：上限 / 回落）。
+pub async fn prune_with_low(
+    db: &Db,
+    runs_keep: i64,
+    logs_keep: i64,
+    logs_low: i64,
+) -> Result<Pruned, String> {
     let out = db
         .call(move |c| {
             let runs = trim_runs(c, runs_keep)?;
-            let logs = trim_high_water(c, "logs", logs_keep)?;
+            let logs = trim_high_water(c, "logs", logs_keep, logs_low)?;
             if runs > 0 || logs > 0 {
                 // 删完把 WAL 截回去：不 VACUUM 也不会把空间还给系统，但 WAL 可以截断，
                 // 否则它会一直停在 4MB 那个自动 checkpoint 水位上。
@@ -110,7 +120,7 @@ fn trim_runs(conn: &Connection, keep: i64) -> Result<i64, String> {
 /// 直接「每次裁到 keep」会让「清理自己写的那行日志」立刻触发下一轮裁剪 ——
 /// 表里永远多一条，于是每拍都删一条、写一条（每 5 分钟一行，看着像套娃）。
 /// 有了低水位，summary 行要再攒半个水位才轮到下一轮。
-fn trim_high_water(conn: &Connection, table: &str, keep: i64) -> Result<i64, String> {
+fn trim_high_water(conn: &Connection, table: &str, keep: i64, low: i64) -> Result<i64, String> {
     if keep <= 0 {
         return Ok(0);
     }
@@ -120,7 +130,9 @@ fn trim_high_water(conn: &Connection, table: &str, keep: i64) -> Result<i64, Str
     if count <= keep {
         return Ok(0);
     }
-    trim(conn, table, low_water(keep))
+    // 目标必须落在 [1, keep]：keep=1 时就是「只留最新一条」（测试钉过这条语义）。
+    let target = low.max(1).min(keep.max(1));
+    trim(conn, table, target)
 }
 
 /// 保留最新 `keep` 条，删掉更旧的。行数不足时子查询是 NULL，一条都不删。
@@ -159,7 +171,7 @@ pub fn spawn_ticker(db: Db, log: LogHub) -> tokio::task::JoinHandle<()> {
                         crate::config::limits().runs_keep,
                         p.logs,
                         crate::config::limits().logs_keep,
-                        low_water(crate::config::limits().logs_keep)
+                        crate::config::limits().logs_keep_low
                     ),
                 ),
                 Ok(_) => {}

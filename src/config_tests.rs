@@ -229,3 +229,28 @@ fn run_queue_and_budget_max_are_clamped() {
     assert_eq!(clamp_queue_wait_ms(DEFAULT_QUEUE_WAIT_MS), 14_400_000);
     assert_eq!(clamp_queue_wait_ms(u64::MAX), 86_400_000);
 }
+
+
+/// 日志两档：上限 + 回落到多少（2026-11-29）。
+///
+/// 约束是「回落必须小于上限」，否则「到顶裁到上限」等于没裁 —— 那正是自我循环的成因。
+#[test]
+fn log_keep_has_two_stages_and_the_low_one_stays_below_the_high_one() {
+    let d = limits_from_value(&json!({}));
+    assert_eq!(d.logs_keep, 20_000);
+    assert_eq!(d.logs_keep_low, 10_000, "没配就是一半");
+
+    // 显式配两档：照用
+    let v = limits_from_value(&json!({"log": {"keep": 50000, "keep_low": 20000}}));
+    assert_eq!(v.logs_keep, 50_000);
+    assert_eq!(v.logs_keep_low, 20_000);
+
+    // 只改上限、不配回落：回落跟着变成一半，而不是死守 10000
+    let v = limits_from_value(&json!({"log": {"keep": 5000}}));
+    assert_eq!(v.logs_keep_low, 2500, "上限 5000 时回落必须是 2500");
+
+    // 写反了：回落 >= 上限 → 夹到上限 - 1（能救回来，但不是「清空」）
+    let v = limits_from_value(&json!({"log": {"keep": 20000, "keep_low": 30000}}));
+    assert_eq!(v.logs_keep_low, 19_999);
+    assert_eq!(clamp_logs_low(100, 500), 100);
+}

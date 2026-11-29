@@ -1863,8 +1863,10 @@ async fn api_health(State(st): State<AppState>) -> Result<Json<Value>, ApiError>
         "outbox": { "pending": pending, "failed": outbox_failed },
         "db": { "bytes": db_bytes, "wal_bytes": wal_bytes },
         "retention": {
-            "runs_keep": crate::retention::RUNS_KEEP,
-            "logs_keep": crate::retention::LOGS_KEEP,
+            // 读**当前配置**（设置里可改），不是编译期常量 —— 界面上要显示真实生效的两档。
+            "runs_keep": crate::config::limits().runs_keep,
+            "logs_keep": crate::config::limits().logs_keep,
+            "logs_keep_low": crate::config::limits().logs_keep_low,
         },
         "warnings": warnings,
     })))
@@ -2056,8 +2058,10 @@ async fn api_state(State(st): State<AppState>) -> Result<Json<Value>, ApiError> 
         "stats": stats,
         // 保留策略：界面上「数据」页要能说清「记录会留多久」（见 retention.rs）。
         "retention": {
-            "runs_keep": crate::retention::RUNS_KEEP,
-            "logs_keep": crate::retention::LOGS_KEEP,
+            // 读**当前配置**（设置里可改），不是编译期常量 —— 界面上要显示真实生效的两档。
+            "runs_keep": crate::config::limits().runs_keep,
+            "logs_keep": crate::config::limits().logs_keep,
+            "logs_keep_low": crate::config::limits().logs_keep_low,
         },
         // 进程内的运行告警（不落库）：磁盘满、日志写不进去这类「库自己坏了」的事，
         // 只能靠它说出来 —— 落库的路已经断了。界面顶部黄条就是它。

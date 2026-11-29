@@ -1638,7 +1638,7 @@ async function main() {
   check('设置·配置 里有「网络 · 出站代理」一栏（net.proxy，留空=直连）',
     proxyField.group && proxyField.input && /7890/.test(proxyField.ph), JSON.stringify(proxyField));
   check('日志 / 数据两组也在（保留条数、HTTP 上限、运行记录、插件大小）',
-    ['log.keep', 'log.http_per_min', 'runs.keep', 'plugins.max_bytes']
+    ['log.keep', 'log.keep_low', 'log.http_per_min', 'runs.keep', 'plugins.max_bytes']
       .every((p) => (cfgForm.paths || []).includes(p)), JSON.stringify(cfgForm.paths));
   const advClosed = JSON.parse(await js(
     "JSON.stringify((()=>{const d=document.querySelector('.cfg-adv');" +
@@ -1791,12 +1791,30 @@ async function main() {
     JSON.stringify(dashUpd));
 
   const logModal = JSON.parse(await js(
-    "JSON.stringify((()=>{openChangelog('本次更新内容',state.update.notes_latest);" +
+    "JSON.stringify((()=>{const T=String.fromCharCode(96);" +
+    "openChangelog('本次更新内容','## 9.9.9\\n- 带 **粗体** 与 '+T+'code'+T+' 的说明');" +
     "const m=document.getElementById('changelog');" +
-    "const pre=document.querySelector('#changelog-body .changelog-pre');" +
+    "const doc=document.querySelector('#changelog-body .changelog-doc');" +
     "return {hidden:m.classList.contains('hidden'),title:document.getElementById('changelog-title').textContent," +
-    "text:pre?pre.textContent:'',scrollable:pre?getComputedStyle(pre).overflowY:''};})())"
+    "text:doc?doc.textContent:'',scrollable:doc?getComputedStyle(doc).overflowY:''," +
+    "strong:!!(doc&&doc.querySelector('strong')),code:!!(doc&&doc.querySelector('code'))," +
+    "list:!!(doc&&doc.querySelector('.changelog-list li'))};})())"
   ));
+  check('点「更新内容」弹出更新日志（粗体/代码/列表都渲染出来，不留 ** 原文）',
+    logModal.hidden === false && logModal.strong && logModal.code && logModal.list &&
+    !/\*\*/.test(logModal.text) && logModal.scrollable === 'auto',
+    JSON.stringify(logModal));
+  const versionPick = JSON.parse(await js(
+    "JSON.stringify((()=>{state.update={notes_current:'0.9.6（2026-11-27）\\n- 旧说明',notes_latest:'9.9.9（2026-01-01）\\n- 新说明'};" +
+    "const a=pickChangelog('0.9.7'); const b=pickChangelog('9.9.9');" +
+    "return {aExact:a.exact,aVer:a.version,bExact:b.exact,bVer:b.version};})())"
+  ));
+  check('更新日志按版本对齐：对不上就标出真实版本，不混用',
+    versionPick.aExact === false && versionPick.aVer === '9.9.9' &&
+    versionPick.bExact === true && versionPick.bVer === '9.9.9',
+    JSON.stringify(versionPick));
+  await js("document.getElementById('changelog').classList.add('hidden');1");
+
   const localInput = JSON.parse(await js(
     "JSON.stringify((()=>{const i=document.getElementById('update-local-input');" +
     "const b=document.getElementById('update-local-go');" +
@@ -1806,10 +1824,7 @@ async function main() {
     localInput.input === true && localInput.button === true && /用这个路径更新/.test(localInput.label),
     JSON.stringify(localInput));
 
-  check('点「更新内容」弹出更新日志（正文来自内置 CHANGELOG）',
-    logModal.hidden === false && /新版本的说明/.test(logModal.text) && logModal.scrollable === 'auto',
-    JSON.stringify(logModal));
-  await js("document.getElementById('changelog').classList.add('hidden');1");
+
 
   // 没新版但有本地构建时：首页提示「用本地构建更新」，不走 GitHub。
   const dashLocal = JSON.parse(await js(

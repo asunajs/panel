@@ -415,8 +415,13 @@ pub fn refresh_server(v: &Value) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// 日志保留条数（`log.keep`）。
+    /// 日志保留条数（`log.keep`）——**上限**：超过它才裁剪。
     pub logs_keep: i64,
+    /// 裁剪时回落到多少（`log.keep_low`）。0 / 没配 = 上限的一半。
+    ///
+    /// 为什么两档：裁剪本身会写一行日志，如果「裁到上限」就永远多一条 → 每轮删一条、
+    /// 写一条（2026-11-29 的无限套娃）。两档让它一次腾出一半，下一轮要再攒半个上限。
+    pub logs_keep_low: i64,
     /// 运行记录保留条数（`runs.keep`）。
     pub runs_keep: i64,
     /// HTTP 错误日志每分钟最多几条（`log.http_per_min`）。0 = 不限。
@@ -432,11 +437,23 @@ impl Default for Limits {
     fn default() -> Self {
         Limits {
             logs_keep: 20_000,
+            logs_keep_low: 10_000,
             runs_keep: 20_000,
             http_per_min: 0,
             plugin_max_bytes: 8 * 1024 * 1024,
         }
     }
+}
+
+/// 两档的约束：回落到多少必须**小于**上限，否则「到顶裁到上限」等于没裁。
+///
+/// 夹到 `[MIN_KEEP, keep-1]`：写反了（10000 / 20000 写颠倒）也能救回来，
+/// 但不会静默把它变成「清空」。
+pub fn clamp_logs_low(keep: i64, low: i64) -> i64 {
+    if keep <= MIN_KEEP {
+        return MIN_KEEP;
+    }
+    low.clamp(MIN_KEEP, keep - 1)
 }
 
 /// 下限/上限：这些值写错了会把面板弄成「什么都留不住」或「一个 1 GiB 的插件卡死界面」。
@@ -475,8 +492,15 @@ pub fn limits_from_value(v: &Value) -> Limits {
             None => fallback,
         }
     };
+    let logs_keep = keep(&["log", "keep"], d.logs_keep);
     Limits {
-        logs_keep: keep(&["log", "keep"], d.logs_keep),
+        logs_keep,
+        // 没配「回落到」就用上限的一半 —— 不能拿默认 10000 硬套：用户把上限设成 5000 时，
+        // 10000 会被夹成 4999，等于每轮只删一条，又回到自我循环。
+        logs_keep_low: clamp_logs_low(
+            logs_keep,
+            num(&["log", "keep_low"]).map(|n| n as i64).unwrap_or(logs_keep / 2),
+        ),
         runs_keep: keep(&["runs", "keep"], d.runs_keep),
         http_per_min: num(&["log", "http_per_min"])
             .map(|n| (n as u32).min(MAX_HTTP_PER_MIN))
