@@ -1679,6 +1679,14 @@ async function main() {
   ));
   check('单次运行上限允许填到 12 小时（不是被 5400 秒夹住）',
     maxField.found && Number(maxField.max) >= 43200, JSON.stringify(maxField));
+  // 那一格的说明要说清它是**所有任务的天花板**、超了会被夹且日志有 warn ——
+  // 用户报「插件里改了预算不生效」时，第一个该看的就是这一格（第 208 轮）。
+  const capHelp = await js(
+    "(()=>{const f=document.getElementById('cfg-form');" +
+    "const r=f?[...f.querySelectorAll('.cfg-row')].find(x=>x.dataset.path==='run.budget_max_ms'):null;" +
+    "const h=r?r.querySelector('.cfg-help'):null;return h?h.textContent:'';})()");
+  check('「单次运行上限」的说明写了天花板与被夹',
+    /天花板/.test(capHelp || '') && /夹/.test(capHelp || ''), capHelp);
   // 出站代理是配置项（插件拉 GitHub 那些要走它）
   const proxyField = JSON.parse(await js(    "JSON.stringify((()=>{const f=document.getElementById('cfg-form');" +
     "const g=[...f.querySelectorAll('.cfg-group')].find(x=>x.textContent.includes('网络'));" +

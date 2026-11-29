@@ -101,6 +101,30 @@
   `task_budget_route_validates_and_reports_the_override`。
 - 反向例：把 `budget_after_override` 里 `Some(v)` 那一支改成返回 `suggest`，第一条会红；
   把路由的严格键校验去掉，「拼错的键 → 400」会红。
+
+### 插件不再自己夹预算，天花板交给面板（第 208 轮）
+
+上一轮把入口做出来了，但插件那边还留着一道自伤：`entries/daily.ts` 里 `MAX_BUDGET_MS = 600_000`。
+用户填 900 秒 → 落盘 900 → 插件注册时按 600 报 → 面板「建议」600 → 用户以为没生效。
+
+- 插件侧删掉那道上限，只留下限 60 秒（低于它连一个账号都跑不完，是填错了）。
+  口径收进 `src/mcloud/dailyBudget.ts`（`MIN_BUDGET_S` / `MAX_BUDGET_S` / `DEFAULT_BUDGET_S` /
+  `dailyBudgetMs`），路由、绑定表、入口三处都用它，不再各写一个数。
+- `MAX_BUDGET_S = 43200`（12 小时）**是面板的**天花板（`run.budget_max_ms` 的最大值），
+  不是插件自己选的：插件侧只做「不低于 60」，再往上让面板夹。
+- 面板这边原来夹得**静默**：插件报 7200 秒、上限 5400 秒时生效值变 5400000，日志一个字都没有。
+  现在打一条 warn：`任务 X 的建议预算 7200s 超过上限 5400s（run.budget_max_ms），按上限算；
+  想要更长的单次预算请调大 run.budget_max_ms（最多 43200s）`。
+- 设置页那两格的说明也跟着改：`run.budget_ms` 从「单个任务在任务里写 budget_ms」
+  （那时没有入口，是空话）改成指向任务页；`run.budget_max_ms` 明说它是**所有任务的天花板**、
+  超了会被夹且日志有 warn。
+- 读数（临时实例，真插件）：插件配置填 900 → 任务 `budget=900000`；填 7200（旧版会被夹回 600）→
+  `budget=5400000` + 一条 warn；把 `run.budget_max_ms` 调到 3 小时再重载 → `budget=7200000`。
+- 守卫：插件仓 `test/dailyBudget.test.ts` 4 条（900 不被夹、到 12 小时照收、缺省/越下限用 600、
+  小数秒取整）；面板 `an_over_cap_suggestion_is_clamped_and_says_so`；
+  `ui-check` 一条（「单次运行上限」的说明写了天花板与被夹）。
+- 反向例：把 `dailyBudgetMs` 里的 `sec * 1000` 改回 `Math.min(sec * 1000, 600_000)`，
+  「填 900 秒就是 900 秒」当场红。
 ### 运行页「整行可点」改回「只有标签可点」
 
 现象：「这个可点击按钮范围太宽容易误触」。

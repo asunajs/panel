@@ -8,54 +8,42 @@
 
 ---
 
-## 0.9.8（未发布）：任务的单次预算终于能改（第 207 轮）
+## 0.9.8（未发布）：任务的单次预算托管给面板（第 207–208 轮）
 
 用户报：「我在移动云盘的插件里面修改了日常预算，在日常里还是按照老的 600s 跑」。
+完整的根因链条、两层修法与读数在 [ui-tasks.md](ui-tasks.md)「单次预算」两小节；这里只留结论。
 
-**三层根因，都实测过。**
+**根因三层**：① 插件把 `daily_budget_s` 夹在 60–600（`MAX_BUDGET_MS = 6e5`），
+填 900 落盘了却按 600 注册；② 面板 `tasks.budget_ms` 只由插件注册和「采纳建议」写，
+任务页没有入口（仪表盘那句「可按任务覆盖」是空话）；③ 插件配置改完默认**不重载**，
+连建议值都不刷新 —— 实测：初始 600000 → 改配置 300 不重载 → 仍 600000 → 只重启面板 →
+仍 600000 → 显式重载插件 → 300000。
 
-① 那一格不是面板的预算，是插件自己的旋钮，而且插件把它夹死在 600 秒：
-`mcloud/lib/entries/daily.js` 里 `MAX_BUDGET_MS = 6e5`、`MIN_BUDGET_S = 60`，
-`dailyBudgetMs()` 最后 `Math.min(sec * 1000, 600000)`。复刻该逻辑的临时实例：填 900 →
-落盘 900 → 任务预算仍是 600000；填 300 → 300000。
+**改法**：
 
-② 面板侧 `tasks.budget_ms` **没有任何改的入口**：全仓只有两处写它 —— 插件 `register_cron`
-和「采纳建议」。`/api/tasks/*` 只有 run / pause / resume / reset / schedule / delete / restore。
-`docs/scheduler.md` 那张表自己写着「面板没有改它的入口」，而仪表盘那张卡写的是
-「可按任务覆盖」—— 空话。
+- 面板：`Task.override_budget` + 库列 `tasks.override_budget_ms`（与 `lead_override` 同构）、
+  纯函数 `budget_after_override`、`POST /api/tasks/{plugin}/{name}/budget`、
+  计划页一行「单次预算（秒）」（写清上限与插件建议，填超了当场变红）；
+  「恢复插件建议」把计划和预算一起恢复。
+- 插件：**删掉自己那道上限**，只留下限 60 秒；口径收进 `src/mcloud/dailyBudget.ts`，
+  入口 / 路由 / 配置绑定表三处共用。`MAX_BUDGET_S = 43200`（12 小时）**是面板的**天花板
+  （`run.budget_max_ms` 的最大值），不是插件自己选的。
+- 面板夹建议时**不再静默**：插件报 7200 秒、上限 5400 秒 → 生效值 5400000，
+  并打一条 warn 说明「按上限算，要更长请调大 run.budget_max_ms」。
+- 顺带修：按需加载的占位任务原来拿**生效预算**当建议值，「恢复插件建议」会变成把覆盖再抄一遍 ——
+  和 2026-11-16 在 `suggest_cron` 上踩的是同一个坑。
+- 设置页两格的说明跟着改：`run.budget_ms` 指向任务页（原来写「在任务里写 budget_ms」，没有入口）；
+  `run.budget_max_ms` 明说它是所有任务的天花板。
 
-③ 就算插件重新注册也不一定当场生效：面板「保存配置」默认**不重载**
-（接口回 `reloaded:false, skipped:true`），mcloud-daily 又是按需加载。实测链条：
-初始 600000 → 改配置 300 不重载 → 仍 600000 → 只重启面板 → 仍 600000 → 显式重载插件 → 300000。
+**读数**（临时实例 + 真 mcloud 插件）：配置填 900 → `budget=900000`；填 7200 → `budget=5400000`
++ 一条 warn；把 `run.budget_max_ms` 调到 3 小时再重载 → `budget=7200000`。
+面板改 900 → 重载插件 → 重启面板，三次读 `tasks.budget_ms` 都是 900000；「恢复插件建议」后回 600000。
 
-**改法**（口径和「改计划」完全一致）。
-
-- `Task.override_budget: Option<u64>` + 库列 `tasks.override_budget_ms`（和 `lead_override` 同构）。
-- 纯函数 `budget_after_override(suggest, over)`：有覆盖用覆盖（夹到 `max_budget_ms()`），
-  否则跟建议走；建议是 0（老库缺省）退回默认预算，不能变成 1 毫秒。
-- `Cmd::SetBudget` + `POST /api/tasks/{plugin}/{name}/budget`：只认 `budget_ms`（拼错的键 400），
-  正整数或 `null`；`0` 报错；超上限**报错不静默夹**；未知任务 400（和 `/run` 一致）。
-- 注册路径记完新建议要**重算一次**生效值 —— `apply_saved` 用的是库里那份旧建议，
-  不重算的话「插件改了预算、没人覆盖」时生效值停在旧值（本轮实测撞到）。
-- `adopt_suggestion` 清掉覆盖（采纳 = 回到插件当前值）。
-- 前端：计划页底部一行「单次预算（秒）」，下面灰字写上限与插件建议，填超了当场变红；
-  保存时先计划后预算，预算没变就不发第二个请求。「恢复插件建议」的显示条件从
-  `cron_override` 改成 `cron_override || budget_override != null`，点击时两者一起恢复。
-- 仪表盘那句「可按任务覆盖」改成「默认值；单条任务在「任务 → ⋯ → 计划」里改」。
-
-**顺带修的同类坑**：按需加载的占位任务（`lazy_placeholder`）原来拿 `tasks.budget_ms`
-当建议值 —— 重启后插件没加载时，界面上「恢复插件建议」会变成把覆盖再抄一遍。
-这正是 2026-11-16 在 `suggest_cron` 上踩过的坑（那次是「改计划 → 重启 → 覆盖成了新默认」）。
-现在 `SavedTaskRow` / `LazyTask` 多带 `suggest_budget_ms` 与 `override_budget_ms` 两列，分开用。
-
-**插件侧只改说明，不改行为**：`mcloud.panel.json` 的 help、`entries/daily.ts` 与 `live.ts` 的注释、
-`/daily-budget` 路由的提示语都改成「这是建议值，生效值在面板任务页改」——
-原来那句「保存后下一趟就生效（不用重载插件）」是错的。
-
-**守卫**：`cargo test` 的 `override_budget_wins_over_the_registration`、
-`lazy_placeholder_keeps_budget_suggestion_and_override_apart`、
-`task_budget_route_validates_and_reports_the_override`；`ui-check` 4 条（预填当前值、
-写清上限与建议、超上限变红、保存后后端真是 900000）+ 1 条（改过预算后「恢复插件建议」出现）。
+**守卫**：`cargo test` 的 `override_budget_wins_over_the_registration` /
+`lazy_placeholder_keeps_budget_suggestion_and_override_apart` /
+`an_over_cap_suggestion_is_clamped_and_says_so` /
+`task_budget_route_validates_and_reports_the_override`；插件仓 `test/dailyBudget.test.ts` 4 条；
+`ui-check` 6 条。
 
 ## 0.9.7（2026-11-29）：清理日志把自己喂成循环（第 277 轮）
 

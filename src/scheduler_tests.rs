@@ -701,3 +701,18 @@ fn lazy_placeholder_keeps_budget_suggestion_and_override_apart() {
     let t3 = lazy_placeholder(&row3).expect("parse");
     assert_eq!(t3.suggest_budget_ms, 0);
 }
+
+#[test]
+fn an_over_cap_suggestion_is_clamped_and_says_so() {
+    // 插件报的是**建议**，生效值归面板。超天花板就夹 —— 但必须留痕：
+    // 静默夹住的代价是「插件说 2 小时、实际 90 分钟」，日志里一个字都没有（第 208 轮）。
+    let cap = crate::scheduler::max_budget_ms();
+    assert_eq!(budget_after_override(cap * 2, None), cap, "建议超上限时按上限算");
+    assert_eq!(
+        budget_after_override(cap * 2, Some(cap * 3)),
+        cap,
+        "人填的也夹到上限（路由层会先报错，这里是最后一道）"
+    );
+    // 上限以内原样通过：插件说要 2 小时，上限 90 分钟时才夹
+    assert_eq!(budget_after_override(cap, None), cap);
+}

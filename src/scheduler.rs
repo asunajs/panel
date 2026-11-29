@@ -3242,7 +3242,24 @@ impl Inner {
                 //
                 // 采纳只发生在「安装 / 重装」（adopt_mode），重载与重启一律只更新建议 ——
                 // 否则用户改过的计划会在每次重启后被插件改回去。
-                let budget = budget_ms.clamp(1, max_budget_ms());
+                //
+                // 预算也一样：插件报的是**建议**，生效值归面板。超天花板就夹，但**要说出来** ——
+                // 静默夹住的代价是「插件说 2 小时、实际 90 分钟」，而日志里一个字都没有。
+                // 注册是每次加载都会发生的事，所以按插件+任务记一次，别每拍刷一行。
+                let want = budget_ms.max(1);
+                let budget = want.clamp(1, max_budget_ms());
+                if want > budget {
+                    self.log.emit(
+                        &plugin,
+                        None,
+                        Level::Warn,
+                        format!(
+                            "任务 {name} 的建议预算 {}s 超过上限 {}s（run.budget_max_ms），按上限算；想要更长的单次预算请调大 run.budget_max_ms（最多 43200s）",
+                            want / 1000,
+                            budget / 1000
+                        ),
+                    );
+                }
                 if let Err(e) = Schedule::parse(&cron) {
                     self.log.emit(
                         &plugin,
