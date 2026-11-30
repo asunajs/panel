@@ -66,9 +66,8 @@ jobs:
           echo "构建版本：$TAG"
 
       # 多架构（amd64 + arm64）：构建阶段要跑 apk，需要 QEMU 才能出 arm64 那一份。
-      # armv7 的产物（panel-armv7-linux-musleabihf）Dockerfile 也认，但那一档在
-      # release.yml 里是 continue-on-error（不一定每次都发出来），需要时再把
-      # linux/arm/v7 加到下面的 platforms 里。
+      # 32 位 ARM（armv7）已在 2026-11-30 关闭：release.yml 不再出那一档，Dockerfile
+      # 里对应的 arch 分支留着也无产物可装。需要时先把 release 那一档修回来。
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 

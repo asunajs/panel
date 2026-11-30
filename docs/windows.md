@@ -61,8 +61,8 @@
 
 ### 2.1 没在 Windows 上编译过 —— 这是 P0 要换掉的未知数
 
-0.4 线 CI（`.github/workflows/release.yml`）只有 `aarch64` / `x86_64` / `armv7` 三个
-Linux musl 任务，没有任何 Windows 任务。所以现在**没有任何证据**说明它在 MSVC 上能过。
+0.4 线 CI（`.github/workflows/release.yml`）当时只有 `aarch64` / `x86_64`（以及后来关掉的 `armv7`）
+几个 Linux musl 任务，没有任何 Windows 任务。所以现在**没有任何证据**说明它在 MSVC 上能过。
 本机交叉检查（`--target x86_64-pc-windows-gnu`）已经把 Rust 侧的编译问题清空了（§0 的表），
 C 侧也链接通过了；**但「能编」不等于「能跑」**：路径分隔、文件占用、控制台编码、
 计划任务这些只有真 Windows 才能验。

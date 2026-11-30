@@ -171,89 +171,6 @@ jobs:
           if-no-files-found: error
 
   #
-  # 32 位 ARM：老树莓派 / 电视盒子 / 部分 Termux 设备
-  #
-  # GitHub 没有 armv7 原生 runner，所以用 cross + Docker 里的 musl 交叉工具链。
-  # 产物仍是静态链接；qemu 只用来跑一次 `version`，证明这个二进制能启动。
-  #
-  armv7:
-    name: armv7-linux-musleabihf
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    # 32 位 ARM 是**加分档**，不能让它把 aarch64 / x86_64 的发版拖死。
-    # 它依赖 rquickjs-sys 的 bindgen（该 crate 没给 armv7-musl 预生成绑定），
-    # 这条链更脆：失败时照发前两档，install.sh 在 armv7 上会明确说「本期没这个架构的产物」。
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: 生成引擎的内置 JS
-        run: |
-          npm ci --prefix tools/bundle
-          node tools/bundle/build.mjs
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: armv7-unknown-linux-musleabihf
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: 安装 cross
-        run: cargo install cross --locked
-
-      - name: 构建 armv7 静态二进制
-        # 32 位 ARM 暂时还是 ET_EXEC（不是 static PIE）：
-        #   - 换 rust-lld：rustup 自带的 armv7 musl 缺 libatomic，链接直接失败；
-        #   - 换 musl-gcc + -static-pie：被 musl-gcc 的 specs 拉回 -static，出来还是 ET_EXEC。
-        # 影响面小：跑 armv7 的 Termux 都是老设备（termux-exec 走直接 exec，ET_EXEC 照样能跑）。
-        # 有设备验证时再补这一档。OpenSSL 同样要 vendored（静态编进去）。
-        run: |
-          # -v：armv7 这一档挂在 llrt_core 的 build script（`Error: Os { code: 2, NotFound }`），
-          # 只有 verbose 才会把 build script 的 stderr 与执行目录打出来。
-          cross build -v --release --target armv7-unknown-linux-musleabihf \
-            --features vendored-openssl
-
-      - name: 安装 qemu（只用来跑一次 version）
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y qemu-user-static
-
-      - name: 校验产物（架构 + 静态链接）
-        run: |
-          BIN=target/armv7-unknown-linux-musleabihf/release/panel
-          file "$BIN"
-          file "$BIN" | grep -qiE "ARM|armv7"
-          file "$BIN" | grep -qiE "statically linked|static-pie linked"
-          if readelf -d "$BIN" 2>/dev/null | grep -q "NEEDED"; then
-            echo "::error::$BIN 有动态库依赖，不是真静态："
-            readelf -d "$BIN" | grep "NEEDED"
-            exit 1
-          fi
-          qemu-arm-static "$BIN" version | grep -q "panel-llrt"
-
-      - name: 打包
-        run: |
-          cd target/armv7-unknown-linux-musleabihf/release
-          cp panel panel-armv7-linux-musleabihf
-          sha256sum panel-armv7-linux-musleabihf > SHA256SUMS-armv7-linux-musleabihf
-          ls -lh panel-armv7-linux-musleabihf
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dist-armv7-linux-musleabihf
-          path: |
-            target/armv7-unknown-linux-musleabihf/release/panel-armv7-linux-musleabihf
-            target/armv7-unknown-linux-musleabihf/release/SHA256SUMS-armv7-linux-musleabihf
-          if-no-files-found: error
-
-  #
   # 汇总成一个 Release
   #
   windows:
@@ -355,10 +272,9 @@ jobs:
 
   release:
     name: 发布
-    needs: [build, armv7, windows]
+    needs: [build, windows]
     runs-on: ubuntu-latest
-    # armv7 是 continue-on-error，所以这里恒为「非取消就发」：
-    # 它成功就把第三个资产一起发，失败也不拦前两档。
+    # 只等 Linux 两档 + Windows：32 位 ARM 已关闭（见 docs/gaps.md），不再等它。
     if: startsWith(github.ref, 'refs/tags/') && !cancelled()
     permissions:
       contents: write
@@ -376,8 +292,7 @@ jobs:
         run: |
           cd dist
           ls -lh
-          # armv7 那一档被 continue-on-error 放行时它没有产物，这里不能因为
-          # 通配没匹配上而整步失败（sh 默认会把裸通配原样传给 cat）。
+          # 以防某一档没产出：通配没匹配上时不能整步失败（sh 会把裸通配原样交给 cat）。
           shopt -s nullglob
           SUMS=(SHA256SUMS-*)
           echo "收到的架构数: ${#SUMS[@]}"

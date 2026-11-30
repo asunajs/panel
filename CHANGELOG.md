@@ -8,6 +8,17 @@ patch 只修 bug。
 
 ---
 
+## 未发布
+
+**关闭 32 位 ARM（armv7）发布档。**
+
+- `Release` 工作流删掉 `armv7` job：它在 `cross` 容器里一直挂在 `llrt_core` 的 `build.rs`
+  （`Error: Os { code: 2, NotFound }`），从 v0.6.2 起连续六个版本都没有产物；
+  `continue-on-error` 只是让它不拦发布，档位本身一直是红的。
+- `install.sh` 在 armv7 上直接说明「不再提供预编译产物」并给出源码编译命令，
+  不再拼一个必然 404 的地址去下载。
+- 要恢复：先复现那个 `NotFound`（怀疑容器缺 build.rs 要调的外部命令），有结论再把 job 开回来。
+- 其余两档（aarch64 / x86_64 linux-musl）与 Windows 不受影响。
 ## 0.9.8（2026-11-30）
 
 **任务页能改单次预算了：改完落库，插件重载和面板重启都不回退。**

@@ -8,7 +8,6 @@
 #
 # 支持的平台：
 #   aarch64 / arm64  → 64 位 ARM：旧手机（Termux）、ARM 盒子、树莓派 3/4/5
-#   armv7l / armhf   → 32 位 ARM：树莓派 2、老盒子、部分电视盒子
 #   x86_64  / amd64  → 普通 PC、VPS、开发机
 #   macOS             → aarch64 / x86_64 原生产物
 #
@@ -51,9 +50,14 @@ esac
 
 case "$(uname -m)" in
     aarch64|arm64) ARCH=aarch64 ;;
-    armv7l|armv7|armhf) ARCH=armv7 ;;
+    armv7l|armv7|armhf)
+        die "32 位 ARM（armv7）不再提供预编译产物（2026-11-30 关闭）。
+  原因：llrt_core 的交叉编译在容器里一直挂在 build.rs（Error: Os { code: 2, NotFound }），
+  连续 6 个版本都没有产物；与其每次发一个发不出来的档，不如明确关掉。
+  用 64 位设备，或在本机从源码编：
+      node tools/bundle/build.mjs && cargo build --release" ;;
     x86_64|amd64)  ARCH=x86_64 ;;
-    *) die "不支持的架构: $(uname -m)（本项目出 aarch64、armv7 和 x86_64 产物）" ;;
+    *) die "不支持的架构: $(uname -m)（本项目出 aarch64 与 x86_64 产物）" ;;
 esac
 
 # 只发 Linux / Windows 预编译包；macOS 没有发布档，走本地构建（面板内「用本地构建更新」）。
@@ -113,10 +117,7 @@ case "$BASE" in
         ;;
 esac
 
-case "$ARCH" in
-    armv7) ASSET="$BIN_NAME-armv7-linux-musleabihf" ;;
-    *)     ASSET="$BIN_NAME-$ARCH-linux-musl" ;;
-esac
+ASSET="$BIN_NAME-$ARCH-linux-musl"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -146,15 +147,6 @@ fetch() {
 
 info "下载 $ASSET …"
 if ! fetch "$BASE/$ASSET" "$TMP/$BIN_NAME"; then
-    if [ "$ARCH" = armv7 ]; then
-        die "下载失败：这个版本没有 $ASSET（32 位 ARM 产物）。
-  预期地址: $BASE/$ASSET
-
-  0.4.0 起 aarch64 / x86_64 是主力产出；armv7 依赖 rquickjs 的 bindgen，
-  这条链更脆，暂时按「有则发、无则跳过」处理 —— 也就是说某些版本可能没有它。
-  换到 64 位设备，或按 README 的说明本地编译：
-      node tools/bundle/build.mjs && cargo build --release"
-    fi
     die "下载失败。检查仓库名/网络，或该版本是否已发布产物。
   预期地址: $BASE/$ASSET"
 fi

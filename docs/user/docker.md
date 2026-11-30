@@ -86,7 +86,7 @@ compose 只挂 `./data` 一个卷。备份 = `cp -a ./data`；升级镜像不动
 | `data/auth.json` | `-rw-------` 185 字节；明文口令 0 处 |
 | 带 `x-panel-token` 访问 `/api/config` | 200（不带 401） |
 | 启动后 `data/` | `auth.json` / `panel.db` / `panel.db-wal` / `scripts/` |
-| 产物名 vs release.yml | `panel-x86_64-linux-musl` / `panel-aarch64-linux-musl` / `panel-armv7-linux-musleabihf` 三档一致 |
+| 产物名 vs release.yml | `panel-x86_64-linux-musl` / `panel-aarch64-linux-musl` 两档一致（armv7 已于 2026-11-30 关闭） |
 
 **❓ 没验的**：真正的 `docker build` 与 `docker run`（这台机器没装 docker）。
 CI 里由 docker-publish.yml 跑；本地要验收就 `docker build -t panel . && docker run --rm -e PANEL_TOKEN=x -p 8787:8787 panel`，
