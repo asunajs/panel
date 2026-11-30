@@ -46,6 +46,7 @@ _rustcrypto = [
   "aes-kw",
   "cbc",
   "ctr",
+  "des",
   "ecdsa",
   "elliptic-curve",
   "hkdf",
@@ -106,6 +107,7 @@ const-oid = { version = "0.10", features = [
   "db",
 ], default-features = false, optional = true }
 ctr = { version = "0.10", default-features = false, optional = true }
+des = { version = "0.9", default-features = false, optional = true }
 der = { version = "0.8", features = [
   "derive",
   "alloc",

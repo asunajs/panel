@@ -136,9 +136,40 @@ await item("cryptoSurface", async () => {
     createHmac: typeof d.createHmac,
     randomUUID: typeof d.randomUUID,
     createCipheriv: typeof d.createCipheriv,
+    createDecipheriv: typeof d.createDecipheriv,
     publicEncrypt: typeof d.publicEncrypt,
+    privateDecrypt: typeof d.privateDecrypt,
+    pbkdf2Sync: typeof d.pbkdf2Sync,
+    constants: typeof d.constants,
     subtle: typeof d.webcrypto?.subtle,
     md5: d.createHash ? d.createHash("md5").update("abc").digest("hex") : "missing",
+  };
+});
+
+await item("cryptoCompatibility", async () => {
+  const m = await import("node:crypto");
+  const c = m.default ?? m;
+  const names = ["createCipheriv", "createDecipheriv", "publicEncrypt", "privateDecrypt", "pbkdf2Sync"];
+  const missing = names.filter((name) => typeof c[name] !== "function");
+  if (missing.length) return { status: "missing", missing };
+
+  const key = Uint8Array.from({ length: 16 }, () => 1);
+  const iv = Uint8Array.from({ length: 16 }, () => 2);
+  const cipher = c.createCipheriv("aes-128-cbc", key, iv);
+  const encrypted = hex(Buffer.concat([cipher.update("hello world"), cipher.final()]));
+  const decipher = c.createDecipheriv("aes-128-cbc", key, iv);
+  const decrypted = Buffer.concat([decipher.update(Buffer.from(encrypted, "hex")), decipher.final()]).toString();
+  const rsaKey = { key: (await import("node:fs")).readFileSync("./vendor/llrt/libs/llrt_test_tls/data/server.key") };
+  const options = { key: rsaKey.key, oaepHash: "sha256", oaepLabel: "label" };
+  const sealed = c.publicEncrypt(options, Buffer.from("secret"));
+  const opened = c.privateDecrypt(options, sealed).toString();
+  return {
+    status: "ok",
+    encrypted,
+    decrypted,
+    hmacMd5: c.createHmac("md5", "key").update("message").digest("hex"),
+    pbkdf2Md5: c.pbkdf2Sync("password", "salt", 2, 32, "md5").toString("hex"),
+    rsaOaepRoundtrip: opened,
   };
 });
 

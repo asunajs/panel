@@ -8,6 +8,11 @@ it("node:crypto should be the same as crypto", () => {
 const {
   createHash,
   createHmac,
+  createCipheriv,
+  createDecipheriv,
+  publicEncrypt,
+  privateDecrypt,
+  pbkdf2Sync,
   randomBytes,
   randomInt,
   randomUUID,
@@ -76,6 +81,115 @@ describe("Hashing", () => {
     expect(hash).toEqual(
       "6e9ef29b75fffc5b7abae527d58fdadb2fe42e7219011976917343065f58ed4a"
     );
+  });
+  it("should hash to hmac-md5", () => {
+    const hash = createHmac("md5", "key").update("message").digest("hex");
+    expect(hash).toEqual("4e4748e62b463521f6775fbf921234b5");
+  });
+});
+
+describe("symmetric ciphers", () => {
+  const vectors = [
+    ["aes-128-cbc", 16, "1c90dd4078388a2f2cdee31205b1f222"],
+    ["aes-192-cbc", 24, "7125d62daf039a53cb3c12b8f138837c"],
+    ["aes-256-cbc", 32, "f563737a376afbed282274255a7fcabd"],
+    ["aes-128-ecb", 16, "5c77a4f1c277a7629f98220cd0fa26d9"],
+    ["aes-192-ecb", 24, "a101f4b86915e04cbd977551e3be9d06"],
+    ["aes-256-ecb", 32, "8238edc08278b8f99480d94112e7be94"],
+    ["des-ede3-cbc", 24, "4dfc79f8e17fbfdce7ea20f23fba2be6"],
+  ] as const;
+
+  for (const [algorithm, keyLength, expected] of vectors) {
+    it(`should match Node for ${algorithm}`, () => {
+      const ecb = algorithm.includes("ecb");
+      const key = Buffer.alloc(keyLength, 1);
+      const iv = ecb ? null : Buffer.alloc(algorithm.startsWith("des") ? 8 : 16, 2);
+      const cipher = createCipheriv(algorithm, key, iv);
+      const encrypted = Buffer.concat([
+        cipher.update("hello"),
+        cipher.update(Buffer.from(" world")),
+        cipher.final(),
+      ]).toString("hex");
+      expect(encrypted).toEqual(expected);
+
+      const decipher = createDecipheriv(algorithm, key, iv);
+      const decrypted = Buffer.concat([
+        decipher.update(encrypted, "hex"),
+        decipher.final(),
+      ]).toString();
+      expect(decrypted).toEqual("hello world");
+    });
+  }
+
+  it("should support disabling PKCS#7 padding", () => {
+    const key = Buffer.alloc(16, 1);
+    const iv = Buffer.alloc(16, 2);
+    const cipher = createCipheriv("aes-128-cbc", key, iv);
+    cipher.setAutoPadding(false);
+    const encrypted = Buffer.concat([
+      cipher.update("1234567890123456"),
+      cipher.final(),
+    ]).toString("hex");
+    expect(encrypted).toEqual("5a097394afcc265fcf88b0bb306b0d86");
+
+    const decipher = createDecipheriv("aes-128-cbc", key, iv);
+    decipher.setAutoPadding(false);
+    const decrypted = Buffer.concat([
+      decipher.update(encrypted, "hex"),
+      decipher.final(),
+    ]).toString();
+    expect(decrypted).toEqual("1234567890123456");
+  });
+
+  it("should reject invalid padding and key lengths", () => {
+    expect(() => createCipheriv("aes-128-cbc", Buffer.alloc(15), Buffer.alloc(16))).toThrow();
+    expect(() => createCipheriv("aes-128-cbc", Buffer.alloc(16), Buffer.alloc(15))).toThrow();
+    const decipher = createDecipheriv("aes-128-cbc", Buffer.alloc(16), Buffer.alloc(16));
+    expect(() => Buffer.concat([decipher.update(Buffer.alloc(16)), decipher.final()])).toThrow();
+  });
+});
+
+describe("PBKDF2", () => {
+  const vectors = [
+    ["md5", "042407b552be345ad6eee2cf2f7ed01dd9662d8f0c6950eaec7124aa0c82279e"],
+    ["sha1", "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957cae93136266537a8d7bf4b76"],
+    ["sha256", "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"],
+    ["sha512", "e1d9c16aa681708a45f5c7c4e215ceb66e011a2e9f0040713f18aefdb866d53c"],
+  ] as const;
+
+  for (const [digest, expected] of vectors) {
+    it(`should match Node for ${digest}`, () => {
+      expect(pbkdf2Sync("password", "salt", 2, 32, digest).toString("hex")).toEqual(expected);
+    });
+  }
+
+  it("should reject zero iterations and key length", () => {
+    expect(() => pbkdf2Sync("password", "salt", 0, 32, "sha256")).toThrow();
+    expect(() => pbkdf2Sync("password", "salt", 2, 0, "sha256")).toThrow();
+  });
+});
+
+describe("RSA encryption", () => {
+  it("should support default OAEP-SHA1, PKCS#1 v1.5 and OAEP-SHA256", async () => {
+    const { readFileSync } = await import("node:fs");
+    const key = readFileSync("./libs/llrt_test_tls/data/server.key");
+    const publicKey = readFileSync("./libs/llrt_test_tls/data/server.pub");
+    const toDer = (pem: Buffer) => Buffer.from(pem.toString().replace(/-----[^-]+-----/g, ""), "base64");
+    for (const options of [
+      { key },
+      { key, padding: defaultImport.constants.RSA_PKCS1_PADDING },
+      { key, oaepHash: "sha256", oaepLabel: "label" },
+    ]) {
+      const encrypted = publicEncrypt(options, Buffer.from("secret"));
+      const decrypted = privateDecrypt(options, encrypted);
+      expect(decrypted.toString()).toEqual("secret");
+    }
+    const pkcs1 = { padding: defaultImport.constants.RSA_PKCS1_PADDING };
+    const encrypted = publicEncrypt({ key: publicKey, ...pkcs1 }, Buffer.from("secret"));
+    expect(privateDecrypt({ key, ...pkcs1 }, encrypted).toString()).toEqual("secret");
+    const oaep = { oaepHash: "sha256", oaepLabel: "label" };
+    const derEncrypted = publicEncrypt({ key: toDer(publicKey), ...oaep }, Buffer.from("secret"));
+    expect(privateDecrypt({ key: toDer(key), ...oaep }, derEncrypted).toString()).toEqual("secret");
   });
 });
 

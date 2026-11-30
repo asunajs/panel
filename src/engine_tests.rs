@@ -94,6 +94,64 @@ async fn ordinary_modules_still_resolve() {
 }
 
 #[tokio::test]
+async fn node_crypto_implements_plugin_algorithms() {
+    let key = include_str!("../vendor/llrt/libs/llrt_test_tls/data/server.key");
+    let public_key = include_str!("../vendor/llrt/libs/llrt_test_tls/data/server.pub");
+    let p = ok(&format!(
+        r#"{HANDLERS}const c = await import('node:crypto');
+         await host.register_handler('h', async () => {{
+           if (c.createHmac('md5', 'key').update('message').digest('hex') !== '4e4748e62b463521f6775fbf921234b5') throw new Error('HMAC-MD5 坏了');
+           const vectors = [
+             ['aes-128-cbc', 16, '1c90dd4078388a2f2cdee31205b1f222'],
+             ['aes-192-cbc', 24, '7125d62daf039a53cb3c12b8f138837c'],
+             ['aes-256-cbc', 32, 'f563737a376afbed282274255a7fcabd'],
+             ['aes-128-ecb', 16, '5c77a4f1c277a7629f98220cd0fa26d9'],
+             ['aes-192-ecb', 24, 'a101f4b86915e04cbd977551e3be9d06'],
+             ['aes-256-ecb', 32, '8238edc08278b8f99480d94112e7be94'],
+             ['des-ede3-cbc', 24, '4dfc79f8e17fbfdce7ea20f23fba2be6'],
+           ];
+           for (const [algorithm, size, expected] of vectors) {{
+             const ecb = algorithm.includes('ecb');
+             const key = Buffer.alloc(size, 1);
+             const iv = ecb ? null : Buffer.alloc(algorithm.startsWith('des') ? 8 : 16, 2);
+             const cipher = c.createCipheriv(algorithm, key, iv);
+             const encrypted = Buffer.concat([cipher.update('hello'), cipher.update(' world'), cipher.final()]).toString('hex');
+             if (encrypted !== expected) throw new Error(algorithm + ' 向量不对: ' + encrypted);
+             const decipher = c.createDecipheriv(algorithm, key, iv);
+             if (Buffer.concat([decipher.update(encrypted, 'hex'), decipher.final()]).toString() !== 'hello world') throw new Error(algorithm + ' 解密坏了');
+           }}
+           const key = Buffer.alloc(16, 1), iv = Buffer.alloc(16, 2);
+           const cipher = c.createCipheriv('aes-128-cbc', key, iv);
+           cipher.setAutoPadding(false);
+           const encrypted = Buffer.concat([cipher.update('1234567890123456'), cipher.final()]).toString('hex');
+           if (encrypted !== '5a097394afcc265fcf88b0bb306b0d86') throw new Error('无填充 AES 坏了');
+           const empty = c.createDecipheriv('aes-128-cbc', key, iv);
+           empty.setAutoPadding(false);
+           if (empty.final().length !== 0) throw new Error('空 final 应当返回空 Buffer');
+           if (c.pbkdf2Sync('password', 'salt', 2, 32, 'md5').toString('hex') !== '042407b552be345ad6eee2cf2f7ed01dd9662d8f0c6950eaec7124aa0c82279e') throw new Error('PBKDF2-MD5 坏了');
+           const rsaKey = `{key}`;
+           const publicKey = `{public_key}`;
+           const toDer = (pem) => Buffer.from(pem.replace(/-----[^-]+-----/g, ''), 'base64');
+           for (const options of [
+             {{key: rsaKey}},
+             {{key: rsaKey, padding: c.constants.RSA_PKCS1_PADDING}},
+             {{key: rsaKey, oaepHash: 'sha256', oaepLabel: 'label'}},
+           ]) {{
+             const sealed = c.publicEncrypt(options, Buffer.from('secret'));
+             if (c.privateDecrypt(options, sealed).toString() !== 'secret') throw new Error('RSA 坏了: ' + JSON.stringify(options));
+           }}
+           const sealed = c.publicEncrypt({{key: publicKey, padding: c.constants.RSA_PKCS1_PADDING}}, Buffer.from('secret'));
+           if (c.privateDecrypt({{key: rsaKey, padding: c.constants.RSA_PKCS1_PADDING}}, sealed).toString() !== 'secret') throw new Error('RSA 公钥 PEM 坏了');
+           const derOptions = {{key: toDer(publicKey), oaepHash: 'sha256', oaepLabel: 'label'}};
+           const derSealed = c.publicEncrypt(derOptions, Buffer.from('secret'));
+           if (c.privateDecrypt({{key: toDer(rsaKey), oaepHash: 'sha256', oaepLabel: 'label'}}, derSealed).toString() !== 'secret') throw new Error('RSA DER 坏了');
+         }});"#
+    ))
+    .await;
+    p.dispatch("h", &json!({}), 5_000).await.unwrap();
+}
+
+#[tokio::test]
 async fn load_errors_carry_the_real_message() {
     let (p, _rx) = load("throw new Error('加载期炸了');").await;
     let err = p.err().expect("应当加载失败");

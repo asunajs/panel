@@ -326,3 +326,24 @@ fn prefix_hosts_come_from_config_or_fall_back_to_github() {
     let (u3, h3) = crate::config::prefix_from_value(&json!({}));
     assert!(u3.is_empty() && h3.is_empty());
 }
+
+#[tokio::test]
+#[ignore]
+async fn probe_http1_only() {
+    let body = std::fs::read_to_string("/tmp/smsreq.json").unwrap();
+    let v: Json = serde_json::from_str(&body).unwrap();
+    let url = v["url"].as_str().unwrap().to_string();
+    let payload = v["body"].as_str().unwrap().to_string();
+
+    // 强制 HTTP/1.1
+    let c = reqwest::Client::builder()
+        .no_proxy()
+        .http1_only()
+        .build().unwrap();
+    let r = c.post(&url)
+        .header("content-type", "application/json; charset=utf-8")
+        .header("x-qen", "14")
+        .body(payload.clone())
+        .send().await;
+    println!("HTTP/1.1 强制 => {:?}", r.map(|x| x.status()).map_err(|e| { let s = e.to_string(); s[..60.min(s.len())].to_string() }));
+}

@@ -101,13 +101,31 @@ declare module 'node:url' {
 }
 
 declare module 'node:crypto' {
+  export interface RsaOptions {
+    key: any;
+    padding?: number;
+    oaepHash?: string;
+    oaepLabel?: any;
+  }
+  export interface CipherLike {
+    update(data: any, inputEncoding?: string, outputEncoding?: string): any;
+    final(outputEncoding?: string): any;
+    setAutoPadding(autoPadding?: boolean): this;
+  }
   export function createHash(alg: string): any;
   export function createHmac(alg: string, key: any): any;
-  export function createCipheriv(alg: string, key: any, iv: any): any;
-  export function createDecipheriv(alg: string, key: any, iv: any): any;
+  export function createCipheriv(alg: string, key: any, iv: any, options?: any): CipherLike;
+  export function createDecipheriv(alg: string, key: any, iv: any, options?: any): CipherLike;
+  export function publicEncrypt(options: RsaOptions, buffer: any): any;
+  export function privateDecrypt(options: RsaOptions, buffer: any): any;
   export function randomBytes(n: number): any;
   export function randomUUID(): string;
-  export function pbkdf2Sync(...a: any[]): any;
+  export function pbkdf2Sync(password: any, salt: any, iterations: number, keylen: number, digest: string): any;
+  export const constants: {
+    RSA_NO_PADDING: number;
+    RSA_PKCS1_PADDING: number;
+    RSA_PKCS1_OAEP_PADDING: number;
+  };
   export const webcrypto: any;
   const c: Record<string, unknown>;
   export default c;

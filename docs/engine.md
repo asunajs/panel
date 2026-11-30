@@ -725,7 +725,7 @@ node tools/parity/probe.mjs                 > /tmp/parity-node.txt
 
 | 模块 | LLRT | Node | 模块 | LLRT | Node |
 |---|---|---|---|---|---|
-| `node:fs` | 17 | 105 | `node:crypto` | 18 | 71 |
+| `node:fs` | 17 | 105 | `node:crypto` | 24 | 71 |
 | `node:fs/promises` | 16 | 34 | `node:zlib` | 21 | 48 |
 | `node:util` | 9 | 35 | `node:events` | 2 | 16 |
 | `node:buffer` | 5 | 15 | `node:stream` | 9 | 24 |
@@ -735,7 +735,10 @@ node tools/parity/probe.mjs                 > /tmp/parity-node.txt
 **完全缺失**：`node:sqlite`、`node:worker_threads`、`node:http`、`node:tls`。
 
 全局缺口：`structuredClone`、`URLPattern`、`CompressionStream`。
-`crypto.createCipheriv` / `crypto.publicEncrypt` **缺失**（`createHash`/`createHmac`/`randomUUID`/`subtle`/md5 都在）。
+`crypto.createCipheriv` / `createDecipheriv` / `publicEncrypt` / `privateDecrypt` / `pbkdf2Sync` 已补。
+同步 cipher 支持 AES-128/192/256-CBC、AES-128/192/256-ECB、DES-EDE3-CBC；RSA 支持 PKCS#1 v1.5 与 OAEP，密钥可用 PEM/DER。
+RSA 按 Node 24 的 `({ key, ... }, buffer)` 签名，默认 OAEP-SHA1；PKCS#1 v1.5 用 `constants.RSA_PKCS1_PADDING` 显式选择。
+HMAC-MD5 与 PBKDF2-MD5 已补。mgmusic 的自定义 MD5 变体仍不能由标准 `createHash` 替代。
 
 `intl402` feature 开启后 `Intl` / `Intl.DateTimeFormat` 到位，还多一个 Node 没有的 `Temporal`。
 **不开就没有** —— 所以 `spike/Cargo.toml` 里带着它。

@@ -449,8 +449,7 @@ stop token 必须在 idle 之前拿到手，之后纯 Rust 触发。
 ### 8. 移植时最容易踩的三脚（已定，有读数）
 
 1. **`process.versions.node == "0.0.0"`** ⇒ 任何 `>= 20.6` 版本闸在 LLRT 上失败。
-2. **`crypto.createCipheriv` / `publicEncrypt` 缺失** ⇒ 用到对称加密/RSA 的插件要改走
-   `crypto.subtle` 或 host-api。
+2. **自定义 MD5 不能用标准 `createHash` 替代**；`createCipheriv` / `publicEncrypt` 等 Node 兼容方法已补齐，AES-CBC/ECB、3DES-CBC、RSA PKCS#1 v1.5/OAEP 可直接调用。RSA 用 Node 24 的 `({ key, ... }, buffer)` 签名，默认 OAEP-SHA1。
 3. **`structuredClone` 缺失**（绕过 `Vm` 的代价）⇒ 见 [engine.md §1.1](engine.md#11-不用-vmfrom_options已定)。
 
 现有插件（含央视频）**不能原样跑**，要按 async host-api 改写。这是已接受的重写代价。

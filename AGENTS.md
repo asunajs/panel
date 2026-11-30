@@ -24,7 +24,6 @@
   Node 支、本仓 `panel-llrt`）。动手前先确认 `pwd` 在本仓 —— 改错仓库是最容易犯的错。
 - **默认不推**：提交留本地，推送由人决定；确认推送后走 SSH
   （`git push ssh-origin main`；HTTPS 到 github.com 常不通，见 pitfalls）。
-- **私有插件不入库**：`plugins/mgmusic.js`、`plugins/mgmusic.webui/`、`plugins-wip/` 不提交。
 - 工作区可能有并行改动：提交前 `git status` 分清归属，`git add` 只加本次要提交的文件。
 
 ## 手机号泄露边界（红线 + 明确排除）

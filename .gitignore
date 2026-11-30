@@ -7,6 +7,9 @@ node_modules
 .DS_Store
 plugins-wip/
 .zcode/
+# 私有插件（不入库；装在实例上的才有效）
+plugins/mgmusic.js
+plugins/mgmusic.webui/
 
 # 运行产物与缓存（第 190 轮：这些东西一度被提交进仓库，最大的一份 3.7MB）
 logs/

@@ -22,6 +22,8 @@ compile_error!("Features `crypto-ring` and `crypto-graviola` are mutually exclus
 
 mod crc32;
 mod hash;
+#[cfg(feature = "crypto-rust")]
+mod node_compat;
 mod subtle;
 
 mod provider;
@@ -60,6 +62,13 @@ use subtle::{
 use self::{
     crc32::{Crc32, Crc32c},
     hash::{Hash, HashAlgorithm, Hmac},
+};
+#[cfg(feature = "crypto-rust")]
+use self::{
+    node_compat::{
+        create_cipheriv, create_decipheriv, crypto_constants, pbkdf2_sync, private_decrypt,
+        public_encrypt, Cipher,
+    },
 };
 
 static CRYPTO_PROVIDER: Lazy<provider::DefaultProvider> =
@@ -290,6 +299,17 @@ pub fn init(ctx: &Ctx<'_>) -> Result<()> {
     crypto.set("randomFill", Func::from(random_fill))?;
     crypto.set("getRandomValues", Func::from(get_random_values))?;
 
+    #[cfg(feature = "crypto-rust")]
+    {
+        Class::<Cipher>::define(&globals)?;
+        crypto.set("createCipheriv", Func::from(create_cipheriv))?;
+        crypto.set("createDecipheriv", Func::from(create_decipheriv))?;
+        crypto.set("publicEncrypt", Func::from(public_encrypt))?;
+        crypto.set("privateDecrypt", Func::from(private_decrypt))?;
+        crypto.set("pbkdf2Sync", Func::from(pbkdf2_sync))?;
+        crypto.set("constants", crypto_constants(ctx.clone())?)?;
+    }
+
     Class::<SubtleCrypto>::define(&globals)?;
     Class::<CryptoKey>::define(&globals)?;
 
@@ -338,6 +358,16 @@ impl ModuleDef for CryptoModule {
         declare.declare("randomFill")?;
         declare.declare("getRandomValues")?;
 
+        #[cfg(feature = "crypto-rust")]
+        {
+            declare.declare("createCipheriv")?;
+            declare.declare("createDecipheriv")?;
+            declare.declare("publicEncrypt")?;
+            declare.declare("privateDecrypt")?;
+            declare.declare("pbkdf2Sync")?;
+            declare.declare("constants")?;
+        }
+
         for algorithm in HashAlgorithm::iter() {
             declare.declare(algorithm.class_name())?;
         }
@@ -379,6 +409,15 @@ impl ModuleDef for CryptoModule {
             default.set("randomFillSync", Func::from(random_fill_sync))?;
             default.set("randomFill", Func::from(random_fill))?;
             default.set("getRandomValues", Func::from(get_random_values))?;
+            #[cfg(feature = "crypto-rust")]
+            {
+                default.set("createCipheriv", Func::from(create_cipheriv))?;
+                default.set("createDecipheriv", Func::from(create_decipheriv))?;
+                default.set("publicEncrypt", Func::from(public_encrypt))?;
+                default.set("privateDecrypt", Func::from(private_decrypt))?;
+                default.set("pbkdf2Sync", Func::from(pbkdf2_sync))?;
+                default.set("constants", crypto_constants(ctx.clone())?)?;
+            }
             default.set("crypto", crypto.clone())?;
             default.set("webcrypto", crypto)?;
             Ok(())
