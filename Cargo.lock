@@ -942,6 +942,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "des"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "916a94e407b54f9034d71dd748234cd1e516ced6284009906ae246f177eafe5a"
+dependencies = [
+ "cipher 0.5.2",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2239,6 +2248,7 @@ dependencies = [
  "ctr",
  "ctutils",
  "der",
+ "des",
  "ecdsa",
  "ed25519-dalek",
  "elliptic-curve",
@@ -3659,7 +3669,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plugin-panel"
-version = "0.9.7"
+version = "0.9.8"
 dependencies = [
  "axum",
  "base64 0.23.1",
