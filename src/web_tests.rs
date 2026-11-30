@@ -5839,3 +5839,28 @@ async fn task_budget_route_validates_and_reports_the_override() {
     assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
     assert!(b["error"].as_str().unwrap_or("").contains("没有这个任务"), "{b}");
 }
+
+/// 用户 2026-11-30 报 #33：mcloud 系列里三个子插件卡片全挂「界面文件缺失」。
+/// 它们**本来就没有**自己的 `.webui`（系列共用 `mcloud.webui`），前端只看 `webui===false`
+/// 就报缺 —— 这一组钉住「目录式插件的子插件算有界面」。
+#[test]
+fn series_webui_accepts_child_plugins_sharing_the_series_ui() {
+    let root = std::env::temp_dir().join(format!("panel-seriesui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    // 目录式系列：plugins/mcloud/{mcloud,index.js, mcloud-daily/index.js, mcloud.webui/index.html}
+    std::fs::create_dir_all(root.join("mcloud/mcloud-daily")).unwrap();
+    std::fs::create_dir_all(root.join("mcloud/mcloud.webui")).unwrap();
+    std::fs::write(root.join("mcloud/index.js"), "// main").unwrap();
+    std::fs::write(root.join("mcloud/mcloud-daily/index.js"), "// child").unwrap();
+    std::fs::write(root.join("mcloud/mcloud.webui/index.html"), "<html>").unwrap();
+    // 单文件插件：不该被判成「有系列界面」
+    std::fs::create_dir_all(root.join("solo.webui")).unwrap();
+    std::fs::write(root.join("solo.js"), "// solo").unwrap();
+    std::fs::write(root.join("solo.webui/index.html"), "<html>").unwrap();
+
+    assert!(super::series_webui(&root, "mcloud-daily"), "子插件共用系列界面，不该报缺");
+    assert!(!super::series_webui(&root, "mcloud"), "主插件自己带 webui，不算 series（它有 webui=True）");
+    assert!(!super::series_webui(&root, "solo"), "自己带 webui 的不走 series 判据");
+    assert!(!super::series_webui(&root, "nope"), "不存在的插件别乱报有");
+    let _ = std::fs::remove_dir_all(&root);
+}

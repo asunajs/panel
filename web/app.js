@@ -7013,12 +7013,18 @@ function pluginWebMissing(name) {
   // 警告点，那是给"该有界面却没文件"的插件用的。
   if (hasDeclaredUI(name)) return false;
   const f = (state.files || []).find((x) => x && x.name === name);
+  // ⚠ 目录式插件的**子插件**本来就不带自己的 .webui：mcloud 系列的 daily/exchange/live
+  //   共用 mcloud.webui，界面上却给每个都挂「界面文件缺失」（用户 2026-11-30 报 #33）。
+  //   `series_webui` 由后端算（它在 `plugins/<系列>/` 里找有没有 *.webui/index.html），
+  //   前端不自己猜目录结构 —— 判据只留一处。
+  if (f && f.series_webui) return false;
   // ⚠ 必须也认**磁盘清单**：`hasDeclaredUI` 只查
   //   `state.plugins`（已加载的），停用/按需加载的插件不在里面 —— 于是一个有 4 个
   //   views 的声明式插件被标成「缺界面」。`declared_ui` 来自 /api/plugins/files 的清单。
   if (f && f.declared_ui) return false;
   return !!f && f.webui === false;
 }
+
 
 /// 侧栏里的插件格。两个来源：运行期注册的 `host.sidebar()`，和清单里声明的 `nav`。
 ///

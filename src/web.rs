@@ -4395,6 +4395,9 @@ async fn plugin_files(State(st): State<AppState>) -> Result<Json<Value>, ApiErro
                     .map(|d| d.as_millis() as i64),
                 "loaded": loaded.contains(&name),
                 "webui": webui,
+                // 目录式插件的**子插件共用** `<系列>/<系列>.webui`：子插件自己没有 .webui
+                // 是设计如此。前端据此别给它们挂「界面文件缺失」（用户 2026-11-30 报 #33）。
+                "series_webui": series_webui(&pdir, &name),
                 // 目录式插件：界面要把「多个文件」这件事说清楚（编辑的是入口文件）
                 "multi": is_multi,
             // 声明式侧栏入口（清单里的 nav）；None = 这个插件不进侧栏
@@ -5572,6 +5575,54 @@ const WEBUI_BUDGET_MS: u64 = 30_000;
 /// 插件的界面目录，两级查找：
 /// 先老形状 `<name>.webui/`（顶层，兼容不迁移的老实例与老 zip），
 /// 再收拢形状 `<name>/<name>.webui/`。
+/// 目录式插件的子插件有没有**可用的**界面：它所在的 `<series>/` 目录里存在
+/// `<something>.webui/index.html` 就算有（mcloud 系列就是这么共用的）。
+///
+/// 单文件插件（`plugins/x.js`）恒为 false —— 判据只服务目录式那一形态。
+fn series_webui(pdir: &std::path::Path, name: &str) -> bool {
+    // ⚠ 子插件（如 mcloud-daily）自己**不是**目录式插件：它只是个 `index.js`，
+    //   `is_dir_plugin` 会回 false；但它的文件住在 `plugins/mcloud/` 里。
+    //   所以判据是「插件根目录 `plugins/` 里**某个子目录**下有 `<某插件>.webui/index.html`」，
+    //   而且要确认这个插件自己**在该子目录里**（`plugins/<系列>/<name>/` 或 `<name>.js`）。
+    let Ok(rd) = std::fs::read_dir(pdir) else {
+        return false;
+    };
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if p.is_dir() {
+            dirs.push(p);
+        }
+    }
+    // 这个插件自己**直接**带的 webui（`plugins/<name>.webui`）：不算 series
+    if webui_dir_of(pdir, name).join("index.html").exists() {
+        return false;
+    }
+    for dir in dirs {
+        let own = dir.join(name).is_dir() || dir.join(format!("{name}.js")).is_file();
+        if !own {
+            continue;
+        }
+        if has_any_webui(&dir) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_any_webui(dir: &std::path::Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    rd.flatten().any(|ent| {
+        let p = ent.path();
+        p.file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.ends_with(".webui") && p.join("index.html").exists())
+            .unwrap_or(false)
+    })
+}
+
 fn webui_dir_of(plugins_dir: &std::path::Path, name: &str) -> PathBuf {
     let top = plugins_dir.join(format!("{name}.webui"));
     if top.is_dir() {
