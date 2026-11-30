@@ -3925,11 +3925,23 @@ impl Inner {
         };
 
         let started = Local::now().timestamp_millis();
-        // 建 run 记录：失败就别派发（没有记录的成功等于没发生过）。
+        // **先占位，再 await**：`runs::open` 是这一路第一个挂起点，占位放在它后面的话，
+        // 任何能在挂起期间再次走到这里的调用都会重复派发（同一毫秒两条 run、插件跑两遍）。
+        // 目前所有调用都在同一个 actor 里、理论上是串行的 —— 但把「检查与占位」做成
+        // 不可分割的一段，才是这条不变量该有的写法（2026-11-30 复查）。
+        self.tasks[idx].in_flight = true;
+        self.tasks[idx].run_started = Some(started);
+        self.plugins.get_mut(&plugin_name).unwrap().busy = true;
+        // 建 run 记录：失败就回滚占位、别派发（没有记录的成功等于没发生过）。
         let run_id = crate::runs::open(&self.db, &plugin_name, &task_name, started).await;
         let run_id = match run_id {
             Ok(id) => id,
             Err(e) => {
+                self.tasks[idx].in_flight = false;
+                self.tasks[idx].run_started = None;
+                if let Some(l) = self.plugins.get_mut(&plugin_name) {
+                    l.busy = false;
+                }
                 self.log.emit(&plugin_name, None, Level::Error, e.clone());
                 if let Some(r) = reply {
                     let _ = r.send(Err(e));
@@ -3946,10 +3958,6 @@ impl Inner {
         let log = self.log.clone();
         let tx = self.tx.clone();
         let inv = plugin.invocation();
-
-        self.tasks[idx].in_flight = true;
-        self.tasks[idx].run_started = Some(Local::now().timestamp_millis());
-        self.plugins.get_mut(&plugin_name).unwrap().busy = true;
 
         tokio::spawn(async move {
             // 抢一个 JS 执行名额。手动的已经在上面抢到了；定时派发的在这里排队 ——

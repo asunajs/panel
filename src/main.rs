@@ -17,6 +17,7 @@ mod fsx;
 mod gh;
 mod hostapi;
 mod install;
+mod instance;
 mod log;
 mod manifest;
 mod migrate;
@@ -93,6 +94,16 @@ fn resolve_dir(key: &str, default: &str) -> PathBuf {
     p
 }
 
+/// `panel --help` 的用法。别把「不认识的参数」当「没参数」——那是起服务的开关。
+fn print_usage() {
+    println!(
+        "\
+panel {}（panel-llrt）\n\
+用法：\n  panel                      启动面板（默认读 ./data，听 127.0.0.1:8787）\n  panel version              打印版本后退出\n  panel --help               打印这段用法后退出\n\n离线动作（不启动服务）：\n  panel service print|install|status|uninstall   开机自启动\n  panel token ...            口令重置\n  panel ui ...               界面包\n  panel plugin ...           插件命令行（check 等）\n  panel migrate <目录> ...   从 0.3.x 面板迁移\n  panel keygen|backup|restore 备份与加密\n  panel net                  出站连通性自检\n\n环境变量：PANEL_DATA_DIR / PANEL_PLUGINS_DIR / PANEL_SCRIPTS_DIR / PANEL_BIND / PANEL_TOKEN\n同一个数据目录只允许一个进程（第二个会直接报错退出）。",
+        crate::panelversion::current()
+    );
+}
+
 #[tokio::main]
 async fn main() -> Result<(), String> {
     // 子命令：开机自启动的安装/卸载/查看。它不启动面板，所以放在最前面。
@@ -102,6 +113,13 @@ async fn main() -> Result<(), String> {
     }
     // 备份相关是**离线**动作（私钥不过 HTTP），同样放在起服务之前。
     match args.first().map(|s| s.as_str()) {
+        // `--help` 必须**打印用法就退出**。不认识它的话，`panel --help` 会当成「没有子命令」
+        // 直接起服务：2026-11-29 就有人 `cd ~/panel-3030 && ./panel --help | head`，
+        // 于是同一个 data 目录上跑了第二个调度器，cron 每次触发写两条 run（11-30 起）。
+        Some("--help") | Some("-h") | Some("help") => {
+            print_usage();
+            return Ok(());
+        }
         // 安装脚本的自检入口：二进制能跑、能报版本，就说明这台机器没问题。
         Some("version") => {
             println!("panel {}（panel-llrt）", crate::panelversion::current());
@@ -137,6 +155,9 @@ async fn main() -> Result<(), String> {
     // 运维只能靠猜（只读目录下启动，报的就是一句没有路径的 Permission denied）。
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| format!("建数据目录失败 {}: {e}", data_dir.display()))?;
+    // 同一个 data 只准一个进程：两个调度器会把每个 cron 各跑一遍（见 instance.rs 的文件头）。
+    // 放在最前面：还没读令牌、没起调度器，失败就干干净净地退出。
+    let _instance = instance::InstanceLock::acquire(&data_dir)?;
 
     // 令牌只以「盐 + PBKDF2 哈希」的形式存在：`PANEL_TOKEN` 在这里被派生成
     // `<PANEL_DATA_DIR>/auth.json`，随即从进程环境里擦掉 —— 插件的 `process.env`

@@ -66,6 +66,7 @@ run "check-cron-owner"  bash scripts/check-cron-owner.sh
 run "check-task-delete" bash scripts/check-task-delete.sh
 run "check-token-change" bash scripts/check-token-change.sh
 run "check-plugin-boundary" bash scripts/check-plugin-boundary.sh
+run "check-single-instance" bash scripts/check-single-instance.sh
 
 echo
 if [ ${#FAILED[@]} -eq 0 ]; then

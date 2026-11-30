@@ -264,3 +264,28 @@ CDP 的 `Runtime.evaluate` 带 `awaitPromise: true`，于是这次求值永远�
 **现在**：脚本启动前先比对 `Cargo.toml` 的版本与 `panel version` 的输出，不一致直接退出并提示
 `先 cargo build`。同版本的源码改动仍可能漏（版本号没变时比对不出来），所以改完后端记得先
 `cargo build` 再跑界面门禁。
+
+## 277. 同一个 cron 每拍写两条 run：先数进程，别看 dispatch
+
+**症状**：`runs` 里同一毫秒出现两条同任务记录（`started_at` 完全相同），两小时一次的
+任务（`30 10,15 * * *`）从某天起每次都两遍；两者都 `ok`，一个 1 秒、一个 15 秒。
+
+**看着像**：`dispatch()` 里 `busy` 的置位晚于 `runs::open(...).await`，两条调用都通过了
+busy 检查。
+
+**实际**：`dispatch` 拿 `&mut Inner`，所有派发都在同一个 actor 里串行 —— 单进程复跑 10 拍
+不会重复。真相是**同一份 `data/` 上跑了两个进程**：有人执行 `cd ~/panel-3030 && ./panel --help`，
+面板那时不认识 `--help`，当成正常启动，在 8787 上又起了一个调度器；它和 launchd 的 3030
+各算各的 `next_at`，于是每个 cron 各派发一次。日志里能看到两条「面板已就绪」，端口不同。
+
+**怎么查**：
+
+    ps -eo pid,etime,command | grep '[p]anel'
+    lsof -nP -iTCP -sTCP:LISTEN | grep panel
+    sqlite3 data/panel.db "select datetime(ts/1000,'unixepoch','localtime'), substr(message,1,40)
+      from logs where message like '面板已就绪%' order by id desc limit 10;"
+
+**改法**：① `--help` 打印用法就退出；② 启动时对 `<data>/panel.lock` 取 SQLite 排他锁，
+第二个进程带 pid 说明后退出；③ 顺手把 `dispatch` 的「检查 + 占位」提到第一个 `.await`
+之前（写 run 记录失败就回滚），这条不变量不再依赖「调用方都在同一个 actor」的隐含前提。
+
