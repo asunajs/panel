@@ -334,13 +334,16 @@ fn plan_layout(
         let dir_top = stem_of_top(top).is_none();
         let stem = stem_of_top(top).unwrap_or(top);
         let dest = match &bundle.group {
-            // 一包多插件：整包进属地目录，文件名保持不变（与 deploy-panel.sh 同形状）。
-            // 顶层名就是属地名的那一份本来就在属地里，保持原样。
-            Some(g) if top != g.as_str() => {
-                let mut p = PathBuf::from(g);
-                p.push(rel);
-                p
-            }
+            // ⚠ 一包多插件**保持平级落点**（`plugins/<name>/…` + `plugins/<name>.panel.json`）。
+            //
+            // 以前这里把所有顶层都塞进 `<group>/`，于是 `plugins/mcloud-daily/` 变成
+            // `plugins/mcloud/mcloud-daily/`。包里的子插件入口写的是 `../mcloud/lib/…`
+            // （按**平级**设计，见 mcloud-plugin 的 build-dir.mjs：`dist/` 下 `mcloud/` 与
+            // `mcloud-daily/` 平级），一压成嵌套就指向 `plugins/mcloud/mcloud/lib/…`（不存在）
+            // ⇒ 子插件加载不出来 / 任务表空，用户点运行报「没有这个任务」。
+            //
+            // 平级布局本来就是合法形状（`plugins/<name>/index.js`），发现规则天然认，
+            // 所以**不要**替包决定收纳层级 —— 它怎么设计就怎么落。
             Some(_) => rel.clone(),
             None if !dir_top && parts.get(stem).copied().unwrap_or(0) >= 2 => {
                 let mut p = PathBuf::from(stem);
@@ -935,13 +938,20 @@ mod tests {
         assert!(u.group.is_none(), "没有前缀就不该硬凑成一个属地");
     }
 
-    /// 一包多插件落盘时整包进 `<属地名>/`，文件名不变 —— 与 `npm run deploy:panel` 同形状。
+    /// 一包多插件**平级落盘**（`plugins/<name>/…` + `plugins/<name>.panel.json`）。
+    ///
+    /// ⚠ 这条以前断言「整包进 `<属地名>/`」。那个策略与插件实际形状冲突：
+    /// `deploy-panel.sh` 是把 `dist/` **平铺**进 plugins/，子插件入口写的是
+    /// `../mcloud/lib/entries/daily.js` —— 平级下正确，压进 `mcloud/` 就指向不存在的路径，
+    /// 子插件加载不出来、任务表空（用户 2026-12-01 报「更新后运行不了」）。
     #[test]
     fn a_bundle_lands_inside_one_group_dir() {
+        // 用**真实包**的形状（目录式）：mcloud/ 与 mcloud-daily/ 平级，清单在顶层。
         let rels: Vec<PathBuf> = [
-            "mcloud.js",
+            "mcloud/index.js",
+            "mcloud/lib/x.js",
             "mcloud.panel.json",
-            "mcloud-daily.js",
+            "mcloud-daily/index.js",
             "mcloud-daily.panel.json",
             "mcloud.webui/index.html",
         ]
@@ -960,13 +970,14 @@ mod tests {
         assert_eq!(
             dests,
             vec![
-                "mcloud/mcloud.js".to_string(),
-                "mcloud/mcloud.panel.json".to_string(),
-                "mcloud/mcloud-daily.js".to_string(),
-                "mcloud/mcloud-daily.panel.json".to_string(),
-                "mcloud/mcloud.webui/index.html".to_string(),
+                "mcloud/index.js".to_string(),
+                "mcloud/lib/x.js".to_string(),
+                "mcloud.panel.json".to_string(),
+                "mcloud-daily/index.js".to_string(),
+                "mcloud-daily.panel.json".to_string(),
+                "mcloud.webui/index.html".to_string(),
             ],
-            "整包进 mcloud/，文件名不变"
+            "一包多插件平级落盘：每个插件各进自己的目录，清单在顶层"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -986,13 +997,13 @@ mod tests {
         std::fs::create_dir_all(root.join("mcloud/mcloud.webui")).unwrap();
         std::fs::write(root.join("mcloud/mcloud.webui/index.html"), "旧界面").unwrap();
 
-        // 新布局（这次装进去的）
+        // 新布局（这次装进去的，目录式 —— 与真实包一致）
         let rels: Vec<PathBuf> = [
-            "mcloud.js",
+            "mcloud/index.js",
             "mcloud.panel.json",
-            "mcloud-daily.js",
+            "mcloud-daily/index.js",
             "mcloud-daily.panel.json",
-            "mcloud-live.js",
+            "mcloud-live/index.js",
             "mcloud-live.panel.json",
             "mcloud.webui/index.html",
         ]
@@ -1010,9 +1021,13 @@ mod tests {
         let mut replaced = Vec::new();
         prune_other_shapes(&root, &planned, &b, &mut replaced);
 
-        assert!(root.join("mcloud/mcloud.js").is_file(), "新文件在");
-        assert!(!root.join("mcloud/mcloud").exists(), "旧的嵌套目录该清掉");
-        assert!(!root.join("mcloud/mcloud-daily").exists());
+        // 新布局是**平级**（`mcloud/` 与 `mcloud-daily/` 并列）。
+        assert!(root.join("mcloud/index.js").is_file(), "主插件新文件在");
+        assert!(root.join("mcloud-daily/index.js").is_file(), "子插件新文件在");
+        // ⚠ 关键：老装机留下的 `mcloud/mcloud-daily/` 这种嵌套必须清掉 ——
+        //   否则面板同时看到「平级的 mcloud-daily/」和「嵌套的 mcloud/mcloud-daily/」，
+        //   读哪个不好说（2026-12-01 用户报的正是这种状态下的任务丢失）。
+        assert!(!root.join("mcloud/mcloud-daily").exists(), "旧的嵌套子插件目录该清掉");
         assert!(!root.join("mcloud/mcloud-live").exists());
         assert!(
             !root.join("plugins/mcloud").exists() && !root.join("mcloud.js").exists(),
