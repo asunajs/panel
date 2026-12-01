@@ -224,14 +224,20 @@ pub fn group_for(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// 在某个属地目录里找插件 `name` 的主文件。
 fn main_in_group(group: &Path, name: &str) -> Option<PathBuf> {
-    // `group/<name>.js`（收拢单插件）→ `group/index.js`（整个 group 就是一个插件，
-    // 如 mcloud/ 顶层 index.js 由 mcloud-daily 的 stub import）→ `group/<name>/index.js`
-    // （一包多插件里的目录式子插件）→ `group/<name>/<name>.js`
+    // ⚠ 顺序很重要：**先找这个插件自己的入口**，最后才回退到 `group/index.js`。
+    //
+    // 以前 `group/index.js` 排在 `group/<name>/index.js` **前面**，于是属地布局
+    // `plugins/mcloud/mcloud-daily/index.js` 下，`entry(dir, "mcloud-daily")` 取到的是
+    // **mcloud 的主入口**：daily 的代码压根没跑，`register_cron` 没执行 ⇒ 任务表空；
+    // 而 mcloud 入口注册的 web/sidebar 被记到了 mcloud-daily 名下（has_web=1）。
+    // 用户 2026-12-01 报「更新后运行不了：没有这个任务: mcloud-daily/日常」就是这条。
+    //
+    // `group/index.js` 那条只留给「整个 group 就是一个插件」的老形态（没有自己的子目录时）。
     [
         group.join(format!("{name}.js")),
-        group.join(ENTRY),
         group.join(name).join(ENTRY),
         group.join(name).join(format!("{name}.js")),
+        group.join(ENTRY),
     ]
     .into_iter()
     .find(|cand| cand.is_file())
