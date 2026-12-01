@@ -280,6 +280,10 @@ struct Task {
     /// 本次运行**开始**的时刻（派发那一刻记下）。`last_run` 是"上次跑过的时间"，
     /// 收尾时会被刷成本次完成时刻 —— 拿它算用时必然得 0.0 秒
     ///（2026-11-16 现场：日志写着「任务 直播 用时 0.0 秒」，而这一趟明明是几十秒）。
+    /// 上一次**真正派发**（走到 dispatch）时的计划时刻。
+    /// 和 `run_started` 的区别：这是「哪一拍被跑了」，用来对账（见 catch_swallowed_beat）。
+    last_beat_fired: Option<i64>,
+    /// 上一次派发时记下的启动毫秒（界面上「正在跑」的起点）。
     run_started: Option<i64>,
     /// 上一趟实际用了多久（毫秒）。收尾时算好，通知直接读 —— 不再回头去猜。
     last_took_ms: Option<i64>,
@@ -455,6 +459,7 @@ impl Task {
             tripped: false,
             trips: 0,
             in_flight: false,
+            last_beat_fired: None,
             run_started: None,
             last_took_ms: None,
             behind: 0,
@@ -498,6 +503,7 @@ impl Task {
             tripped: false,
             trips: 0,
             in_flight: false,
+            last_beat_fired: None,
             run_started: None,
             last_took_ms: None,
             behind: 0,
@@ -547,6 +553,7 @@ impl Task {
             tripped: false,
             trips: 0,
             in_flight: false,
+            last_beat_fired: None,
             run_started: None,
             last_took_ms: None,
             behind: 0,
@@ -3619,6 +3626,70 @@ impl Inner {
         n
     }
 
+    /// 兜底：**不信 `next_fire`**，直接问 cron「刚才那一拍是什么时候」。
+    ///
+    /// 为什么必须有它（2026-12-01 用户错过了直播奖励）：那天 10:30 那一拍没跑，
+    /// 而内存里的 `next_fire` 已经是 15:30 —— 所有基于 `next_fire` 的检查（唤醒、
+    /// 到点派发、落后提示）全都认为「还没到点」，于是不跑、不记、不喊。
+    /// 只要 `next_fire` 被任何一条路径推后，这套逻辑就整体失明。
+    ///
+    /// 这里换成独立口径：`cron.next_base(now - 90s)` 就是「刚才应该跑的那一拍」。
+    /// 如果它落在最近两分钟内、而这一拍从没派发过（`last_beat_fired` 比它早），
+    /// 就**立刻补跑**并说明原因。晚一两分钟也远好过整天不跑。
+    async fn catch_swallowed_beat(&mut self, now: DateTime<Local>) {
+        if self.draining {
+            return;
+        }
+        let now_ms = now.timestamp_millis();
+        let mut todo: Vec<usize> = Vec::new();
+        for i in 0..self.tasks.len() {
+            let t = &self.tasks[i];
+            if !t.enabled || t.deleted_at.is_some() || t.pending_adopt || t.tripped || t.in_flight {
+                continue;
+            }
+            if self.suspended.contains(&t.plugin) {
+                continue;
+            }
+            let Some(sc) = t.schedule.as_ref() else { continue };
+            // 「刚才那一拍」：从 90 秒前算起的下一个理论时刻
+            let Some(beat) = sc.next_base(now - ChronoDuration::seconds(90)) else {
+                continue;
+            };
+            let beat_ms = beat.timestamp_millis();
+            if beat_ms > now_ms || now_ms - beat_ms > 120_000 {
+                continue; // 还没到，或者太久远（正常路径/补跑已经处理过）
+            }
+            // 这一拍跑过了吗？（给 lead_ms 提前派发留 5 分钟余量，避免重复跑）
+            if t.last_beat_fired.is_some_and(|f| f >= beat_ms - 300_000) {
+                continue;
+            }
+            todo.push(i);
+        }
+        for i in todo {
+            let (p, n, beat) = (
+                self.tasks[i].plugin.clone(),
+                self.tasks[i].name.clone(),
+                self.tasks[i].next_fire.format("%H:%M").to_string(),
+            );
+            // 先把这一拍对齐到「刚才那一拍」，再派发 —— 否则 dispatch 记的是旧时刻
+            if let Some(sc) = self.tasks[i].schedule.as_ref() {
+                if let Some(b) = sc.next_base(now - ChronoDuration::seconds(90)) {
+                    self.tasks[i].base_fire = b;
+                    self.tasks[i].next_fire = b;
+                }
+            }
+            self.log.emit(
+                &p,
+                None,
+                Level::Warn,
+                format!(
+                    "任务 {n} 刚才那一拍没跑（面板自己的下一拍是 {beat}，按 cron 早该跑了），现在补跑"
+                ),
+            );
+            self.dispatch(i, false, None, None).await;
+        }
+    }
+
     /// 对账：每条有计划的活任务的 `next_fire` 必须和 cron 算出来的下一拍对得上。
     ///
     /// 为什么要有它（2026-12-01）：mcloud-live 的「直播」（`30 10,15 * * *`）那天
@@ -3743,6 +3814,8 @@ impl Inner {
         if self.draining {
             return; // 不推进 next_fire：重启后欠下的那一拍还会补
         }
+        // 兜底：刚过去的那一拍如果没跑过，现在补上（不信任 next_fire）。
+        self.catch_swallowed_beat(now).await;
         // 对账：谁的「下一拍」比 cron 算出来的远了一小时以上，就说明中间有一拍被吞了。
         self.audit_beats(now);
         // 先把快到点的、已卸载的插件装回来。提前 3 分钟，够它读文件 + 跑顶层代码。
@@ -3989,6 +4062,7 @@ impl Inner {
         // 目前所有调用都在同一个 actor 里、理论上是串行的 —— 但把「检查与占位」做成
         // 不可分割的一段，才是这条不变量该有的写法（2026-11-30 复查）。
         self.tasks[idx].in_flight = true;
+        self.tasks[idx].last_beat_fired = Some(self.tasks[idx].next_fire.timestamp_millis());
         self.tasks[idx].run_started = Some(started);
         self.plugins.get_mut(&plugin_name).unwrap().busy = true;
         // 建 run 记录：失败就回滚占位、别派发（没有记录的成功等于没发生过）。
