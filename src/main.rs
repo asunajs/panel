@@ -440,6 +440,27 @@ async fn load_all(
     // 先把磁盘上现有的插件都记进扫描快照：否则「这轮没加载」的插件会被报成「新增」
     // （按需加载跳过的、停用的都算）。见 manifest::seed 的注释。
     crate::manifest::seed(dir);
+    // 自愈：老版本把「一包多插件」压进子目录，子插件的相对 import 因此断掉（任务表空、
+    // 点运行报「没有这个任务」）。启动时把这种嵌套挪成平级 —— 用户不用手动搬文件。
+    // 判据保守（见 pluginfs::heal_nested_groups 的注释）：只搬确定的，从不覆盖已有目录。
+    {
+        let d = dir.to_path_buf();
+        let moved = match tokio::task::spawn_blocking(move || crate::pluginfs::heal_nested_groups(&d)).await {
+            Ok(v) => v,
+            Err(_) => Vec::new(),
+        };
+        if !moved.is_empty() {
+            log.emit(
+                "panel",
+                None,
+                Level::Info,
+                format!(
+                    "插件目录自愈：把 {} 从属地里挪成了平级（旧版装的形状会让子插件的相对 import 断掉）",
+                    moved.join("、")
+                ),
+            );
+        }
+    }
     let names = match crate::pluginfs::names(dir) {
         Ok(v) => v,
         Err(e) => {

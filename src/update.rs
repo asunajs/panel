@@ -361,21 +361,62 @@ pub async fn download(dir: &Path, name: &str, url: &str, sums_url: Option<&str>)
         Some(u) => fetch_sha256(u, name).await.ok(),
         None => None,
     };
-    let resp = client()?
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("下载失败：{e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("下载失败：HTTP {}", resp.status()));
-    }
-    let bytes = resp.bytes().await.map_err(|e| format!("读下载内容失败：{e}"))?;
-    let got = sha256_hex(&bytes);
-    if let Some(want) = expect.as_deref() {
-        if !want.eq_ignore_ascii_case(&got) {
-            return Err(format!("sha256 不符（期望 {}，实际 {got}）：文件已丢弃", &want[..want.len().min(12)]));
+    // ⚠ 必须走 `gh` 的通道（镜像 → 直连）：以前这里是 `client().get(url)` **直连**，
+    //   于是设置了 `net.github_mirrors` 对「面板更新下载」毫无作用，日志里打出来的是
+    //   原始 github.com 地址，被墙的机器就 `error sending request`（用户 2026-12-01 报
+    //   「换了几个前缀代理都下不了，手动能下」—— 就是这个）。
+    //
+    //   顺带把「镜像回 200 但内容截断/是网页」也挡住了：逐通道比对 sha256，不通过就换下一个。
+    let mut readings: Vec<String> = Vec::new();
+    let mut got_bytes: Option<Vec<u8>> = None;
+    let mut got_sha = String::new();
+    for cand in crate::gh::rewrite_all(url) {
+        let resp = match client()?.get(&cand).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                readings.push(format!("{cand} → {e}"));
+                continue;
+            }
+        };
+        if !resp.status().is_success() {
+            readings.push(format!("{cand} → HTTP {}", resp.status()));
+            continue;
         }
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                readings.push(format!("{cand} → 读内容失败：{e}"));
+                continue;
+            }
+        };
+        if crate::gh::looks_like_html(&bytes) {
+            readings.push(format!("{cand} → 200，但内容是网页"));
+            continue;
+        }
+        let sha = sha256_hex(&bytes);
+        if let Some(want) = expect.as_deref() {
+            if !want.eq_ignore_ascii_case(&sha) {
+                // 截断/换包：换下一条通道，别把一个坏包写盘
+                readings.push(format!(
+                    "{cand} → sha256 不符（期望 {}…，实际 {}…，{} 字节）",
+                    &want[..want.len().min(12)],
+                    &sha[..12],
+                    bytes.len()
+                ));
+                continue;
+            }
+        }
+        got_sha = sha;
+        got_bytes = Some(bytes.to_vec());
+        break;
     }
+    let bytes = match got_bytes {
+        Some(b) => b,
+        None => {
+            return Err(format!("所有通道都没下成：\n  {}", readings.join("\n  ")));
+        }
+    };
+    let got = got_sha;
     let outdir = dir.join("updates");
     std::fs::create_dir_all(&outdir).map_err(|e| format!("建 {} 失败: {e}", outdir.display()))?;
     let path = outdir.join(name);

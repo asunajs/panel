@@ -187,6 +187,83 @@ pub fn names(dir: &Path) -> std::io::Result<Vec<String>> {
 }
 
 
+
+/// 自愈：把**属地嵌套**的插件挪成平级（第 271 轮）。
+///
+/// 现场：0.9.8 及以前安装「一包多插件」的包时，会把它们压进 `<属地名>/`，形成
+/// `plugins/mcloud/mcloud-daily/index.js`。而这类包的子插件入口写的是 `../mcloud/lib/…`
+/// （按**平级**设计）—— 压进去就指向不存在的路径，子插件加载不出来、任务表空，
+/// 用户点运行报「没有这个任务」。用户 2026-12-01 报的就是这个。
+///
+/// 修完装法还不够：**已经装成嵌套的机器**得自愈，不能指望用户手动搬文件。
+/// 判据（保守，只搬确定的）：
+///   · `<g>/<x>/index.js` 存在，且
+///   · `<g>/` 里**有别的插件目录**（说明 `<g>` 是属地，不是 `<g>` 这个插件自己的目录），且
+///   · `plugins/<x>/` **不存在**（不覆盖任何东西）
+/// 就把 `<g>/<x>/` 连同 `<g>/<x>.panel.json` 挪到顶层。
+///
+/// 返回搬动的插件名（调用方记日志）。
+pub fn heal_nested_groups(dir: &Path) -> Vec<String> {
+    let mut moved = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return moved;
+    };
+    for e in rd.flatten() {
+        let g = e.path();
+        if !g.is_dir() {
+            continue;
+        }
+        let Some(gname) = g.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if gname.starts_with('.') {
+            continue;
+        }
+        let Ok(sub) = std::fs::read_dir(&g) else {
+            continue;
+        };
+        // 先收集候选，避免边遍历边改目录
+        let mut cands: Vec<String> = Vec::new();
+        for s in sub.flatten() {
+            let p = s.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let Some(x) = p.file_name().and_then(|v| v.to_str()) else {
+                continue;
+            };
+            if x.starts_with('.') || x == gname {
+                continue;
+            }
+            if !p.join(ENTRY).is_file() {
+                continue;
+            }
+            if dir.join(x).exists() {
+                continue;
+            }
+            cands.push(x.to_string());
+        }
+        // 至少要有一个「别的插件目录」才算属地
+        if cands.is_empty() {
+            continue;
+        }
+        for x in cands {
+            let from = g.join(&x);
+            let to = dir.join(&x);
+            if std::fs::rename(&from, &to).is_ok() {
+                // 清单也一起挪（它在属性层，落点应在顶层）
+                let man_from = g.join(format!("{x}.panel.json"));
+                if man_from.is_file() {
+                    let _ = std::fs::rename(&man_from, dir.join(format!("{x}.panel.json")));
+                }
+                moved.push(x);
+            }
+        }
+    }
+    moved.sort();
+    moved
+}
+
 /// 插件 `name` 的属地目录：收拢形状下可能不是 `<dir>/<name>/` ——
 /// 一包多插件时 `mcloud-daily` 的属地是 `mcloud/`（目录里的清单与入口都在那层）。
 ///
