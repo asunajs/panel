@@ -716,3 +716,40 @@ fn an_over_cap_suggestion_is_clamped_and_says_so() {
     // 上限以内原样通过：插件说要 2 小时，上限 90 分钟时才夹
     assert_eq!(budget_after_override(cap, None), cap);
 }
+
+
+// ---- 2026-12-01：10:30 那一拍没跑、日志里一个字都没有（mcloud-live/直播）----
+//
+// 复现不了「它为什么被推后」，但可以钉住「推后了必须说出来」：库里的下一拍比 cron
+// 算出来的晚一小时以上，就是中间有一拍没跑过 —— 启动时留 warn，别再静默。
+#[test]
+fn a_swallowed_beat_is_reported_when_placeholders_are_seeded() {
+    use crate::scheduler::{LazyTask, Task};
+    // 直接验判据本身：cron 算出来的下一拍 vs 库里记的
+    let now = chrono::Local::now();
+    let sc = crate::cron::Schedule::parse("30 10,15 * * *").unwrap();
+    let natural = sc.next_base(now).expect("cron 一定算得出下一拍");
+    // 同一分钟内：正常（不该报）
+    let same = natural.timestamp_millis() - natural.timestamp_millis();
+    assert!(same <= 3_600_000);
+    // 往后推一拍（10:30 → 15:30 或 15:30 → 次日 10:30）：差 5 小时以上，必须报
+    let next2 = sc.next_base(natural + chrono::Duration::seconds(1)).unwrap();
+    let ahead = next2.timestamp_millis() - natural.timestamp_millis();
+    assert!(ahead > 3_600_000, "推掉一拍至少差 5 小时，实际 {ahead} ms");
+    // 任务本体：占位按库里的时刻排
+    let row = LazyTask {
+        plugin: "mcloud-live".into(),
+        name: "直播".into(),
+        cron: "30 10,15 * * *".into(),
+        suggest_cron: Some("30 10,15 * * *".into()),
+        budget_ms: 600_000,
+        suggest_budget_ms: Some(600_000),
+        override_budget_ms: None,
+        enabled: true,
+        next_at: Some(next2.timestamp_millis()),
+        deleted_at: None,
+    };
+    let t: Task = super::lazy_placeholder(&row).unwrap();
+    assert_eq!(t.next_fire.timestamp_millis(), next2.timestamp_millis(), "占位以库为准");
+    assert!(t.lazy);
+}

@@ -188,36 +188,67 @@ pub fn names(dir: &Path) -> std::io::Result<Vec<String>> {
 
 
 
-/// 自愈：把**属地嵌套**的插件挪成平级（第 271 轮）。
+/// 自愈做了什么（调用方拿它记日志）。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct HealReport {
+    /// 属地自己的同名子目录被摊平的（`plugins/mcloud/mcloud/*` → `plugins/mcloud/*`）。
+    pub flattened: Vec<String>,
+    /// 从属地里挪到平级的兄弟插件。
+    pub moved: Vec<String>,
+}
+
+impl HealReport {
+    pub fn is_empty(&self) -> bool {
+        self.flattened.is_empty() && self.moved.is_empty()
+    }
+
+    /// 给人看的一句话（日志用）。
+    pub fn describe(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if !self.flattened.is_empty() {
+            parts.push(format!("{} 自身摊平", self.flattened.join("、")));
+        }
+        if !self.moved.is_empty() {
+            parts.push(format!("{} 挪成平级", self.moved.join("、")));
+        }
+        parts.join("；")
+    }
+}
+
+/// 自愈：把**属地嵌套**的插件挪成平级（第 271 轮，2026-12-01 补上第一步）。
 ///
 /// 现场：0.9.8 及以前安装「一包多插件」的包时，会把它们压进 `<属地名>/`，形成
 /// `plugins/mcloud/mcloud-daily/index.js`。而这类包的子插件入口写的是 `../mcloud/lib/…`
 /// （按**平级**设计）—— 压进去就指向不存在的路径，子插件加载不出来、任务表空，
-/// 用户点运行报「没有这个任务」。用户 2026-12-01 报的就是这个。
+/// 用户点运行报「没有这个任务」。
 ///
-/// 修完装法还不够：**已经装成嵌套的机器**得自愈，不能指望用户手动搬文件。
-/// 判据（保守，只搬确定的）：
-///   · `<g>/<x>/index.js` 存在，且
-///   · `<g>/` 里**有别的插件目录**（说明 `<g>` 是属地，不是 `<g>` 这个插件自己的目录），且
-///   · `plugins/<x>/` **不存在**（不覆盖任何东西）
-/// 就把 `<g>/<x>/` 连同 `<g>/<x>.panel.json` 挪到顶层。
+/// 两件事必须**一起**做，只做第二件会把能跑的装机改成加载失败：
 ///
-/// 返回搬动的插件名（调用方记日志）。
-pub fn heal_nested_groups(dir: &Path) -> Vec<String> {
-    let mut moved = Vec::new();
+///   1. 属地自己的同名子目录摊平：`<g>/<g>/{index.js,lib}` → `<g>/{index.js,lib}`；
+///   2. 兄弟插件挪到平级：`<g>/<x>/index.js` → `<x>/index.js`。
+///
+/// 0.9.10 只做了第 2 件，于是 `plugins/mcloud-daily/index.js` 里的 `../mcloud/lib/…`
+/// 指向 `<g>/lib/`（不存在，真实位置是 `<g>/<g>/lib/`）—— 三个子插件全部加载失败。
+/// 先摊平再挪，`../mcloud/lib/` 正好落在摊平后的 `<g>/lib/`。
+///
+/// 判据都保守，从不覆盖已有文件：
+///   · 摊平只在 `<g>/<g>/index.js` 存在、`<g>/index.js` 与 `<g>/<g>.js` 都不存在时做；
+///   · 挪兄弟插件只在 `plugins/<x>/` 不存在时做。
+pub fn heal_nested_groups(dir: &Path) -> HealReport {
+    let mut out = HealReport::default();
     let Ok(rd) = std::fs::read_dir(dir) else {
-        return moved;
+        return out;
     };
-    for e in rd.flatten() {
-        let g = e.path();
-        if !g.is_dir() {
-            continue;
-        }
-        let Some(gname) = g.file_name().and_then(|s| s.to_str()) else {
+    let groups: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    for g in groups {
+        let Some(gname) = g.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
             continue;
         };
         if gname.starts_with('.') {
             continue;
+        }
+        if flatten_self(&g, &gname) {
+            out.flattened.push(gname.clone());
         }
         let Ok(sub) = std::fs::read_dir(&g) else {
             continue;
@@ -256,12 +287,48 @@ pub fn heal_nested_groups(dir: &Path) -> Vec<String> {
                 if man_from.is_file() {
                     let _ = std::fs::rename(&man_from, dir.join(format!("{x}.panel.json")));
                 }
-                moved.push(x);
+                out.moved.push(x);
             }
         }
     }
-    moved.sort();
-    moved
+    out.flattened.sort();
+    out.flattened.dedup();
+    out.moved.sort();
+    out
+}
+
+/// 把 `<g>/<g>/` 里的东西搬到 `<g>/`（整棵树一起搬，插件内部的相对 import 不变）。
+///
+/// 只搬不覆盖：目标位置已有同名条目就跳过那一条。
+fn flatten_self(g: &Path, gname: &str) -> bool {
+    let inner = g.join(gname);
+    if !inner.join(ENTRY).is_file() {
+        return false;
+    }
+    // 已经摊平过（或本来是单层）就别动
+    if g.join(ENTRY).exists() || g.join(format!("{gname}.js")).exists() {
+        return false;
+    }
+    let Ok(rd) = std::fs::read_dir(&inner) else {
+        return false;
+    };
+    let items: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    let mut any = false;
+    for from in items {
+        let Some(name) = from.file_name() else {
+            continue;
+        };
+        let to = g.join(name);
+        if to.exists() {
+            continue;
+        }
+        if std::fs::rename(&from, &to).is_ok() {
+            any = true;
+        }
+    }
+    // 搬空了就把空壳删掉（留着会让下次扫描多算一个目录）
+    let _ = std::fs::remove_dir(&inner);
+    any
 }
 
 /// 插件 `name` 的属地目录：收拢形状下可能不是 `<dir>/<name>/` ——

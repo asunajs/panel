@@ -25,6 +25,7 @@ mod scheduler;
 mod notify;
 mod outbound;
 mod plan;
+mod plugin_crypto;
 mod pluginfs;
 mod plugin_data;
 mod ui_pack;
@@ -442,21 +443,22 @@ async fn load_all(
     crate::manifest::seed(dir);
     // 自愈：老版本把「一包多插件」压进子目录，子插件的相对 import 因此断掉（任务表空、
     // 点运行报「没有这个任务」）。启动时把这种嵌套挪成平级 —— 用户不用手动搬文件。
-    // 判据保守（见 pluginfs::heal_nested_groups 的注释）：只搬确定的，从不覆盖已有目录。
+    // 两件事一起做（见 pluginfs::heal_nested_groups 的注释）：属地自身的同名子目录摊平，
+    // 再把兄弟插件挪出来。只做后一件会让 `../mcloud/lib/…` 指向不存在的路径。
     {
         let d = dir.to_path_buf();
-        let moved = match tokio::task::spawn_blocking(move || crate::pluginfs::heal_nested_groups(&d)).await {
-            Ok(v) => v,
-            Err(_) => Vec::new(),
-        };
-        if !moved.is_empty() {
+        let report: crate::pluginfs::HealReport =
+            tokio::task::spawn_blocking(move || crate::pluginfs::heal_nested_groups(&d))
+                .await
+                .unwrap_or_default();
+        if !report.is_empty() {
             log.emit(
                 "panel",
                 None,
                 Level::Info,
                 format!(
-                    "插件目录自愈：把 {} 从属地里挪成了平级（旧版装的形状会让子插件的相对 import 断掉）",
-                    moved.join("、")
+                    "插件目录自愈：{}（旧版装的形状会让子插件的相对 import 断掉）",
+                    report.describe()
                 ),
             );
         }

@@ -281,3 +281,98 @@ fn module_root_for_packed_subplugin() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+
+// ---- 自愈：嵌套多插件装机（2026-12-01 复查）----
+//
+// 0.9.10 的自愈只把兄弟插件挪出属地，却把属地自己的同名子目录留在原地：
+//   plugins/mcloud/{mcloud/{index.js,lib}, mcloud-daily/index.js}
+// 挪完 `plugins/mcloud-daily/index.js` 里的 `../mcloud/lib/entries/daily.js` 指向
+// `plugins/mcloud/lib/…` —— 那里没有 lib（真实位置是 `plugins/mcloud/mcloud/lib/`），
+// 三个子插件全部加载失败、任务表少三条。
+//
+// 这条用例把「import 解析得到」本身钉住：只断言目录形状是不够的，形状对而 lib 不在，
+// 加载照样失败。
+fn nested_pack(dir: &std::path::Path) {
+    let g = dir.join("mcloud");
+    // 主插件：属地里的同名子目录（旧形状）
+    std::fs::create_dir_all(g.join("mcloud/lib/entries")).unwrap();
+    std::fs::write(g.join("mcloud/index.js"), "import './lib/entries/daily.js'").unwrap();
+    for e in ["daily", "live"] {
+        std::fs::write(g.join(format!("mcloud/lib/entries/{e}.js")), "export default 1").unwrap();
+    }
+    std::fs::write(g.join("mcloud.panel.json"), r#"{"title":"mcloud"}"#).unwrap();
+    std::fs::create_dir_all(g.join("mcloud.webui")).unwrap();
+    // 兄弟插件：入口按平级设计，写的是 ../mcloud/lib/…
+    for x in ["mcloud-daily", "mcloud-live"] {
+        std::fs::create_dir_all(g.join(x)).unwrap();
+        let entry = if x == "mcloud-daily" { "daily" } else { "live" };
+        std::fs::write(
+            g.join(x).join("index.js"),
+            format!("import '../mcloud/lib/entries/{entry}.js'"),
+        )
+        .unwrap();
+        std::fs::write(g.join(format!("{x}.panel.json")), r#"{"title":"x"}"#).unwrap();
+    }
+}
+
+#[test]
+fn healing_a_nested_pack_keeps_relative_imports_resolvable() {
+    let d = tmp("heal");
+    nested_pack(&d);
+    let report = heal_nested_groups(&d);
+    assert_eq!(report.flattened, vec!["mcloud".to_string()], "属地自身要先摊平");
+    assert_eq!(
+        report.moved,
+        vec!["mcloud-daily".to_string(), "mcloud-live".to_string()]
+    );
+    // 摊平：入口与 lib 都到了属地层
+    assert!(d.join("mcloud/index.js").is_file());
+    assert!(d.join("mcloud/lib/entries/daily.js").is_file());
+    // 兄弟插件在平级，且 `../mcloud/lib/…` 现在解析得到（这正是加载失败的那一步）
+    for x in ["mcloud-daily", "mcloud-live"] {
+        let root = module_root(&d, x).expect("挪出去之后仍应找得到入口");
+        assert_eq!(root, d.join(x));
+        let src = std::fs::read_to_string(root.join("index.js")).unwrap();
+        let rel = src
+            .split('\'')
+            .nth(1)
+            .expect("入口应当 import 一条相对路径");
+        let target = root.join(rel);
+        assert!(
+            target.is_file(),
+            "{x} 的 import {rel} 解析到 {} —— 那里没有文件",
+            target.display()
+        );
+    }
+    // 三个插件都还能被发现
+    assert_eq!(
+        names(&d).unwrap(),
+        vec!["mcloud".to_string(), "mcloud-daily".to_string(), "mcloud-live".to_string()]
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn healing_is_idempotent_and_never_overwrites() {
+    let d = tmp("heal2");
+    nested_pack(&d);
+    let first = heal_nested_groups(&d);
+    assert!(!first.is_empty());
+    // 再跑一次什么都不该做
+    let second = heal_nested_groups(&d);
+    assert!(second.is_empty(), "第二遍不该再动: {second:?}");
+    // 平级已经有同名插件时不许覆盖
+    let d2 = tmp("heal3");
+    nested_pack(&d2);
+    std::fs::create_dir_all(d2.join("mcloud-daily")).unwrap();
+    std::fs::write(d2.join("mcloud-daily/index.js"), "// 已在平级").unwrap();
+    let r = heal_nested_groups(&d2);
+    assert_eq!(r.moved, vec!["mcloud-live".to_string()], "已有平级目录不搬");
+    assert_eq!(
+        std::fs::read_to_string(d2.join("mcloud-daily/index.js")).unwrap(),
+        "// 已在平级"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&d2);
+}

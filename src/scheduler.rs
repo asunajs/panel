@@ -1528,6 +1528,9 @@ struct Inner {
     plugins_dir: Option<std::path::PathBuf>,
     /// 正在异步唤醒的插件（避免同一拍发两次 load）。
     waking: std::collections::HashSet<String>,
+    /// 「下一拍对不上账」这条 warn 上次是什么时候说的（每个任务每小时最多一次）。
+    /// 2026-12-01 的事故里，10:30 那一拍没跑而日志里一个字都没有 —— 见 audit_beats。
+    beat_audit: std::collections::HashMap<(String, String), i64>,
     /// 「到点了但插件还没装回来」的那一拍（任务键 → 该拍的触发时刻）。
     ///
     /// 按需加载的插件醒来时那一拍往往已经过去，注册时恢复 `next_at` 依赖
@@ -1608,6 +1611,7 @@ pub fn start(
         lazy: std::collections::HashSet::new(),
         plugins_dir: None,
         waking: std::collections::HashSet::new(),
+        beat_audit: std::collections::HashMap::new(),
         missed: std::collections::HashMap::new(),
         waiters: std::collections::HashMap::new(),
         adopt_mode: std::collections::HashSet::new(),
@@ -1954,6 +1958,19 @@ impl Inner {
                             lazy_placeholder_fallback(&row)
                         }
                     };
+                    // 占位的下一拍记一条 debug：排查「今天怎么没跑」时，这是唯一能回答
+                    // 「启动那一刻它以为下一拍是什么时候」的记录。
+                    // 真的对不上账由 audit_beats 每小时喊一次（这里不重复喊）。
+                    self.log.emit(
+                        &row.plugin,
+                        None,
+                        Level::Debug,
+                        format!(
+                            "按需加载的任务 {} 下一拍 {}",
+                            row.name,
+                            t.next_fire.format("%m-%d %H:%M")
+                        ),
+                    );
                     self.tasks.push(t);
                     n += 1;
                     if !names.contains(&row.plugin) {
@@ -3602,6 +3619,46 @@ impl Inner {
         n
     }
 
+    /// 对账：每条有计划的活任务的 `next_fire` 必须和 cron 算出来的下一拍对得上。
+    ///
+    /// 为什么要有它（2026-12-01）：mcloud-live 的「直播」（`30 10,15 * * *`）那天
+    /// 10:30 那一拍**没跑，而且日志里一个字都没有** —— 没有 wake、没有 warn、没有 run。
+    /// 事后能确认的只有：15:27 唤醒时它的下一拍是 15:30，也就是 10:30 在更早的某个
+    /// 环节被推掉了，而面板对「下一拍」没有任何审计，事后无从复原。
+    ///
+    /// 这条检查把「静默」变成「一小时内说出来」：`next_fire` 比理论下一拍晚一小时以上
+    /// 就是吞了一拍（抖动的上限是 30 分钟，正常不会差这么多）。
+    fn audit_beats(&mut self, now: DateTime<Local>) {
+        let now_ms = now.timestamp_millis();
+        for i in 0..self.tasks.len() {
+            let t = &self.tasks[i];
+            if !t.enabled || t.deleted_at.is_some() || t.pending_adopt || t.tripped {
+                continue;
+            }
+            let Some(sc) = t.schedule.as_ref() else { continue };
+            let Some(nat) = sc.next_base(now) else { continue };
+            let ahead = t.next_fire.timestamp_millis() - nat.timestamp_millis();
+            if ahead <= 3_600_000 {
+                continue;
+            }
+            let key = (t.plugin.clone(), t.name.clone());
+            if self.beat_audit.get(&key).is_some_and(|last| now_ms - *last < 3_600_000) {
+                continue;
+            }
+            self.beat_audit.insert(key, now_ms);
+            let (p, n) = (t.plugin.clone(), t.name.clone());
+            let (stored, nat) = (t.next_fire.format("%m-%d %H:%M").to_string(), nat.format("%m-%d %H:%M").to_string());
+            self.log.emit(
+                &p,
+                None,
+                Level::Warn,
+                format!(
+                    "任务 {n} 的下一拍是 {stored}，按 cron 算应该是 {nat}：中间那一拍没跑（面板没有它的运行记录）"
+                ),
+            );
+        }
+    }
+
     /// 把快到点的、已卸载的插件提前装回来（唤醒窗口 IDLE_WAKE_WINDOW_MS）。
     fn wake_unloaded(&mut self, now: DateTime<Local>) {
         if self.unloaded.is_empty() {
@@ -3686,6 +3743,8 @@ impl Inner {
         if self.draining {
             return; // 不推进 next_fire：重启后欠下的那一拍还会补
         }
+        // 对账：谁的「下一拍」比 cron 算出来的远了一小时以上，就说明中间有一拍被吞了。
+        self.audit_beats(now);
         // 先把快到点的、已卸载的插件装回来。提前 3 分钟，够它读文件 + 跑顶层代码。
         self.wake_unloaded(now);
         // 按需加载的任务：到点了插件还是没装回来 —— **必须说出来**。

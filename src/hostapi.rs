@@ -457,14 +457,16 @@ async fn op_plugin_dir(ctx: Ctx<'_>) -> Result<Option<String>> {
 
 /// `host.plugin_data_dir()` —— 这个插件的数据目录（`plugin-data/<name>/`，配置就在里面）。
 ///
-/// 目录不一定存在：要写就先自己 `mkdirSync(…, {recursive:true})`。
+/// 目录由面板保证存在（调用时按需创建），插件直接写就行。
 async fn op_plugin_data_dir(ctx: Ctx<'_>) -> Result<String> {
     let h = host(&ctx)?;
-    Ok(h.data_dir
-        .join("plugin-data")
-        .join(&h.plugin)
-        .display()
-        .to_string())
+    let dir = h.data_dir.join("plugin-data").join(&h.plugin);
+    // 面板负责把目录建出来。以前文档让插件「要写就先自己 mkdirSync」，结果漏一个就是
+    // 运行时失败：2026-11-30 17:10 yangshipin 的 daily 挂在
+    // `Can't write file …/plugin-data/yangshipin/state.json.tmp-…: No such file or directory`
+    // —— 目录被人工挪走后再没人建回来。建目录是幂等的，代价一次 stat。
+    let _ = std::fs::create_dir_all(&dir);
+    Ok(dir.display().to_string())
 }
 
 /// `host.self_config()` —— 这个插件**自己**的配置。
