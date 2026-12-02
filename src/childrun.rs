@@ -1,0 +1,161 @@
+//! `panel __run <plugin> <handler> <run_id> [evt-json]` —— **一次性进程**跑一条任务。
+//!
+//! 为什么是进程而不是常驻 runtime：面板上每个插件就是一个独立的 node 脚本，
+//! 插件之间只共享**本地 json 文件**（原子写 tmp+rename），不需要共享内存。
+//! 「常驻一个 runtime 再把任务塞进去」这件事带来了 busy / 排队 / 空闲卸载 / 唤醒窗口
+//! 一整套协调机制 —— 而那套机制正是丢拍的来源（2026-12-01 直播 10:30 没跑）。
+//!
+//! 拉起来、跑、退出：崩溃只带走这一条，内存不随插件数增长，调度器也再不用关心
+//! 「插件在不在内存里」。
+//!
+//! 日志直接写 `logs` 表（与主进程同一份库、同一套 WAL 语义），运行记录由主进程先建
+//! （`runs` 里是 pending），这里只负责把它收尾。
+
+use std::path::PathBuf;
+
+use serde_json::Value as Json;
+
+/// 跑一次。返回进程退出码（0 = 成功）。
+pub async fn run(args: &[String]) -> Result<i32, String> {
+    let (plugin, handler, run_id, evt) = parse(args)?;
+    let data_dir = crate::resolve_dir("PANEL_DATA_DIR", "data");
+    let plugins_dir = crate::resolve_dir("PANEL_PLUGINS_DIR", "plugins");
+
+    // 自己开一份库连接：日志与运行记录都落这同一份 panel.db。
+    let db = crate::db::Db::open(&data_dir.join("panel.db"))?;
+    let log = crate::log::LogHub::new(db.clone());
+    let started = chrono::Utc::now().timestamp_millis();
+
+    // 配置：面板级（插件读 host.config() 用），与主进程读同一份文件。
+    let cfg = crate::config::load(&data_dir).unwrap_or(Json::Null);
+    let config = crate::config_store::ConfigStore::new(&cfg);
+
+    // 一次性调用**不注册 handler**：顶层执行会跑 register_cron，那只有主进程该做。
+    // 子进程里这些注册请求被丢弃（reg 的接收端直接丢掉），不会污染任务表。
+    // run_id 先塞进 invocation：日志在 op 边界读它做归属，插件一加载就会打日志。
+    let inv = std::sync::Arc::new(crate::engine::Invocation::default());
+    inv.run_id.store(run_id, std::sync::atomic::Ordering::SeqCst);
+    let (reg, mut reg_rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        // 一直收，收到通道关闭为止。子进程可能注册几十条，丢干净就好。
+        while reg_rx.recv().await.is_some() {}
+    });
+
+    // 读不到插件也要写结果：「跑过就有记录」不能因为插件不存在就变成空白。
+    let (source, root) = match crate::pluginfs::read_source(&plugins_dir, &plugin) {
+        Ok(v) => v,
+        Err(e) => {
+            finish(&db, &log, &plugin, run_id, started, Err(e.clone())).await;
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            return Ok(report(&log, run_id, Err(e)));
+        }
+    };
+    let handle = crate::hostapi::HostHandle {
+        plugin: plugin.clone(),
+        inv,
+        log: log.clone(),
+        db: db.clone(),
+        reg,
+        config,
+        // 子进程没有调度器：插件要是调 set_job_*，会得到「脚本里没有任务表」以外的
+        // 明确报错（见 hostapi::sched_of）。
+        sched: None,
+        data_dir: data_dir.clone(),
+        plugin_root: root.clone(),
+    };
+
+    let plugin_rt = match crate::engine::Plugin::load_in_dir(&source, root, handle).await {
+        Ok(p) => p,
+        Err(e) => {
+            finish(&db, &log, &plugin, run_id, started, Err(e.clone())).await;
+            return Ok(report(&log, run_id, Err(e)));
+        }
+    };
+
+    let budget = budget_ms(&cfg);
+    let outcome = crate::engine::catch_panic(plugin_rt.call_json(&handler, &evt, budget))
+        .await
+        .map(|_| ());
+    finish(&db, &log, &plugin, run_id, started, outcome.clone()).await;
+    // 让日志落库（LogHub 是异步队列）：显式等一拍，别在写库前退出。
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    Ok(report(&log, run_id, outcome))
+}
+
+fn report(_log: &crate::log::LogHub, run_id: i64, outcome: Result<(), String>) -> i32 {
+    match outcome {
+        Ok(()) => {
+            eprintln!("[__run] run {run_id} ok");
+            0
+        }
+        Err(e) => {
+            eprintln!("[__run] run {run_id} failed: {e}");
+            1
+        }
+    }
+}
+
+/// 收尾：写 `runs` 的结果。失败只喊一声，不影响退出码的判断（退出码看任务本身）。
+async fn finish(
+    db: &crate::db::Db,
+    log: &crate::log::LogHub,
+    plugin: &str,
+    run_id: i64,
+    started: i64,
+    outcome: Result<(), String>,
+) {
+    let now = chrono::Utc::now().timestamp_millis();
+    let (status, err) = match outcome {
+        Ok(()) => ("ok", None),
+        Err(e) => ("error", Some(e)),
+    };
+    // 主进程建的那一行带着 started_at；这里只在缺行时兜底插一条，保证「跑过就有记录」。
+    let r = crate::runs::close(db, log, run_id, now, status, err.clone()).await;
+    match r {
+        Ok(true) => {}
+        Ok(false) => {
+            // 主进程没先建行（手动调试、或那条记录被清理了）：补一条完整记录，
+            // 「跑过就有记录」不依赖调用方。
+            let task = task_name();
+            let _ = crate::runs::record_completed(db, plugin, &task, started, now, status, err).await;
+        }
+        Err(e) => log.emit(
+            "panel",
+            Some(run_id),
+            crate::log::Level::Error,
+            format!("子进程写运行记录失败: {e}"),
+        ),
+    }
+}
+
+/// 子进程写日志时用的任务名：环境变量给（主进程起进程时带上），缺省是 handler。
+fn task_name() -> String {
+    std::env::var("PANEL_CHILD_TASK").unwrap_or_else(|_| "task".to_string())
+}
+
+fn budget_ms(cfg: &Json) -> u64 {
+    cfg.get("run")
+        .and_then(|r| r.get("budget_ms"))
+        .and_then(Json::as_u64)
+        .unwrap_or_else(crate::scheduler::default_budget_ms)
+}
+
+/// 参数：`<plugin> <handler> <run_id> [evt-json]`
+fn parse(args: &[String]) -> Result<(String, String, i64, Json), String> {
+    let usage = "用法：panel __run <插件> <handler> <run_id> [事件 JSON]";
+    if args.len() < 3 {
+        return Err(usage.to_string());
+    }
+    let run_id = args[2]
+        .parse::<i64>()
+        .map_err(|_| format!("run_id 不是数字: {}（{usage}）", args[2]))?;
+    let evt = match args.get(3) {
+        Some(text) => serde_json::from_str::<Json>(text)
+            .map_err(|e| format!("事件 JSON 解析失败: {e}"))?,
+        None => Json::Null,
+    };
+    Ok((args[0].clone(), args[1].clone(), run_id, evt))
+}
+
+#[allow(dead_code)]
+fn _unused(_p: PathBuf) {}

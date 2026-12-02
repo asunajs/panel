@@ -88,6 +88,31 @@ pub async fn close(
     Ok(n > 0)
 }
 
+/// 补一条**已经跑完**的记录（`started_at`/`ended_at` 都给齐）。
+///
+/// 只给「一次性子进程」用：父进程没来得及建行（手动调试、行被清理）时，
+/// 子进程自己把事实写进去 —— 「跑过就有记录」不该依赖调用方先建行。
+pub async fn record_completed(
+    db: &Db,
+    plugin: &str,
+    task: &str,
+    started_ms: i64,
+    ended_ms: i64,
+    status: &str,
+    error: Option<String>,
+) -> Result<i64, String> {
+    let (p, t, s, e) = (plugin.to_string(), task.to_string(), status.to_string(), error);
+    db.call(move |c| {
+        c.execute(
+            "INSERT INTO runs(plugin,task,started_at,ended_at,status,error) VALUES(?1,?2,?3,?4,?5,?6)",
+            rusqlite::params![p, t, started_ms, ended_ms, s, e],
+        )
+        .map_err(|e| format!("补写运行记录失败: {e}"))?;
+        Ok(c.last_insert_rowid())
+    })
+    .await
+}
+
 #[cfg(test)]
 #[path = "runs_tests.rs"]
 mod tests;
