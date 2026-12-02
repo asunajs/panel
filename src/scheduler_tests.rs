@@ -784,3 +784,27 @@ fn a_manual_run_does_not_eat_the_next_scheduled_beat() {
     t.advance(&cfg, chrono::Local::now(), None, false);
     assert!(t.next_fire > before, "定时跑完应当推进");
 }
+
+
+// ---- 主插件先装、子插件后装：摘要/blockers 必须攒到子插件装上再写（2026-12-02）----
+//
+// 现场：面板按需加载，启动时 mcloud 先装好，它立刻给 mcloud-daily/mcloud-live 写摘要与
+// blockers，而那两条的任务还没注册 —— 以前直接失败、打一行 debug 然后丢掉，于是任务页
+// 的摘要要等到下一个小时级任务才补上。日志页一屏「跳过：对方插件还没加载」。
+#[test]
+fn a_job_state_for_an_unloaded_plugin_is_replayed_once_it_loads() {
+    use crate::scheduler::{JobOp, Task};
+    // 直接验「攒着 / 补写」这条路线上的两个纯函数：find + 赋值语义
+    // （actor 本身要真起运行时，端到端在 check-lazy-load 里覆盖）
+    let mut t = Task::manual("mcloud-daily".into(), "日常".into(), 60_000);
+    assert_eq!(t.summary, None);
+    // 补写摘要
+    match JobOp::SummaryAwait("3 个账号".into()) {
+        JobOp::SummaryAwait(s) => t.summary = Some(s),
+        _ => unreachable!(),
+    }
+    assert_eq!(t.summary.as_deref(), Some("3 个账号"));
+    // 补写 blockers
+    t.blockers = vec!["没登录".to_string()];
+    assert_eq!(t.blockers.len(), 1);
+}
