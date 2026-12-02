@@ -898,6 +898,11 @@ pub enum Cmd {
         op: JobOp,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// 补写「等这个插件装好」的 job 状态（见 `JobOp::SummaryAwait`）。
+    FlushAwaitJob {
+        plugin: String,
+        reply: oneshot::Sender<usize>,
+    },
     /// 改一条任务的调度。`expr = None` 表示恢复插件注册的那条。
     SetSchedule {
         plugin: String,
@@ -2076,9 +2081,32 @@ impl Inner {
                         // 占位任务里没有被真正 register_cron 顶掉的，说明插件已经不注册它了
                         // （改了名字、删了任务）：留着会让任务表显示不存在的东西。
                         self.tasks.retain(|t| !(t.plugin == name && t.lazy));
-                        // 等这个插件装好的 job 状态（摘要/blockers）现在补写：
-                        // 启动时先装的主插件往没装上的子插件写摘要，攒下来就是为了这一刻。
+                        // 等这个插件装好的 job 状态（摘要/blockers）补写。
+                        //
+                        // 不能只在这里写一次：本插件**自己的**任务这时还没注册完（注册消息和
+                        // Loaded 是两条通道，Loaded 先到很常见），直接写会「没有这个任务」。
+                        // 所以立刻试一次（别人的任务这时已经在表里），再在 1 / 3 / 8 秒各试一次 ——
+                        // 那时本插件的 register_cron 一定已经进来了。
                         self.flush_await_job(&name);
+                        {
+                            let tx = self.tx.clone();
+                            let n = name.clone();
+                            tokio::spawn(async move {
+                                for delay in [1u64, 3, 8] {
+                                    tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                                    let (r, _rx) = oneshot::channel();
+                                    if tx
+                                        .send(Cmd::FlushAwaitJob {
+                                            plugin: n.clone(),
+                                            reply: r,
+                                        })
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
+                            });
+                        }
                         // 迟到唤醒：把「该跑没跑」的那一拍排回队首。
                         // 注册可能比这条 Loaded 先到、已经按「现在」把 next_fire 重算成下一拍；
                         // 也可能后到，走 register 里的那条路。两边都调一次，谁先到都不丢。
@@ -2295,6 +2323,11 @@ impl Inner {
                     tokio::time::sleep(std::time::Duration::from_millis(WEB_QUEUE_MS)).await;
                     let _ = tx.send(Cmd::WebExpire { plugin: who, id });
                 });
+            }
+            Cmd::FlushAwaitJob { plugin, reply } => {
+                let before = self.await_job.len();
+                self.flush_await_job(&plugin);
+                let _ = reply.send(before - self.await_job.len());
             }
             Cmd::SetJobState {
                 plugin,
