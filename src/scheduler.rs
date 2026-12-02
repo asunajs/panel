@@ -283,6 +283,8 @@ struct Task {
     /// 上一次**真正派发**（走到 dispatch）时的计划时刻。
     /// 和 `run_started` 的区别：这是「哪一拍被跑了」，用来对账（见 catch_swallowed_beat）。
     last_beat_fired: Option<i64>,
+    /// 这一趟在跑的是不是「人点的那一次」（手动跑不动计划线，见 advance）。
+    manual_in_flight: bool,
     /// 上一次派发时记下的启动毫秒（界面上「正在跑」的起点）。
     run_started: Option<i64>,
     /// 上一趟实际用了多久（毫秒）。收尾时算好，通知直接读 —— 不再回头去猜。
@@ -460,6 +462,7 @@ impl Task {
             trips: 0,
             in_flight: false,
             last_beat_fired: None,
+            manual_in_flight: false,
             run_started: None,
             last_took_ms: None,
             behind: 0,
@@ -504,6 +507,7 @@ impl Task {
             trips: 0,
             in_flight: false,
             last_beat_fired: None,
+            manual_in_flight: false,
             run_started: None,
             last_took_ms: None,
             behind: 0,
@@ -554,6 +558,7 @@ impl Task {
             trips: 0,
             in_flight: false,
             last_beat_fired: None,
+            manual_in_flight: false,
             run_started: None,
             last_took_ms: None,
             behind: 0,
@@ -568,7 +573,13 @@ impl Task {
     ///
     /// 正常推进以**原定理论时刻**为基准往后推，不以「现在」为基准 —— 否则执行耗时
     /// 会累积成漂移。只有算出来已经落在过去（积压了）才从 now 重对齐，即跳拍。
-    fn advance(&mut self, cfg: &TripConfig, now: DateTime<Local>, error: Option<String>) {
+    fn advance(
+        &mut self,
+        cfg: &TripConfig,
+        now: DateTime<Local>,
+        error: Option<String>,
+        manual: bool,
+    ) {
         self.runs += 1;
         // 用时必须在**覆盖 last_run 之前**用派发时记下的起点算出来。
         // 以前通知里算的是 `now - last_run`，而 last_run 恰好在这行被刷成 now ⇒ 永远 0.0 秒。
@@ -579,6 +590,30 @@ impl Task {
             .filter(|d| *d >= 0);
         self.last_run = Some(now.timestamp_millis());
         self.last_error = error.clone();
+        // 手动跑（界面「现在跑一次」）是**带外**动作：计划线一个字节都不许动。
+        //
+        // 2026-12-01/02 的事故就是这个：手动跑完照样走下面的「正常推进」，
+        // `next_base(base_fire)` 把**还没到的那一拍**当成已跑过推掉了 ——
+        // 用户点一次「现在跑一次」，下一次定时就不跑了，而且不报错、不记日志。
+        // 12-02 早上 mcloud-daily 的 08:00 就是这么没的（下一拍直接成了 12-03 20:00）。
+        if manual {
+            // 计数与熔断照常：用户手动连跑 5 次都失败，界面上就该看到「熔断」。
+            // 只有**计划线**不许动 —— 那是定时任务的东西，手动跑是带外动作。
+            if error.is_some() {
+                self.consecutive_failures += 1;
+            } else {
+                self.consecutive_failures = 0;
+            }
+            if error.is_some() && (self.tripped || self.consecutive_failures >= cfg.threshold) {
+                self.tripped = true;
+                self.trips = self.trips.saturating_add(1);
+                self.consecutive_failures = 0;
+            } else if error.is_none() && self.tripped {
+                self.tripped = false;
+                self.trips = 0;
+            }
+            return;
+        }
         // 手动任务没有节奏可维护，也不熔断 —— 它由人触发，失败了下一次还是人决定。
         let Some(schedule) = self.schedule.clone() else {
             return;
@@ -4062,6 +4097,7 @@ impl Inner {
         // 目前所有调用都在同一个 actor 里、理论上是串行的 —— 但把「检查与占位」做成
         // 不可分割的一段，才是这条不变量该有的写法（2026-11-30 复查）。
         self.tasks[idx].in_flight = true;
+        self.tasks[idx].manual_in_flight = manual;
         self.tasks[idx].last_beat_fired = Some(self.tasks[idx].next_fire.timestamp_millis());
         self.tasks[idx].run_started = Some(started);
         self.plugins.get_mut(&plugin_name).unwrap().busy = true;
@@ -4262,10 +4298,13 @@ impl Inner {
                     .map(|started| now.timestamp_millis() - started)
                     .filter(|d| *d >= 0);
             } else {
+                let manual = self.tasks[i].manual_in_flight;
+                self.tasks[i].manual_in_flight = false;
                 self.tasks[i].advance(
                     &self.cfg,
                     now,
                     if cancelled { None } else { error.clone() },
+                    manual,
                 );
                 self.persist_task(i);
             }

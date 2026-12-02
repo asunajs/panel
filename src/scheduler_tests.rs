@@ -15,7 +15,7 @@ fn cfg() -> TripConfig {
 }
 
 fn fail(t: &mut Task, c: &TripConfig, now: DateTime<Local>) {
-    t.advance(c, now, Some("boom".into()));
+    t.advance(c, now, Some("boom".into()), false);
 }
 
 #[test]
@@ -52,7 +52,7 @@ fn a_success_clears_the_failure_streak() {
     let mut t = task("@every 1s");
     fail(&mut t, &c, now);
     fail(&mut t, &c, now);
-    t.advance(&c, now, None);
+    t.advance(&c, now, None, false);
     assert_eq!(t.consecutive_failures, 0);
     fail(&mut t, &c, now);
     fail(&mut t, &c, now);
@@ -69,7 +69,7 @@ fn half_open_success_fully_recovers() {
     }
     assert!(t.tripped);
     let retry_at = t.next_fire;
-    t.advance(&c, retry_at, None);
+    t.advance(&c, retry_at, None, false);
     assert!(!t.tripped);
     assert_eq!(t.trips, 0, "退避计数清零");
     assert!(t.next_fire > retry_at, "恢复后回到正常节奏");
@@ -101,7 +101,7 @@ fn normal_advance_does_not_drift_with_execution_time() {
     // 「现在」必须落在那一拍之后、下一拍之前，否则走的是积压重对齐那条路。
     for i in 1..=5 {
         let late = start + ChronoDuration::milliseconds((i - 1) * 1000 + 300);
-        t.advance(&c, late, None);
+        t.advance(&c, late, None, false);
         assert_eq!(
             t.base_fire,
             start + ChronoDuration::milliseconds(i * 1000),
@@ -115,7 +115,7 @@ fn falling_behind_realigns_instead_of_replaying_backlog() {
     let c = cfg();
     let mut t = task("@every 1s");
     let now = t.base_fire + ChronoDuration::hours(2);
-    t.advance(&c, now, None);
+    t.advance(&c, now, None, false);
     assert!(t.next_fire > now, "落后两小时只跳拍，不补跑 7200 次");
     assert!(t.next_fire <= now + ChronoDuration::seconds(1));
 }
@@ -147,7 +147,7 @@ fn jitter_does_not_accumulate_on_the_theoretical_line() {
         // 结算时刻取「那一拍之后 1s」：负偏移最多 2s，所以 actual 仍在 now 之后，
         // 走的是正常推进而不是重对齐 —— 否则这条用例测不到抖动累积。
         let now = start + ChronoDuration::milliseconds((i - 1) * 10_000 + 1000);
-        t.advance(&c, now, None);
+        t.advance(&c, now, None, false);
         assert_eq!(
             t.base_fire,
             start + ChronoDuration::milliseconds(i * 10_000),
@@ -752,4 +752,35 @@ fn a_swallowed_beat_is_reported_when_placeholders_are_seeded() {
     let t: Task = super::lazy_placeholder(&row).unwrap();
     assert_eq!(t.next_fire.timestamp_millis(), next2.timestamp_millis(), "占位以库为准");
     assert!(t.lazy);
+}
+
+
+// ---- 手动跑不许动计划线（2026-12-02 现场：点一次「现在跑一次」，下一个定时拍就没了）----
+//
+// 现场：mcloud-daily 的「日常」（0 8,20 * * *）昨天 21:26 手动跑了一次，
+// 今天 08:00 那一拍没跑，界面上「下次」直接变成 12-03 20:00。
+// 原因：finish → advance 的「正常推进」用 next_base(base_fire) 推下一拍，
+// 而手动跑的时候 base_fire 还是**未来那一拍**，于是那一拍被当成「已经跑过」吃掉了。
+#[test]
+fn a_manual_run_does_not_eat_the_next_scheduled_beat() {
+    use crate::scheduler::Task;
+    let mut t = Task::with_opts(
+        "mcloud-daily".into(),
+        "日常".into(),
+        "0 8,20 * * *".into(),
+        60_000,
+        None,
+        0,
+    )
+    .unwrap();
+    let before = t.next_fire;
+    assert!(t.schedule.is_some(), "这条应当有节奏");
+    let cfg = crate::scheduler::TripConfig::default();
+    // 手动跑一次：计划线一个字节都不许动
+    t.advance(&cfg, chrono::Local::now(), None, true);
+    assert_eq!(t.next_fire, before, "手动跑完下一拍被推走了");
+    assert_eq!(t.runs, 1, "但记账照常");
+    // 定时跑一次：正常推进到下一拍
+    t.advance(&cfg, chrono::Local::now(), None, false);
+    assert!(t.next_fire > before, "定时跑完应当推进");
 }

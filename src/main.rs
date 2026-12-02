@@ -25,7 +25,6 @@ mod scheduler;
 mod notify;
 mod outbound;
 mod plan;
-mod plugin_crypto;
 mod pluginfs;
 mod plugin_data;
 mod ui_pack;
