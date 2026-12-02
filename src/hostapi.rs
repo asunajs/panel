@@ -886,7 +886,16 @@ async fn op_set_job_summary(ctx: Ctx<'_>, name: String, text: String) -> Result<
         Some(text.trim().to_string())
     };
     sched
-        .set_job_state(&p, &t, crate::scheduler::JobOp::Summary(s))
+        // SummaryAwait：目标插件还没装时先记下、装好再写。
+        // 面板是按需加载的，启动时主插件先装、子插件后装，直接写必然「没有这个任务」。
+        .set_job_state(
+            &p,
+            &t,
+            match s {
+                Some(txt) => crate::scheduler::JobOp::SummaryAwait(txt),
+                None => crate::scheduler::JobOp::Summary(None),
+            },
+        )
         .await
         .map_err(|e| err(&ctx, e))
 }
@@ -905,7 +914,7 @@ async fn op_set_job_blockers(ctx: Ctx<'_>, name: String, blockers: String) -> Re
         _ => Vec::new(),
     };
     sched
-        .set_job_state(&p, &t, crate::scheduler::JobOp::Blockers(list))
+        .set_job_state(&p, &t, crate::scheduler::JobOp::BlockersAwait(list))
         .await
         .map_err(|e| err(&ctx, e))
 }

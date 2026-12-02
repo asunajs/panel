@@ -787,6 +787,15 @@ pub enum JobOp {
     Paused(bool),
     /// 一行摘要（`None` = 清掉）。
     Summary(Option<String>),
+    /// 摘要，但**目标插件还没装**时先记下来等它装好再写（见 `await_job`）。
+    ///
+    /// 为什么要有：面板按需加载插件，启动时 mcloud 先装、mcloud-daily 后装，
+    /// 前者这时就往后者身上写摘要 —— 直接写必然失败。以前的做法是失败后打一行
+    /// debug 然后**丢掉**，于是摘要要等到下一个小时级任务才补上（用户 2026-12-02
+    /// 看到的就是一屏「跳过：对方插件还没加载」）。记下来，装好立刻补写，一次就够。
+    SummaryAwait(String),
+    /// 同上，blockers 版本。
+    BlockersAwait(Vec<String>),
     /// 现在还不能跑的原因；空 = 就绪。
     Blockers(Vec<String>),
     /// 换调度（`None` = 恢复插件注册那条）并设提前唤醒量。
@@ -1573,6 +1582,8 @@ struct Inner {
     /// 「下一拍对不上账」这条 warn 上次是什么时候说的（每个任务每小时最多一次）。
     /// 2026-12-01 的事故里，10:30 那一拍没跑而日志里一个字都没有 —— 见 audit_beats。
     beat_audit: std::collections::HashMap<(String, String), i64>,
+    /// 目标插件还没装时挂起的 job 状态写入（装上就补写，见 JobOp::SummaryAwait）。
+    await_job: Vec<(String, String, JobOp)>,
     /// 「到点了但插件还没装回来」的那一拍（任务键 → 该拍的触发时刻）。
     ///
     /// 按需加载的插件醒来时那一拍往往已经过去，注册时恢复 `next_at` 依赖
@@ -1654,6 +1665,7 @@ pub fn start(
         plugins_dir: None,
         waking: std::collections::HashSet::new(),
         beat_audit: std::collections::HashMap::new(),
+        await_job: Vec::new(),
         missed: std::collections::HashMap::new(),
         waiters: std::collections::HashMap::new(),
         adopt_mode: std::collections::HashSet::new(),
@@ -2064,6 +2076,9 @@ impl Inner {
                         // 占位任务里没有被真正 register_cron 顶掉的，说明插件已经不注册它了
                         // （改了名字、删了任务）：留着会让任务表显示不存在的东西。
                         self.tasks.retain(|t| !(t.plugin == name && t.lazy));
+                        // 等这个插件装好的 job 状态（摘要/blockers）现在补写：
+                        // 启动时先装的主插件往没装上的子插件写摘要，攒下来就是为了这一刻。
+                        self.flush_await_job(&name);
                         // 迟到唤醒：把「该跑没跑」的那一拍排回队首。
                         // 注册可能比这条 Loaded 先到、已经按「现在」把 next_fire 重算成下一拍；
                         // 也可能后到，走 register 里的那条路。两边都调一次，谁先到都不丢。
@@ -2295,6 +2310,23 @@ impl Inner {
                         JobOp::Paused(p) => self.tasks[i].enabled = !p,
                         JobOp::Summary(s) => self.tasks[i].summary = s,
                         JobOp::Blockers(b) => self.tasks[i].blockers = b,
+                        JobOp::SummaryAwait(s) => {
+                            if self.plugins.contains_key(&plugin) {
+                                self.tasks[i].summary = Some(s);
+                            } else {
+                                // 摘要这类信息没有时效性：记下来等它装好再写
+                                self.await_job.push((plugin.clone(), name.clone(), JobOp::Summary(Some(s))));
+                                return Ok(());
+                            }
+                        }
+                        JobOp::BlockersAwait(b) => {
+                            if self.plugins.contains_key(&plugin) {
+                                self.tasks[i].blockers = b;
+                            } else {
+                                self.await_job.push((plugin.clone(), name.clone(), JobOp::Blockers(b)));
+                                return Ok(());
+                            }
+                        }
                         JobOp::Schedule { expr, lead_ms } => {
                             match expr {
                                 Some(e) => {
@@ -3659,6 +3691,46 @@ impl Inner {
             );
         }
         n
+    }
+
+    /// 装上之后，把攒着的 job 状态写进去（见 `JobOp::SummaryAwait`）。
+    ///
+    /// 只在目标插件刚装好这一刻有意义：别的插件的挂起项保持不动。
+    /// 目标任务已经不存在（插件改了任务名/删了任务）就丢掉 —— 一条过期的摘要没有价值，
+    /// 留在队列里只会越攒越多。
+    fn flush_await_job(&mut self, plugin: &str) {
+        if self.await_job.is_empty() {
+            return;
+        }
+        let ready: Vec<(String, String, JobOp)> = {
+            let mut keep = Vec::new();
+            let mut go = Vec::new();
+            for (p, n, op) in std::mem::take(&mut self.await_job) {
+                if p == plugin {
+                    go.push((p, n, op));
+                } else {
+                    keep.push((p, n, op));
+                }
+            }
+            self.await_job = keep;
+            go
+        };
+        for (p, n, op) in ready {
+            let Some(i) = self.find(&p, &n) else { continue };
+            match op {
+                JobOp::Summary(s) => self.tasks[i].summary = s,
+                JobOp::Blockers(b) => self.tasks[i].blockers = b,
+                // 其它变体不进这个队列（见 SetJobState 里只把 Await 两个推进来）
+                _ => continue,
+            }
+            self.persist_task(i);
+            self.log.emit(
+                &p,
+                None,
+                Level::Debug,
+                format!("任务 {n} 的摘要/条件补写成功（插件刚装好）"),
+            );
+        }
     }
 
     /// 兜底：**不信 `next_fire`**，直接问 cron「刚才那一拍是什么时候」。
