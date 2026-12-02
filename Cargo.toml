@@ -7,7 +7,7 @@ path = "src/main.rs"
 
 [package]
 name = "plugin-panel"
-version = "0.9.10"
+version = "0.9.11"
 edition = "2021"
 publish = false
 
@@ -77,7 +77,7 @@ futures = "0.3"
 # 用 tokio-tungstenite 而不是自己写帧：握手/掩码/分片/ping-pong 都是细节坑。
 # ⚠ 不启用 rustls-tls-webpki-roots：那条路会拖进 webpki-roots 0.26（旧根证书），
 #   直接用项目已有的 rustls 0.23 + webpki-roots 1 手工搭 connector（与 http 同一份信任库）。
-# 上传 zip：只编 deflate，不把 bzip2/lzma/zstd 全拖进来。
+# 上传 zip：只编 deflate + AES 密码 ZIP，不把 bzip2/lzma/zstd 全拖进来。
 # 9 起会拒「实际解压量 > 声明值」的条目 —— 给 zip 炸弹又多一道，所以用 9。
 # 备份加密（移植自基线 unpanel 2.10）：服务端只留公钥，私钥归人保管。
 # 三个原语都是标准件：X25519 协商 + HKDF 派生 + ChaCha20-Poly1305 分块加密。
@@ -97,7 +97,7 @@ oxc_parser = "0.154.0"
 oxc_semantic = "0.154.0"
 oxc_span = "0.154.0"
 oxc_transformer = "0.154.0"
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate", "aes-crypto"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "__rustls-tls", "native-tls"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12", "logging"] }
 rustls-pki-types = "1"
