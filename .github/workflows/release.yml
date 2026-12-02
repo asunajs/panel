@@ -301,13 +301,22 @@ jobs:
           echo "--- SHA256SUMS ---"
           cat SHA256SUMS
 
+      # Release 正文必须来自 CHANGELOG.md 的那一段。
+      #
+      # 为什么：面板的「更新日志」优先用**自己二进制里嵌的** CHANGELOG；但它只认识
+      # ≤ 自己版本的那几节。老面板看到新版本时只能退回读 GitHub Release 的 body ——
+      # 而 `--generate-notes` 生成的是 `**Full Changelog**: <compare 链接>`，
+      # 用户在面板里看到的就是那一行（2026-12-02 截图：0.9.10 升 0.9.11 时弹窗只有这一行）。
+      - name: 从 CHANGELOG 取这一版的说明
+        run: python3 scripts/release-body.py "${{ github.ref_name }}" > release-body.md
+
       - name: 创建 Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${{ github.ref_name }}" dist/* \
             --title "${{ github.ref_name }}" \
-            --generate-notes
+            --notes-file release-body.md
 
       # 发布完自测一遍：不用本地文件，走真实的 Release 下载 + SHA256 校验 + 真的跑起来。
       # 这一步挂了就说明「用户拿到的安装方式」是坏的 —— 比 CI 里的构建更接近真实。
