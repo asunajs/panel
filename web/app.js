@@ -6392,7 +6392,16 @@ function renderUpdate() {
     skip.addEventListener('click', () => skipUpdate(u.latest));
     bar.append(dl, go, skip);
     box.append(p, bar);
-    if (u.notes) box.append(el('pre', 'update-notes', String(u.notes).slice(0, 4000)));
+    // 说明正文：优先用**内置 CHANGELOG**（和二进制同版本，离线可读），退回 GitHub 的
+    // Release body。以前是 <pre> 原样贴 —— 一行 `**Full Changelog**: <compare 链接>`
+    // 就是这么显示出来的（2026-12-02 用户：更新都没日志了）。现在走和「更新内容」弹窗
+    // 同一套最小 Markdown 渲染，粗体/列表/代码都能看。
+    const doc = String(u.notes_latest || u.notes || '').trim();
+    if (doc) {
+      const wrap = el('div', 'update-notes');
+      renderChangelog(wrap, doc);
+      box.append(wrap);
+    }
   }
   // 首页那块与设置页共用同一份 state：每次渲染都同步，别让两处说法打架。
   renderDashUpdate();

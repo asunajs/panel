@@ -1858,6 +1858,21 @@ async function main() {
     "strong:!!(doc&&doc.querySelector('strong')),code:!!(doc&&doc.querySelector('code'))," +
     "list:!!(doc&&doc.querySelector('.changelog-list li'))};})())"
   ));
+  // 设置页那块「更新说明」以前是 <pre> 原样贴 —— GitHub 的 `**Full Changelog**: <compare>`
+  // 就那样显示出来（2026-12-02 用户：更新都没日志了）。现在走同一套渲染。
+  const notesBox = JSON.parse(await js(
+    "JSON.stringify((()=>{state.update={has_update:true,latest:'9.9.9',current:'9.9.8'," +
+    "notes_latest:['9.9.9（2026-01-01）','','**重点**：修了 A','','- 第一条','- 第二条'].join(String.fromCharCode(10))," +
+    "url:'https://example.com'};renderUpdate();" +
+    "const n=document.querySelector('#update-box .update-notes');" +
+    "return {found:!!n,strong:!!(n&&n.querySelector('strong')),items:n?n.querySelectorAll('li').length:0," +
+    "text:n?n.textContent:''};})())"
+  ));
+  check('设置页的更新说明渲染成 Markdown（不留 ** 与 ##）',
+    notesBox.found && notesBox.strong && notesBox.items === 2 && !/\*\*|##/.test(notesBox.text),
+    JSON.stringify(notesBox));
+  await js("state.update={};1");
+
   check('点「更新内容」弹出更新日志（粗体/代码/列表都渲染出来，不留 ** 原文）',
     logModal.hidden === false && logModal.strong && logModal.code && logModal.list &&
     !/\*\*/.test(logModal.text) && logModal.scrollable === 'auto',
