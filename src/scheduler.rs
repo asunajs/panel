@@ -837,6 +837,13 @@ pub enum Cmd {
         plugin: String,
         reply: oneshot::Sender<usize>,
     },
+    /// 子进程声明回来的注册（`panel __declare`）：按普通注册走一遍。
+    Declare {
+        plugin: String,
+        regs: Vec<crate::hostapi::Registration>,
+        adopt: bool,
+        reply: oneshot::Sender<usize>,
+    },
     /// 一次性子进程结束了：回写结果、推进计划线、通知。
     ChildFinished {
         run_id: i64,
@@ -986,6 +993,27 @@ impl Scheduler {
     ///
     /// 和普通 load 的区别只有一个：adopt_mode 置上。注册消息和 Loaded 走同一个
     /// 串行通道，注册一定先到，所以采纳一定生效；Loaded（成功或失败）会把它清掉。
+    /// 把「子进程声明回来的注册」交给调度器（见 `panel __declare`）。
+    ///
+    /// 为什么需要：面板不再把插件加载进自己的进程，注册声明只能由子进程吐出来。
+    pub async fn declare(
+        &self,
+        plugin: &str,
+        regs: Vec<crate::hostapi::Registration>,
+        adopt: bool,
+    ) -> Result<usize, String> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(Cmd::Declare {
+                plugin: plugin.to_string(),
+                regs,
+                adopt,
+                reply: tx,
+            })
+            .map_err(|e| e.to_string())?;
+        rx.await.map_err(|e| e.to_string())
+    }
+
     pub async fn load_adopt(&self, name: &str, source: String, adopt: bool) -> Result<(), String> {
         let name = name.to_string();
         self.call(|reply| Cmd::Load {
@@ -2315,6 +2343,23 @@ impl Inner {
                     tokio::time::sleep(std::time::Duration::from_millis(WEB_QUEUE_MS)).await;
                     let _ = tx.send(Cmd::WebExpire { plugin: who, id });
                 });
+            }
+            Cmd::Declare {
+                plugin,
+                regs,
+                adopt,
+                reply,
+            } => {
+                if adopt {
+                    self.adopt_mode.insert(plugin.clone());
+                }
+                let n = regs.len();
+                for r in regs {
+                    self.register(r);
+                }
+                // 注册完就清采纳标记：之后动态 register_cron 不该再被采纳
+                self.adopt_mode.remove(&plugin);
+                let _ = reply.send(n);
             }
             Cmd::ChildFinished { run_id, exit_code, killed } => {
                 self.finish_child(run_id, exit_code, killed);

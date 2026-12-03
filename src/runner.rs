@@ -239,6 +239,7 @@ pub fn global() -> Tokens {
 pub const NODE_RUN: &str = include_str!("../tools/runner/run.mjs");
 pub const NODE_HOST: &str = include_str!("../tools/runner/host.mjs");
 pub const NODE_LOADER: &str = include_str!("../tools/runner/loader.mjs");
+pub const NODE_DECLARE: &str = include_str!("../tools/runner/declare.mjs");
 
 /// 把 runner 脚本落到 `<data>/runner/`，返回目录。内容没变就不动（避免每次启动都写盘）。
 pub fn materialize(data_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
@@ -248,6 +249,7 @@ pub fn materialize(data_dir: &std::path::Path) -> Result<std::path::PathBuf, Str
         ("run.mjs", NODE_RUN),
         ("host.mjs", NODE_HOST),
         ("loader.mjs", NODE_LOADER),
+        ("declare.mjs", NODE_DECLARE),
     ] {
         let p = dir.join(name);
         let stale = std::fs::read_to_string(&p).map(|s| s != body).unwrap_or(true);
@@ -256,4 +258,80 @@ pub fn materialize(data_dir: &std::path::Path) -> Result<std::path::PathBuf, Str
         }
     }
     Ok(dir)
+}
+
+/// 跑一次 `__declare`：让插件把「注册了什么」吐出来（不起任何任务）。
+///
+/// 两种运行时都支持：node 走 declare.mjs，llrt 走面板自己的 `__declare` 子命令。
+/// 失败不致命（插件可能用了当前运行时没有的 API）—— 调用方只记一条 warn，任务表保持原样。
+pub async fn declare(
+    data_dir: &std::path::Path,
+    plugins_dir: &std::path::Path,
+    plugin: &str,
+    runtime: &str,
+) -> Result<Value, String> {
+    let mut cmd = if runtime == "llrt" {
+        let exe = std::env::current_exe().map_err(|e| format!("找不到自己的可执行文件: {e}"))?;
+        let mut c = tokio::process::Command::new(exe);
+        c.arg("__declare").arg(plugin);
+        c
+    } else {
+        let dir = materialize(data_dir)?;
+        let mut c = tokio::process::Command::new(
+            std::env::var("PANEL_NODE_BIN").unwrap_or_else(|_| "node".to_string()),
+        );
+        c.arg("--import").arg(dir.join("loader.mjs")).arg(dir.join("declare.mjs")).arg(plugin);
+        c
+    };
+    cmd.env("PANEL_DATA_DIR", data_dir)
+        .env("PANEL_PLUGINS_DIR", plugins_dir)
+        .env("PANEL_DECLARE", "1")
+        .env("PANEL_PLUGIN", plugin)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let out = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
+        .await
+        .map_err(|_| format!("插件 {plugin} 的声明超时（60 秒）"))?
+        .map_err(|e| format!("起声明进程失败: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("插件 {plugin} 声明失败: {}", err.trim().chars().take(400).collect::<String>()));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().last().unwrap_or("");
+    serde_json::from_str::<Value>(line).map_err(|e| format!("插件 {plugin} 的声明不是合法 JSON（{e}）：{line}"))
+}
+
+/// 把 `__declare` 吐出来的 JSON 变成调度器认的注册列表。
+///
+/// 形状（declare.mjs / childrun::declare 都按这个）：
+/// `{ crons:[{name,cron,budget_ms,opts}], handlers:[{name,budget_ms,opts}], sidebar:{...} }`
+pub fn regs_of(plugin: &str, v: &Value) -> Vec<crate::hostapi::Registration> {
+    let mut out = Vec::new();
+    let default_budget = crate::scheduler::default_budget_ms();
+    for c in v.get("crons").and_then(Value::as_array).cloned().unwrap_or_default() {
+        let Some(name) = c.get("name").and_then(Value::as_str) else { continue };
+        let Some(cron) = c.get("cron").and_then(Value::as_str) else { continue };
+        let opts = c.get("opts").cloned().unwrap_or(Value::Null);
+        out.push(crate::hostapi::Registration::Cron {
+            plugin: plugin.to_string(),
+            name: name.to_string(),
+            cron: cron.to_string(),
+            budget_ms: c.get("budget_ms").and_then(Value::as_u64).unwrap_or(default_budget),
+            params: opts.get("params").filter(|x| !x.is_null()).cloned(),
+            lead_ms: opts.get("lead_ms").and_then(Value::as_u64).unwrap_or(0),
+        });
+    }
+    for h in v.get("handlers").and_then(Value::as_array).cloned().unwrap_or_default() {
+        let Some(name) = h.get("name").and_then(Value::as_str) else { continue };
+        let opts = h.get("opts").cloned().unwrap_or(Value::Null);
+        out.push(crate::hostapi::Registration::Handler {
+            plugin: plugin.to_string(),
+            name: name.to_string(),
+            budget_ms: h.get("budget_ms").and_then(Value::as_u64).unwrap_or(default_budget),
+            paused: opts.get("paused").and_then(Value::as_bool).unwrap_or(false),
+            hidden: opts.get("hidden").and_then(Value::as_bool).unwrap_or(false),
+        });
+    }
+    out
 }

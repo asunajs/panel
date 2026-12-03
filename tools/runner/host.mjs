@@ -14,6 +14,8 @@ const nativeFetch = globalThis.fetch;
 const TOKEN = process.env.PANEL_RUN_TOKEN || '';
 const RUN_ID = Number(process.env.PANEL_RUN_ID || '-1');
 const PLUGIN = process.env.PANEL_PLUGIN || '';
+// declare 模式：只收集声明（cron / handler / 界面），不起任务、不连面板。
+const DECLARE = process.env.PANEL_DECLARE === '1';
 
 async function call(op, payload) {
   const r = await nativeFetch(BASE + '/api/_runner/' + op, {
@@ -77,13 +79,30 @@ export default {
   sleep: (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0))),
 
   // 注册类：只有 __declare 模式有意义（run 模式下注册会被丢弃，cron 归面板）。
-  register_cron: async (name, cron, budget_ms, opts) => call('register_cron', { name: String(name), cron: String(cron), budget_ms: budget_ms ?? null, opts: opts ?? null }),
+  register_cron: async (name, cron, budget_ms, opts) => {
+    if (DECLARE) {
+      (globalThis.__declared.crons ||= []).push({ name: String(name), cron: String(cron), budget_ms: budget_ms ?? null, opts: opts ?? null });
+      return null;
+    }
+    return call('register_cron', { name: String(name), cron: String(cron), budget_ms: budget_ms ?? null, opts: opts ?? null });
+  },
   register_handler: async (name, fn, budget_ms, opts) => {
     globalThis.__handlers[String(name)] = fn;
+    if (DECLARE) {
+      (globalThis.__declared.handlers ||= []).push({ name: String(name), budget_ms: budget_ms ?? null, opts: opts ?? null });
+      return null;
+    }
     return call('register_handler', { name: String(name), budget_ms: budget_ms ?? null, opts: opts ?? null });
   },
-  register_web: (v) => call('register_web', { value: v ?? null }),
-  sidebar: (v) => call('sidebar', { value: typeof v === 'string' ? { title: v } : (v ?? {}) }),
+  register_web: (v) => {
+    if (DECLARE) { (globalThis.__declared.web ||= []).push(v ?? null); return null; }
+    return call('register_web', { value: v ?? null });
+  },
+  sidebar: (v) => {
+    const val = typeof v === 'string' ? { title: v } : (v ?? {});
+    if (DECLARE) { globalThis.__declared.sidebar = val; return null; }
+    return call('sidebar', { value: val });
+  },
 
   set_job_paused: (name, paused) => call('job', { op: 'paused', name: String(name), value: !!paused }),
   set_job_summary: (name, text) => call('job', { op: 'summary', name: String(name), value: String(text ?? '') }),

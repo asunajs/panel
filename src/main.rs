@@ -624,6 +624,49 @@ async fn load_all(
         // 60 秒对「读配置 + 建路由 + 打一次 API」足够宽；超时算加载失败，界面能看到原因。
         // 第一次见到这个插件 = 装它：这次注册的 cron 建议直接采纳（复制成生效计划）。
         // 之后重载 / 重启都只更新建议，不动生效计划 —— 生效计划以用户改动为准。
+        // **默认 node**：不把插件装进面板进程，改成「跑一次声明」拿到它注册了什么。
+        //
+        // 这就是运行时分离的最后一步：面板进程里再也没有插件 runtime，
+        // 也就没有 busy / 排队 / 空闲卸载那一整套。声明失败就退回 llrt 加载路径
+        // （老插件、或用了 node 里没有的 API 的插件，不至于直接消失）。
+        let runtime = crate::config::plugin_runtime();
+        if runtime != "llrt" {
+            let adopt = !known.contains_key(&name);
+            let data_dir = crate::resolve_dir("PANEL_DATA_DIR", "data");
+            match crate::runner::declare(&data_dir, dir, &name, &runtime).await {
+                Ok(v) => {
+                    let regs = crate::runner::regs_of(&name, &v);
+                    let n = regs.len();
+                    match sched.declare(&name, regs, adopt).await {
+                        Ok(_) => {
+                            crate::manifest::note_loaded(dir, &name);
+                            if let Ok(mut g) = errors.lock() {
+                                g.remove(&name);
+                            }
+                            log.emit(
+                                "panel",
+                                None,
+                                Level::Info,
+                                format!("插件 {name} 已声明（{n} 条注册，运行时 {runtime}）"),
+                            );
+                            continue;
+                        }
+                        Err(e) => log.emit(
+                            "panel",
+                            None,
+                            Level::Warn,
+                            format!("插件 {name} 的注册没能进调度器（{e}），改用 llrt 加载"),
+                        ),
+                    }
+                }
+                Err(e) => log.emit(
+                    "panel",
+                    None,
+                    Level::Warn,
+                    format!("插件 {name} 声明失败（{e}），改用 llrt 加载"),
+                ),
+            }
+        }
         let adopt = !known.contains_key(&name);
         let loaded = tokio::time::timeout(
             std::time::Duration::from_secs(60),
