@@ -288,10 +288,20 @@ pub async fn declare(
         .env("PANEL_PLUGIN", plugin)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    // 声明期也给一个令牌：插件可能先读 config/self_config 再决定 cron 表达式。
+    // run_id 用 -1（声明不是一次运行）。
+    let token = global().issue(plugin, -1);
+    cmd.env("PANEL_RUN_TOKEN", &token)
+        .env("PANEL_RUN_ID", "-1")
+        .env(
+            "PANEL_HOST_URL",
+            std::env::var("PANEL_HOST_URL").unwrap_or_else(|_| "http://127.0.0.1:8787".to_string()),
+        );
     let out = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
         .await
         .map_err(|_| format!("插件 {plugin} 的声明超时（60 秒）"))?
         .map_err(|e| format!("起声明进程失败（{e}）：如果 node 不在面板的 PATH 里，在设置里填 plugins.node_bin（例如 /usr/local/bin/node）"))?;
+    global().revoke(&token);
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("插件 {plugin} 声明失败: {}", err.trim().chars().take(400).collect::<String>()));
