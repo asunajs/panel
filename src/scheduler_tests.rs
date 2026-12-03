@@ -297,24 +297,6 @@ fn behind_is_noted_at_once_then_at_most_every_minute() {
     assert!(should_note_behind(Some(now - ChronoDuration::seconds(600)), now));
 }
 
-/// 落后计数的含义：`behind` 是「这一轮里攒了几拍」，报完清零、到 60 秒再报。
-#[test]
-fn behind_counter_accumulates_until_reported() {
-    let now = Local::now();
-    let mut t = task("@every 5s");
-    t.next_fire = now - ChronoDuration::seconds(10); // 已经过点
-    t.in_flight = true;
-
-    assert_eq!(t.behind, 0);
-    t.behind += 1;
-    t.behind += 1;
-    assert_eq!(t.behind, 2, "两拍没跑成就是 2");
-    assert!(should_note_behind(t.behind_noted, now));
-    t.behind_noted = Some(now);
-    t.behind = 0;
-    assert!(!should_note_behind(t.behind_noted, now), "刚报过就不再报");
-}
-
 // ---------------------------------------------------------------- 被主动停掉 ≠ 失败
 //
 // 插件重载/卸载会把在途 invocation 停掉，rquickjs 冒出来的是 AbortError。

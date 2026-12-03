@@ -60,10 +60,16 @@ pub const DEFAULT_QUEUE_MAX: usize = 32;
 /// 8 个号 × 20 分钟，第 8 条要等 140 分钟；默认 1 小时会把它当「陈旧」丢掉，
 /// 表现是「前 3 个号跑了，后面的没动静，日志里一句 warn」。4 小时能装下 12 个 20 分钟的号。
 pub const DEFAULT_QUEUE_WAIT_MS: u64 = 14_400_000;
+/// 同时能跑几个**一次性子进程**（`run.max_concurrent`，默认 4）。
+///
+/// 以前并发是靠「一个插件一个执行位」互斥的；改成一条任务一个进程之后，
+/// 唯一需要限制的是别把机器打爆 —— 4 个够签到类任务用，盒子内存小可以调到 1。
+pub const DEFAULT_MAX_CONCURRENT: usize = 4;
 
 static RUN_BUDGET_MAX_MS: std::sync::RwLock<Option<u64>> = std::sync::RwLock::new(None);
 static RUN_QUEUE_MAX: std::sync::RwLock<Option<usize>> = std::sync::RwLock::new(None);
 static RUN_QUEUE_WAIT_MS: std::sync::RwLock<Option<u64>> = std::sync::RwLock::new(None);
+static RUN_MAX_CONCURRENT: std::sync::RwLock<Option<usize>> = std::sync::RwLock::new(None);
 
 /// 上限的钳法（纯函数，好测）：再小连握手都不够，再大就是笔误。
 pub fn clamp_budget_max_ms(ms: u64) -> u64 {
@@ -511,3 +517,18 @@ pub fn limits_from_value(v: &Value) -> Limits {
     }
 }
 
+/// 并发上限的钳法（纯函数）：至少 1，最多 32（再多内存和网络都扛不住）。
+pub fn clamp_max_concurrent(n: usize) -> usize {
+    n.clamp(1, 32)
+}
+
+/// 同时跑几个一次性子进程（`run.max_concurrent`，默认 4）。
+pub fn max_concurrent() -> usize {
+    clamp_max_concurrent(
+        RUN_MAX_CONCURRENT
+            .read()
+            .ok()
+            .and_then(|g| *g)
+            .unwrap_or(DEFAULT_MAX_CONCURRENT),
+    )
+}

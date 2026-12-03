@@ -2268,11 +2268,12 @@ async fn reload_saved(st: &AppState, saved: &crate::upload::Saved) -> ReloadOutc
 
 /// `POST /api/plugins/install` —— 按 URL 装插件（商店侧载的后半截）。
 ///
-/// body: `{ url, name?, sha256?, overwrite? }`
-/// - `name` 不给就从 URL 末段猜（只认 `.js` / `.zip`）；
-/// - `sha256` 给了就**必须**对上，否则一个字节都不写；
-/// - `overwrite` 缺省 = 冲突（和上传同一个语义：同名不覆盖，升级要显式说）。
-#[derive(Debug, serde::Deserialize)]
+/// body: `{ url, name?, sha256?, overwrite?, encrypted?, passphrase? }`
+/// - `name` 不给就从 URL 末段猜（只认 `.js` / `.ts` / `.zip`）；
+/// - `sha256` 给了就**必须**对上，否则一个字节都不写；加密 ZIP 校验的是**下载到的密文**；
+/// - `overwrite` 缺省 = 冲突（和上传同一个语义：同名不覆盖，升级要显式说）；
+/// - `encrypted` / `passphrase`：标准密码 ZIP，安装时用口令逐条目解压，口令不写日志。
+#[derive(serde::Deserialize)]
 struct InstallReq {
     url: String,
     #[serde(default)]
@@ -2281,6 +2282,10 @@ struct InstallReq {
     sha256: Option<String>,
     #[serde(default)]
     overwrite: bool,
+    #[serde(default)]
+    encrypted: Option<bool>,
+    #[serde(default)]
+    passphrase: Option<String>,
 }
 
 async fn plugins_install(
@@ -2311,15 +2316,37 @@ async fn plugins_install(
         Some(n) => n.to_string(),
         None => crate::install::name_from_url(&url).map_err(bad)?,
     };
+    let encrypted = req.encrypted.unwrap_or(false);
+    let passphrase = req.passphrase.unwrap_or_default();
+    if encrypted && passphrase.is_empty() {
+        return Err(bad(
+            "这个插件包有密码，请先在插件商店里为它配置口令".to_string(),
+        ));
+    }
+    if !encrypted && !passphrase.is_empty() {
+        return Err(bad(
+            "这个插件包没有标 encrypted，不需要口令（检查目录里的 encrypted 字段）".to_string(),
+        ));
+    }
+    if encrypted && !name.to_ascii_lowercase().ends_with(".zip") {
+        return Err(bad(format!("加密插件包必须是 zip（收到 {name}）")));
+    }
+
     let data = crate::install::download(&url).await.map_err(bad)?;
-    // 先校验再落盘：写一半才发现 sha 不对，等于留个半成品
+    // 先校验再落盘：写一半才发现 sha 不对，等于留个半成品。
+    // 加密 ZIP 校验的是下载到的密文；解压时再用口令。
     let sha = crate::install::verify_sha256(&data, req.sha256.as_deref()).map_err(bad)?;
     let bytes = data.len() as u64;
 
     let dir = st.plugins_dir.clone();
     let overwrite = req.overwrite;
     let saved = tokio::task::spawn_blocking(move || {
-        crate::install::save_bytes(&dir, &name, &data, overwrite)
+        let password = if encrypted {
+            Some(passphrase.as_str())
+        } else {
+            None
+        };
+        crate::install::save_bytes_with_password(&dir, &name, &data, overwrite, password)
     })
     .await
     .map_err(|e| bad(format!("安装任务异常: {e}")))?
@@ -2332,10 +2359,11 @@ async fn plugins_install(
         None,
         crate::log::Level::Info,
         format!(
-            "从 {} 装了 {} 个文件（{}，{} 字节，sha256 {}…）",
+            "从 {} 装了 {} 个文件（{}{}，{} 字节，sha256 {}…）",
             url,
             saved.files.len(),
             if saved.zip { "zip" } else { "单文件" },
+            if encrypted { "，密码 ZIP" } else { "" },
             saved.bytes,
             &sha[..12.min(sha.len())]
         ),
@@ -2346,6 +2374,7 @@ async fn plugins_install(
         "replaced": saved.replaced,
         "bytes": bytes,
         "zip": saved.zip,
+        "encrypted": encrypted,
         "sha256": sha,
         "reloaded": reloaded,
         "blocked": outcome.blocked.iter().map(|(n, why)| json!({ "name": n, "why": why })).collect::<Vec<_>>(),

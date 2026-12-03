@@ -48,6 +48,18 @@ pub fn save(
     data: &[u8],
     overwrite: bool,
 ) -> Result<Saved, String> {
+    save_with_password(kind, root, filename, data, overwrite, None)
+}
+
+/// 带密码的 ZIP 安装。`password` 只用于解压加密条目，不会落盘或写日志。
+pub fn save_with_password(
+    kind: Kind,
+    root: &Path,
+    filename: &str,
+    data: &[u8],
+    overwrite: bool,
+    password: Option<&str>,
+) -> Result<Saved, String> {
     if data.len() as u64 > MAX_UPLOAD_BYTES {
         return Err(format!(
             "文件太大（{} MiB，上限 {} MiB）",
@@ -56,9 +68,13 @@ pub fn save(
         ));
     }
     let base = safe_filename(filename)?;
+    let password = password.filter(|p| !p.is_empty()).map(str::as_bytes);
     if base.to_ascii_lowercase().ends_with(".zip") {
-        save_zip(kind, root, data, overwrite)
+        save_zip(kind, root, data, overwrite, password)
     } else {
+        if password.is_some() {
+            return Err("只有 zip 支持密码，单文件不需要口令".into());
+        }
         save_single(kind, root, &base, data, overwrite)
     }
 }
@@ -423,7 +439,27 @@ fn prune_other_shapes(
     }
 }
 
-fn save_zip(kind: Kind, root: &Path, data: &[u8], overwrite: bool) -> Result<Saved, String> {
+fn zip_entry_err(index: usize, e: zip::result::ZipError) -> String {
+    match e {
+        zip::result::ZipError::InvalidPassword => {
+            "口令不对，或者压缩包被改过/截断".to_string()
+        }
+        zip::result::ZipError::UnsupportedArchive(msg)
+            if msg == zip::result::ZipError::PASSWORD_REQUIRED =>
+        {
+            "这个压缩包有密码，请先配置口令".to_string()
+        }
+        other => format!("读取 zip 第 {} 项失败: {other}", index + 1),
+    }
+}
+
+fn save_zip(
+    kind: Kind,
+    root: &Path,
+    data: &[u8],
+    overwrite: bool,
+    password: Option<&[u8]>,
+) -> Result<Saved, String> {
     let mut archive =
         zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("不是有效的 zip: {e}"))?;
     if archive.len() > MAX_ENTRIES {
@@ -444,9 +480,11 @@ fn save_zip(kind: Kind, root: &Path, data: &[u8], overwrite: bool) -> Result<Sav
     // 一个只有 readme.md 的 zip 会先把 readme.md 写进 plugins/ 再报错（测试抓到）。
     let mut has_script = false;
     for i in 0..archive.len() {
-        let f = archive
-            .by_index(i)
-            .map_err(|e| format!("读取 zip 第 {} 项失败: {e}", i + 1))?;
+        let f = match password {
+            Some(pw) => archive.by_index_decrypt(i, pw),
+            None => archive.by_index(i),
+        }
+        .map_err(|e| zip_entry_err(i, e))?;
         if f.is_dir() {
             continue;
         }
@@ -577,9 +615,11 @@ fn save_zip(kind: Kind, root: &Path, data: &[u8], overwrite: bool) -> Result<Sav
     let mut replaced: Vec<String> = Vec::new();
     let mut bytes = 0u64;
     for i in 0..archive.len() {
-        let mut f = archive
-            .by_index(i)
-            .map_err(|e| format!("读取 zip 第 {} 项失败: {e}", i + 1))?;
+        let mut f = match password {
+            Some(pw) => archive.by_index_decrypt(i, pw),
+            None => archive.by_index(i),
+        }
+        .map_err(|e| zip_entry_err(i, e))?;
         if f.is_dir() {
             continue;
         }
@@ -862,6 +902,49 @@ fn write_file(dest: &Path, rel: &Path, data: &[u8], overwrite: bool) -> Result<b
 
 #[cfg(test)]
 mod tests {
+
+    /// 标准密码 ZIP（AES-256，由 zip.js 生成）：口令对才解压，错口令不落盘。
+    #[test]
+    fn password_zip_installs_with_the_right_password() {
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(
+                "UEsDBDMACQBjAMSugV0AAAAAAAAAAAAAAAAEABQAeC5qcwGZBwACAEFFAwgAVVQFAAGA0Q5rfeMVSPdB1QBJfSi8XomkvFO5071m/7PSF1OHov5bZrTs6X/pgv2TbqiHaovZc7GwUEsHCAAAAAAwAAAAEgAAAFBLAQIAAzMACQBjAMSugV0AAAAAMAAAABIAAAAEABQAAAAAAAAAAACkgQAAAAB4LmpzAZkHAAIAQUUDCABVVAUAAYDRDmtQSwUGAAAAAAEAAQBGAAAAdgAAAAAA",
+            )
+            .unwrap();
+        let root = std::env::temp_dir().join(format!("panel-pwzip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let err = save_with_password(Kind::Plugins, &root, "x.zip", &data, true, None).unwrap_err();
+        assert!(err.contains("密码"), "{err}");
+        let err = save_with_password(
+            Kind::Plugins,
+            &root,
+            "x.zip",
+            &data,
+            true,
+            Some("wrong"),
+        )
+        .unwrap_err();
+        assert!(err.contains("口令不对"), "{err}");
+
+        let saved = save_with_password(
+            Kind::Plugins,
+            &root,
+            "x.zip",
+            &data,
+            true,
+            Some("cross-runtime-v1"),
+        )
+        .unwrap();
+        assert_eq!(saved.files, vec!["x.js".to_string()]);
+        assert_eq!(
+            std::fs::read_to_string(root.join("x.js")).unwrap(),
+            "export default 1;\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// 源码包（`webui/app.js` + `docs/` + `src/`）不能当插件装 —— 2026-11-25 群里实测：
     /// 以前只要求「zip 里至少有一个 .js」，于是剥掉外层目录后把 130 个文件摊进 plugins/。

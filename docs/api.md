@@ -461,25 +461,40 @@ auth.json              185 字节，权限 600，字段 algo/hash/iter/salt/v �
 文件名和 sha256；货架（目录 JSON）由调用方自己维护，不在面板仓。
 
 ```json
-{ "url": "https://…/x.zip", "name": "x.zip", "sha256": "…64 位…", "overwrite": true }
+{
+  "url": "https://…/x.zip",
+  "name": "x.zip",
+  "sha256": "…64 位…",
+  "overwrite": true,
+  "encrypted": true,
+  "passphrase": "发布方给的口令"
+}
 ```
 
 | 字段 | 必填 | 行为 |
 |---|---|---|
 | `url` | 是 | 只收 http(s)；每跳都过 SSRF 门，最多 3 跳 |
 | `name` | 否 | 缺省取 URL 末段；只认 `.js` / `.ts` / `.zip`（别的扩展名一律拒，别让安装变成写任意文件）。`.ts` 由内置 OXC 擦类型后落成同名 `.js`，sha256 校验的对象是**原始 `.ts` 字节** |
-| `sha256` | 否 | 给了就**必须**对上；`sha256:` 前缀与大写都认。**先校验再落盘** |
+| `sha256` | 否 | 给了就**必须**对上；`sha256:` 前缀与大写都认。**先校验再落盘**；密码 ZIP 校验的是**下载到的加密文件** |
 | `overwrite` | 否 | 缺省 = 冲突（和上传一致），升级要显式 `true` |
+| `encrypted` | 否 | `true` 表示这是标准密码 ZIP：安装时用口令逐条目解压。必须是 `.zip` |
+| `passphrase` | 加密包必填 | 按 UTF-8 原样使用，不 trim；不写日志、不回显。上限 1024 个字符 |
+
+面板支持标准 AES ZIP 和传统 ZipCrypto ZIP（`zip` crate 的密码读取），发布侧建议用
+AES-256：`panel-store/scripts/encrypt-plugin.mjs` 会把普通 ZIP 重打成 AES-256 密码 ZIP。
+同一份 ZIP 每次加密的 sha256 不同，目录里必须写**实际上传的那份**的哈希。
+ZipCrypto 也能装，但它只是兼容老工具，强度弱。
 
 响应形状（和上传对齐）：
 
 ```json
 { "ok": true, "files": ["x.js"], "replaced": [], "bytes": 1234, "zip": false,
-  "sha256": "…", "reloaded": ["x"] }
+  "encrypted": false, "sha256": "…", "reloaded": ["x"] }
 ```
 
 错误（都是 `400`，且磁盘不动）：`校验失败：目录里写的是 …，实际下载到 …`、
-`文件已存在: x.js（要覆盖请显式勾选覆盖）`、`文件太大（… 字节，上限 …）`、`只接受 http(s) 地址`。
+`文件已存在: x.js（要覆盖请显式勾选覆盖）`、`文件太大（… 字节，上限 …）`、`只接受 http(s) 地址`、
+`这个插件包有密码，请先在插件商店里为它配置口令`、`口令不对，或者压缩包被改过/截断`。
 
 上限 64 MiB（`upload::MAX_UPLOAD_BYTES`），按**实际读到的字节数**挡，不信 `Content-Length`；
 解压后的总量、条目数、单文件大小由 `upload::save` 再挡一遍（zip bomb 那道墙没有被这条新入口绕过）。

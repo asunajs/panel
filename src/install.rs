@@ -198,14 +198,35 @@ pub fn save_bytes(
     data: &[u8],
     overwrite: bool,
 ) -> Result<crate::upload::Saved, String> {
+    save_bytes_with_password(dir, name, data, overwrite, None)
+}
+
+/// 带密码的落盘：只有 ZIP 用得上；`.ts` 与单文件不接受口令。
+pub fn save_bytes_with_password(
+    dir: &Path,
+    name: &str,
+    data: &[u8],
+    overwrite: bool,
+    password: Option<&str>,
+) -> Result<crate::upload::Saved, String> {
     check_name(name)?;
     if name.to_ascii_lowercase().ends_with(".ts") {
+        if password.is_some() {
+            return Err("只有 zip 支持密码，.ts 单文件不需要口令".to_string());
+        }
         let js = ts_to_js(data)?;
         let stem = &name[..name.len() - 3];
         let js_name = format!("{stem}.js");
         return crate::upload::save(crate::upload::Kind::Plugins, dir, &js_name, &js, overwrite);
     }
-    crate::upload::save(crate::upload::Kind::Plugins, dir, name, data, overwrite)
+    crate::upload::save_with_password(
+        crate::upload::Kind::Plugins,
+        dir,
+        name,
+        data,
+        overwrite,
+        password,
+    )
 }
 
 /// 进程内 TypeScript → JavaScript：只做类型擦除（OXC 的 TypeScript transform）。

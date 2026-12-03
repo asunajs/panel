@@ -27,6 +27,7 @@ fn usage() -> String {
         "  panel plugin install <url|文件.js|文件.zip|目录> [--overwrite] [--sha256 <64位十六进制>]",
         "",
         "install 从 URL 或本地路径装插件；落点 = $PANEL_PLUGINS_DIR（缺省 ./plugins）。",
+        "密码 ZIP 的口令从环境变量 PANEL_PLUGIN_PASSPHRASE 读，别放进 argv。",
         "CLI 不加载插件：装完到界面点「重载」或重启面板才生效。",
     ]
     .join("\n")
@@ -294,13 +295,27 @@ async fn install(args: &[String]) -> Result<(), String> {
     let target = target.ok_or_else(usage)?.to_string();
     let dir = plugins_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("建 {} 失败: {e}", dir.display()))?;
+    let passphrase = std::env::var("PANEL_PLUGIN_PASSPHRASE").unwrap_or_default();
+    let password_for = |name: &str| -> Option<&str> {
+        if !passphrase.is_empty() && name.to_ascii_lowercase().ends_with(".zip") {
+            Some(passphrase.as_str())
+        } else {
+            None
+        }
+    };
 
     let saved = if target.starts_with("http://") || target.starts_with("https://") {
         let data = crate::install::download(&target).await?;
         let got = crate::install::verify_sha256(&data, sha.as_deref())?;
         println!("下载 {}（{} 字节，sha256 {}）", target, data.len(), got);
         let name = crate::install::name_from_url(&target)?;
-        crate::install::save_bytes(&dir, &name, &data, overwrite)?
+        crate::install::save_bytes_with_password(
+            &dir,
+            &name,
+            &data,
+            overwrite,
+            password_for(&name),
+        )?
     } else {
         let path = Path::new(&target);
         if path.is_dir() {
@@ -317,7 +332,13 @@ async fn install(args: &[String]) -> Result<(), String> {
                 .and_then(|s| s.to_str())
                 .ok_or_else(|| format!("文件名看不懂: {}", path.display()))?
                 .to_string();
-            crate::install::save_bytes(&dir, &name, &data, overwrite)?
+            crate::install::save_bytes_with_password(
+                &dir,
+                &name,
+                &data,
+                overwrite,
+                password_for(&name),
+            )?
         } else {
             return Err(format!("找不到：{target}"));
         }

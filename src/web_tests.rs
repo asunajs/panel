@@ -3504,10 +3504,13 @@ await host.register_handler('live', async () => {}, 5000);
     assert!(body["run_id"].is_number(), "{body}");
 }
 
-/// `host.run_once`：临时生成一次性调用 —— 不建任务行、排队跑、跑完自动删。
+/// `host.run_once`：写一行请求（`oneoff` 表），主进程捡起来起一个新进程。
+///
+/// 语义在 2026-12-03 变了：以前是「同一个 runtime 里排队」，现在每个请求一个进程。
+/// 单测里不起真进程（见 spawn_child_run 的 cfg!(test)），所以这里断言**请求落库**。
 #[tokio::test]
-async fn run_once_spawns_one_off_runs_without_leaving_task_rows() {
-    let (app, plugins, _data, _store) = setup_dirs("runonce").await;
+async fn run_once_writes_one_request_row_per_call() {
+    let (app, plugins, _data, _store, db) = setup_core("runonce").await;
     let src = r#"import host from 'panel:host';
 await host.register_handler('spawner', async () => {
   for (let i = 0; i < 3; i += 1) {
@@ -3523,17 +3526,36 @@ await host.register_handler('one', async (evt) => { await host.sleep(100); });
     let (status, body) = send(&app, with_csrf("POST", "/api/tasks/once/spawner/run", None)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // 排队中的三条要看得见（都在 'one' 这个名字下，重名由面板加序号）
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-    let (_, st) = get(&app, "/api/state").await;
-    let pending = st["pending"].as_array().expect("state 要有 pending");
+    // 三次调用 = 三行请求，参数与预算都带上了
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let rows: Vec<(String, Option<String>, i64)> = db
+        .call(|c| {
+            let mut st = c
+                .prepare("SELECT handler, params, budget_ms FROM oneoff ORDER BY id")
+                .map_err(|e| e.to_string())?;
+            let it = st
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            it.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 3, "三次 run_once 应当落三行: {rows:?}");
+    assert!(rows.iter().all(|r| r.0 == "one"), "handler 名字要对: {rows:?}");
+    assert!(rows.iter().all(|r| r.2 == 5000), "预算要带上: {rows:?}");
     assert!(
-        pending.iter().filter(|p| p["name"] == "one").count() >= 1,
-        "run_once 生成的调用应当排队: {st}"
+        rows.iter()
+            .any(|r| r.1.as_deref().is_some_and(|p| p.contains("\"i\":2"))),
+        "params 要原样带过去: {rows:?}"
     );
 
-    // 跑完之后：临时任务自动删掉，任务页只剩插件注册的那两条
-    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    // 任务页不该多出 one#2 这种临时行（那条机制已经删了）
     let (_, st) = get(&app, "/api/state").await;
     let names: Vec<&str> = st["tasks"]
         .as_array()
@@ -3542,15 +3564,7 @@ await host.register_handler('one', async (evt) => { await host.sleep(100); });
         .filter(|t| t["plugin"] == "once")
         .map(|t| t["name"].as_str().unwrap_or(""))
         .collect();
-    assert!(
-        names.iter().all(|n| !n.contains('#')),
-        "临时任务跑完要自动删（不留 one#2 这种行）: {names:?}"
-    );
-    assert!(names.contains(&"one"), "插件注册的那条要留着: {names:?}");
-    assert!(
-        st["pending"].as_array().unwrap().is_empty(),
-        "跑完队列该空: {st}"
-    );
+    assert!(!names.iter().any(|n| n.contains('#')), "不该再有临时任务行: {names:?}");
 }
 
 /// 队列满了才拒绝（还是 409），并且说清是「队列满」而不是「插件忙」。
@@ -4910,6 +4924,36 @@ async fn install_over_plain_http_requires_a_sha256() {
     );
 }
 
+/// 密码 ZIP 没带口令时必须在下载前拒绝；普通包误带口令也拒绝。
+#[tokio::test]
+async fn encrypted_install_validates_the_passphrase_before_downloading() {
+    let (app, _plugins, _data, _store, _db) = setup_core_auth("install-enc", Some("s3cret")).await;
+    let post = |body: Value| {
+        Request::post("/api/plugins/install")
+            .header("content-type", "application/json")
+            .header("x-panel", "1")
+            .header("x-panel-token", "s3cret")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+
+    let (status, body) = send(
+        &app,
+        post(json!({ "url": "https://example.com/x.zip", "encrypted": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("口令"), "{body}");
+
+    let (status, body) = send(
+        &app,
+        post(json!({ "url": "https://example.com/x.zip", "passphrase": "not-needed" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("没有标 encrypted"), "{body}");
+}
+
 fn post_with(uri: &str, body: &str, panel_header: bool) -> Request<Body> {
     let mut b = Request::post(uri).header("content-type", "application/json");
     if panel_header {
@@ -5719,9 +5763,13 @@ async fn graceful_update_api_recovers_from_a_bad_staged_package() {
 }
 
 
-/// 排水期间，正在跑的插件仍能把后续步骤 run_once 排完；更新等它们收尾。
+/// 排水期间，正在跑的插件仍能 `run_once`：请求会落库（不被拒绝），
+/// 排水只等**已在跑的进程**收尾，新请求等排水结束/重启后再起。
+///
+/// 语义变化（2026-12-03）：以前 run_once 是「同一个 runtime 里排队」，排水必须等它跑完；
+/// 现在每个请求一个进程，排水期间不起新进程，但**请求不丢**（行还在，下次 tick 捡起来）。
 #[tokio::test]
-async fn graceful_update_allows_the_in_flight_plugin_to_queue_followups() {
+async fn draining_accepts_run_once_requests_without_losing_them() {
     let (_app, st, _data) = setup_graceful("gracefollow").await;
     let src = r#"import host from 'panel:host';
 await host.register_handler('tail', async () => { await host.sleep(120); }, 5000);
@@ -5739,20 +5787,30 @@ await host.register_handler('head', async () => {
     let view = st.sched.begin_drain().await.unwrap();
     assert!(!view.active_tasks.is_empty());
 
+    // head 跑完（它自己那条 run 记录要有）
     let mut idle = false;
     for _ in 0..40 {
         let view = st.sched.drain_status().await.unwrap();
-        if view.idle() { idle = true; break; }
+        if view.idle() {
+            idle = true;
+            break;
+        }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    assert!(idle, "head 排出的 tail 也必须跑完");
-    let count: i64 = st.db.call(|c| {
-        c.query_row("SELECT count(*) FROM runs WHERE plugin='f' AND (task='head' OR task LIKE 'tail#%')", [], |r| r.get(0))
-            .map_err(|e| e.to_string())
-    }).await.unwrap();
-    assert_eq!(count, 2, "后续步骤不能被排水拒绝");
-}
+    assert!(idle, "在跑的 head 收尾后排水应当结束");
 
+    // 关键：run_once 的请求**没有被丢掉**（落库了），排水结束后能接着跑
+    let pending: i64 = st
+        .db
+        .call(|c| {
+            c.query_row("SELECT count(*) FROM oneoff WHERE plugin='f' AND handler='tail'", [], |r| r.get(0))
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap();
+    assert_eq!(pending, 1, "排水期间 run_once 的请求要落库、不能丢");
+    st.sched.cancel_drain().await.unwrap();
+}
 
 /// 本地构建更新：`POST /api/update/local` 把本机二进制暂存，
 /// 之后的排水/替换与在线更新同一条路。这里用「会报版本的脚本 + 填充到 1MB」模拟二进制，

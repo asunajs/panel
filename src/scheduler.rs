@@ -263,7 +263,6 @@ struct Task {
     /// 它**不落库**、不进任务页主表（`views()` 里带 `ephemeral: true`，前端归到折叠区），
     /// 跑完就从 `self.tasks` 里删掉 —— 「跑完自动删」。与 `lazy` 的区别：lazy 是「插件没装」，
     /// 这个是「本来就不该长期存在」。
-    ephemeral: bool,
     /// 用户删掉的时刻。None = 没删。
     ///
     /// 删掉不等于从库里抹掉：插件下次注册还会带上这条，没有墓碑的话它就会
@@ -294,7 +293,6 @@ struct Task {
     /// 以前这些拍是**静默**丢掉的：12 个 `@every 5s` 的任务挤 8 个 JS 名额时，
     /// 实测有 4 个只跑了 3 次（本该 5 次），日志里一条 warn 都没有 —— 用户只会看到
     /// 「有的整点任务没跑」。这两个字段负责把它说出来（按任务 60 秒节流，见 `note_behind`）。
-    behind: u32,
     /// 上一次「落后」告警的时间（用来节流，别每个调度循环都刷一行）。
     behind_noted: Option<DateTime<Local>>,
     runs: u64,
@@ -453,7 +451,6 @@ impl Task {
             budget_ms: budget_ms.clamp(1, max_budget_ms()),
             enabled: true,
             lazy: false,
-            ephemeral: false,
             deleted_at: None,
             base_fire: base,
             next_fire: next,
@@ -465,7 +462,6 @@ impl Task {
             manual_in_flight: false,
             run_started: None,
             last_took_ms: None,
-            behind: 0,
             behind_noted: None,
             runs: 0,
             last_run: None,
@@ -498,7 +494,6 @@ impl Task {
             budget_ms: budget_ms.max(1),
             enabled: true,
             lazy: false,
-            ephemeral: false,
             deleted_at: None,
             base_fire: far,
             next_fire: far,
@@ -510,58 +505,6 @@ impl Task {
             manual_in_flight: false,
             run_started: None,
             last_took_ms: None,
-            behind: 0,
-            behind_noted: None,
-            runs: 0,
-            last_run: None,
-            last_error: None,
-        }
-    }
-
-    /// 一次性调用用的临时任务：没有 cron、不落库、跑完即删。
-    fn ephemeral(
-        plugin: String,
-        name: String,
-        handler: String,
-        budget_ms: u64,
-        params: Option<Json>,
-    ) -> Self {
-        let far = Local::now() + ChronoDuration::days(FALLBACK_DAYS);
-        Self {
-            plugin,
-            name,
-            cron: String::new(),
-            base_cron: String::new(),
-            suggest_budget_ms: budget_ms.clamp(1, max_budget_ms()),
-            override_budget: None,
-            suggest_lead_ms: 0,
-            pending_adopt: false,
-            override_expr: None,
-            summary: None,
-            blockers: Vec::new(),
-            lead_ms: 0,
-            lead_override: false,
-            handler: Some(handler),
-            hidden: false,
-            force_paused: false,
-            params,
-            schedule: None,
-            budget_ms: budget_ms.clamp(1, max_budget_ms()),
-            enabled: true,
-            lazy: false,
-            ephemeral: true,
-            deleted_at: None,
-            base_fire: far,
-            next_fire: far,
-            consecutive_failures: 0,
-            tripped: false,
-            trips: 0,
-            in_flight: false,
-            last_beat_fired: None,
-            manual_in_flight: false,
-            run_started: None,
-            last_took_ms: None,
-            behind: 0,
             behind_noted: None,
             runs: 0,
             last_run: None,
@@ -714,7 +657,6 @@ pub struct TaskView {
     pub trips: u32,
     pub in_flight: bool,
     /// 一次性调用造出来的临时任务（前端归到折叠区，不进主表）
-    pub ephemeral: bool,
     /// 这次运行**开始**的时刻（毫秒）；没在跑就是 None。界面拿它算「已跑 12:30」。
     pub run_started: Option<i64>,
     /// **本进程内**的触发次数（重启 / 插件重载归零）。不要拿它当「总共跑过几次」。
@@ -846,14 +788,6 @@ pub enum Cmd {
         reply: oneshot::Sender<Result<StartOutcome, String>>,
     },
     /// 插件的一次性调用：`host.run_once` 走这条 —— 入队，执行位空出来就跑。
-    SpawnOnce {
-        plugin: String,
-        name: String,
-        params: Option<serde_json::Value>,
-        budget_ms: u64,
-        at: Option<i64>,
-        reply: oneshot::Sender<Result<StartOutcome, String>>,
-    },
     /// 队列快照（界面的「临时调用」折叠区、任务行的「排队 N」）
     Pending {
         reply: oneshot::Sender<Vec<PendingView>>,
@@ -902,6 +836,13 @@ pub enum Cmd {
     FlushAwaitJob {
         plugin: String,
         reply: oneshot::Sender<usize>,
+    },
+    /// 一次性子进程结束了：回写结果、推进计划线、通知。
+    ChildFinished {
+        run_id: i64,
+        exit_code: Option<i32>,
+        /// 撞上预算被杀了。
+        killed: bool,
     },
     /// 改一条任务的调度。`expr = None` 表示恢复插件注册的那条。
     SetSchedule {
@@ -1171,27 +1112,6 @@ impl Scheduler {
             plugin,
             task,
             params,
-            reply,
-        })
-        .await?
-    }
-
-    /// 插件的一次性调用：入队，执行位空出来就跑，跑完自动删。
-    pub async fn spawn_once(
-        &self,
-        plugin: &str,
-        name: &str,
-        params: Option<Json>,
-        budget_ms: u64,
-        at: Option<i64>,
-    ) -> Result<StartOutcome, String> {
-        let (plugin, name) = (plugin.to_string(), name.to_string());
-        self.call(|reply| Cmd::SpawnOnce {
-            plugin,
-            name,
-            params,
-            budget_ms,
-            at,
             reply,
         })
         .await?
@@ -1471,15 +1391,78 @@ struct Loaded {
 /// 直接被拒（409「还有任务在跑，本次跳过」），用户点了没反应；现在**默认排队**，执行位空出来
 /// 就接着跑。定时到点那条本来就是这样等的（留在 due 里），这里把「手动执行」和「插件自己
 /// spawn 的一次性调用」也接进同一条队。
+/// `host.run_once` 的请求入队：写一行，主进程下一秒捡起来起进程。
+pub async fn push_oneoff(
+    db: &Db,
+    plugin: &str,
+    handler: &str,
+    params: Option<&Json>,
+    budget_ms: u64,
+    at: Option<i64>,
+) -> Result<i64, String> {
+    let (p, h) = (plugin.to_string(), handler.to_string());
+    let params = params.map(|v| v.to_string());
+    let now = Local::now().timestamp_millis();
+    db.call(move |c| {
+        c.execute(
+            "INSERT INTO oneoff(plugin,handler,params,budget_ms,at,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
+            rusqlite::params![p, h, params, budget_ms as i64, at, now],
+        )
+        .map_err(|e| format!("写一次性调用请求失败: {e}"))?;
+        Ok(c.last_insert_rowid())
+    })
+    .await
+}
+
+/// 捡一条到点的请求并**立刻认领**（同一行不会被两个 tick 各起一个进程）。
+async fn take_oneoff(db: &Db) -> Result<Option<(i64, String, String, Option<Json>, u64)>, String> {
+    let now = Local::now().timestamp_millis();
+    db.call(move |c| {
+        let row = {
+            let mut st = c
+                .prepare("SELECT id,plugin,handler,params,budget_ms FROM oneoff WHERE picked_at IS NULL AND (at IS NULL OR at <= ?1) ORDER BY id LIMIT 1")
+                .map_err(|e| e.to_string())?;
+            let mut rows = st.query([now]).map_err(|e| e.to_string())?;
+            match rows.next().map_err(|e| e.to_string())? {
+                Some(r) => {
+                    let id: i64 = r.get(0).map_err(|e| e.to_string())?;
+                    let plugin: String = r.get(1).map_err(|e| e.to_string())?;
+                    let handler: String = r.get(2).map_err(|e| e.to_string())?;
+                    let params: Option<String> = r.get(3).map_err(|e| e.to_string())?;
+                    let budget: i64 = r.get(4).map_err(|e| e.to_string())?;
+                    Some((id, plugin, handler, params, budget))
+                }
+                None => None,
+            }
+        };
+        let Some((id, plugin, handler, params, budget)) = row else {
+            return Ok(None);
+        };
+        // 认领：条件里再带一次 picked_at IS NULL，两个人抢同一行只有一个成功
+        let n = c
+            .execute("UPDATE oneoff SET picked_at=?1 WHERE id=?2 AND picked_at IS NULL", rusqlite::params![now, id])
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let params = params.and_then(|t| serde_json::from_str::<Json>(&t).ok());
+        Ok(Some((id, plugin, handler, params, budget.max(1) as u64)))
+    })
+    .await
+}
+/// 一个正在跑的一次性子进程（见 src/childrun.rs）。
 #[derive(Debug, Clone)]
-struct PendingRun {
+struct ChildRun {
+    plugin: String,
+    task: String,
+    /// 要调的 handler（一次性调用的任务名带 #N，handler 是插件给的那个名字）。
+    handler: String,
+    started: i64,
+}struct PendingRun {
     plugin: String,
     /// 任务名，或一次性调用的名字（由插件给，重名加序号）。
     name: String,
-    /// 要调的 handler（一次性调用时是插件给的名字；手动执行时和 `name` 一样）。
-    handler: String,
     params: Option<Json>,
-    budget_ms: u64,
     source: RunSource,
     /// 什么时候才允许开始（毫秒时间戳）：`run_once` 的 `at`，缺省 = 入队那一刻。
     ready_at: i64,
@@ -1490,15 +1473,13 @@ struct PendingRun {
 enum RunSource {
     /// 界面上点「执行」
     Manual,
-    /// 插件 `host.run_once(...)`
-    Once,
+
 }
 
 impl RunSource {
     fn as_str(self) -> &'static str {
         match self {
             RunSource::Manual => "manual",
-            RunSource::Once => "once",
         }
     }
 }
@@ -1563,7 +1544,6 @@ struct Inner {
     ///
     /// 为什么要单调：临时任务跑完就删，名字也就空出来了 —— 每次都从 `#2` 起的话，
     /// 三条调用的运行记录全叫 `cmd#2`，界面上根本分不清哪次是哪次。
-    eph_seq: u64,
     /// 库里记着的任务状态（暂停/摘要/blockers/提前量/调度覆盖）。
     ///
     /// 启动时读一次，**注册任务时同步套用**：插件重新注册、面板重启都不会把
@@ -1589,6 +1569,11 @@ struct Inner {
     beat_audit: std::collections::HashMap<(String, String), i64>,
     /// 目标插件还没装时挂起的 job 状态写入（装上就补写，见 JobOp::SummaryAwait）。
     await_job: Vec<(String, String, JobOp)>,
+    /// 正在跑的**一次性子进程**：run_id → 记账信息。
+    ///
+    /// 「一条任务 = 一个进程」的记账处：调度器不再借插件的 busy 判断能不能派发，
+    /// 只看这里还有几个在跑（上限 `run.max_concurrent`）。
+    children: HashMap<i64, ChildRun>,
     /// 「到点了但插件还没装回来」的那一拍（任务键 → 该拍的触发时刻）。
     ///
     /// 按需加载的插件醒来时那一拍往往已经过去，注册时恢复 `next_at` 依赖
@@ -1659,7 +1644,6 @@ pub fn start(
         web_q: std::collections::HashMap::new(),
         next_qid: 0,
         pending: HashMap::new(),
-        eph_seq: 1,
         saved: HashMap::new(),
         db,
         log,
@@ -1671,6 +1655,7 @@ pub fn start(
         waking: std::collections::HashSet::new(),
         beat_audit: std::collections::HashMap::new(),
         await_job: Vec::new(),
+        children: HashMap::new(),
         missed: std::collections::HashMap::new(),
         waiters: std::collections::HashMap::new(),
         adopt_mode: std::collections::HashSet::new(),
@@ -1680,12 +1665,14 @@ pub fn start(
         config,
         persist: persist_tx,
     };
-    // 空闲卸载的一拍：每 30 秒看一圈谁闲着。
-    // 默认 30 分钟（`IDLE_UNLOAD_DEFAULT_SECS`）；配置里写 0 才是关。
+    // 调度心跳：**每秒**看一眼有没有到点的拍。
+    //
+    // 以前是 30 秒（空闲卸载用它），到点精度最多差 30 秒；现在这一拍只做纯计算
+    // （比对 next_fire），没有 IO，1 秒一次的空转代价可以忽略，换来的是准点。
     {
         let itx = tx.clone();
         tokio::spawn(async move {
-            let mut iv = tokio::time::interval(std::time::Duration::from_secs(30));
+            let mut iv = tokio::time::interval(std::time::Duration::from_secs(1));
             loop {
                 iv.tick().await;
                 let (t, _r) = oneshot::channel();
@@ -1996,6 +1983,9 @@ impl Inner {
                     return;
                 }
                 let n = self.idle_tick();
+                // 一次性调用的请求也在这里捡（这条拍 1 秒一次），
+                // run_once 的后续步骤不用等下一轮 fire_due。
+                self.pump_oneoff().await;
                 let _ = reply.send(n);
             }
             Cmd::SeedLazy { tasks, names, reply } => {
@@ -2324,7 +2314,14 @@ impl Inner {
                     let _ = tx.send(Cmd::WebExpire { plugin: who, id });
                 });
             }
-            Cmd::FlushAwaitJob { plugin, reply } => {
+            Cmd::ChildFinished { run_id, exit_code, killed } => {
+                self.finish_child(run_id, exit_code, killed);
+                // 子进程退了一个：等着的队列（手动连点）可以接着跑
+                let names: Vec<String> = self.pending.keys().cloned().collect();
+                for p in names {
+                    self.pump(&p).await;
+                }
+            }            Cmd::FlushAwaitJob { plugin, reply } => {
                 let before = self.await_job.len();
                 self.flush_await_job(&plugin);
                 let _ = reply.send(before - self.await_job.len());
@@ -2580,10 +2577,8 @@ impl Inner {
                         let run = PendingRun {
                             plugin: plugin.clone(),
                             name: task.clone(),
-                            handler: task.clone(),
                             // 排队也要带上这一次的 params（「只跑第 3 个号」排上队之后不能变成第 1 个）
                             params: params.clone().or_else(|| self.tasks[i].params.clone()),
-                            budget_ms: self.tasks[i].budget_ms,
                             source: RunSource::Manual,
                             ready_at: now,
                             enqueued_at: now,
@@ -2601,41 +2596,6 @@ impl Inner {
                     }
                 }
             },
-            Cmd::SpawnOnce {
-                plugin,
-                name,
-                params,
-                budget_ms,
-                at,
-                reply,
-            } => {
-                // 排水期间仍允许**正在运行的那个插件**继续 run_once：这是它当前
-                // 任务的后续步骤（例如 daily 正在给账号逐个排队），拒绝会把在途
-                // 任务本身弄失败。队列会被 drain_view 看见，更新继续等它收尾。
-                let out = if !self.plugins.contains_key(&plugin) {
-                    // 正常不会走到：run_once 只能在插件自己的 handler 里调（那时它一定装着）
-                    Err(format!("插件未加载: {plugin}"))
-                } else {
-                    let now = Local::now().timestamp_millis();
-                    let run = PendingRun {
-                        plugin: plugin.clone(),
-                        name: name.clone(),
-                        handler: name,
-                        params,
-                        budget_ms: budget_ms.clamp(1, max_budget_ms()),
-                        source: RunSource::Once,
-                        ready_at: at.unwrap_or(now),
-                        enqueued_at: now,
-                    };
-                    match self.enqueue(run) {
-                        Ok(position) => Ok(StartOutcome::Queued { position }),
-                        Err(e) => Err(e),
-                    }
-                };
-                let _ = reply.send(out);
-                // 现在就空着的话，立刻开跑（位置 1 = 马上）
-                self.pump(&plugin).await;
-            }
             Cmd::Pending { reply } => {
                 let _ = reply.send(self.pending_view());
             }
@@ -2807,23 +2767,6 @@ impl Inner {
         }
     }
 
-    /// 一次性调用造一条临时任务；重名加 `#n`（插件不用自己保证唯一）。
-    fn add_ephemeral(&mut self, run: &PendingRun) -> usize {
-        let mut name = run.name.clone();
-        while self.find(&run.plugin, &name).is_some() {
-            self.eph_seq += 1;
-            name = format!("{}#{}", run.name, self.eph_seq);
-        }
-        self.tasks.push(Task::ephemeral(
-            run.plugin.clone(),
-            name,
-            run.handler.clone(),
-            run.budget_ms,
-            run.params.clone(),
-        ));
-        self.tasks.len() - 1
-    }
-
     /// 执行位空出来（或到了 `at`）就把队列里的下一条派出去。
     async fn pump(&mut self, plugin: &str) {
         loop {
@@ -2856,8 +2799,6 @@ impl Inner {
                         None
                     }
                 },
-                // 一次性调用：临时造一条任务，跑完就删
-                RunSource::Once => Some(self.add_ephemeral(&run)),
             };
             let Some(i) = idx else {
                 continue;
@@ -2960,7 +2901,6 @@ impl Inner {
                 tripped: t.tripped,
                 trips: t.trips,
                 in_flight: t.in_flight,
-                ephemeral: t.ephemeral,
                 run_started: if t.in_flight { t.run_started } else { None },
                 runs: t.runs,
                 runs_total: 0, // 由 /api/state 用 runs 表聚合后填（见 web.rs）
@@ -3826,7 +3766,10 @@ impl Inner {
                     "任务 {n} 刚才那一拍没跑（面板自己的下一拍是 {beat}，按 cron 早该跑了），现在补跑"
                 ),
             );
-            self.dispatch(i, false, None, None).await;
+            self.tasks[i].last_beat_fired = Some(self.tasks[i].next_fire.timestamp_millis());
+            self.tasks[i].realign(now);
+            self.persist_task(i);
+            self.spawn_child(i, false, None).await;
         }
     }
 
@@ -4023,65 +3966,14 @@ impl Inner {
                 }
             }
         }
-        // 先记「该跑却跑不了」：计划已过点，但上一拍还没收尾（`in_flight`）或插件还在忙。
-        // 这些拍会被跳过 —— 必须说出来，否则用户只会看到「有的整点任务没跑」，无从下手。
-        for i in 0..self.tasks.len() {
-            let t = &self.tasks[i];
-            if t.deleted_at.is_some()
-                || t.lazy
-                || t.pending_adopt
-                || !t.enabled
-                || t.schedule.is_none()
-                || trigger_at(t) > now
-            {
-                continue;
-            }
-            let busy = self
-                .plugins
-                .get(&t.plugin)
-                .map(|l| l.busy)
-                .unwrap_or(true);
-            if !t.in_flight && !busy {
-                continue; // 正常到点，下面按 due 处理
-            }
-            self.tasks[i].behind = self.tasks[i].behind.saturating_add(1);
-            let (p, n, cnt, inflight) = (
-                self.tasks[i].plugin.clone(),
-                self.tasks[i].name.clone(),
-                self.tasks[i].behind,
-                self.tasks[i].in_flight,
-            );
-            if should_note_behind(self.tasks[i].behind_noted, now) {
-                self.tasks[i].behind_noted = Some(now);
-                self.tasks[i].behind = 0;
-                let why = if inflight {
-                    "上一拍还没跑完"
-                } else {
-                    "插件还在处理别的调用"
-                };
-                self.log.emit(
-                    &p,
-                    None,
-                    Level::Warn,
-                    format!(
-                        "任务 {n} 落后：{cnt} 拍该跑没跑（{why}；同时最多 {} 段 JS，任务同时到点时就会排队）",
-                        crate::jsslots::limit()
-                    ),
-                );
-            }
-        }
-
+        // 到点的拍子：**不看运行时**。插件在不在内存、有没有在跑别的任务，都不影响这一拍
+        // 是否发生 —— 它只是决定这个子进程什么时候被拉起来（见 spawn_child / 并发上限）。
         let due: Vec<usize> = self
             .tasks
             .iter()
             .enumerate()
             .filter(|(_, t)| {
-                t.enabled
-                    && !t.pending_adopt
-                    && !t.in_flight
-                    && t.schedule.is_some()
-                    && trigger_at(t) <= now
-                    && self.plugins.get(&t.plugin).is_some_and(|l| !l.busy)
+                t.enabled && !t.pending_adopt && t.schedule.is_some() && trigger_at(t) <= now
             })
             .map(|(i, _)| i)
             .collect();
@@ -4118,13 +4010,17 @@ impl Inner {
                 self.persist_task(i);
                 continue;
             }
-            self.dispatch(i, false, None, None).await;
+            // 并发上限：满了就等这一拍（不丢，只是晚几秒起来）。
+            while self.children.len() >= crate::config::max_concurrent() {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+            // 计划线先走：这一拍「已发生」，无论子进程成败都不再重复触发。
+            self.tasks[i].last_beat_fired = Some(self.tasks[i].next_fire.timestamp_millis());
+            self.tasks[i].realign(now);
+            self.persist_task(i);
+            self.spawn_child(i, false, None).await;
         }
-        // 队列里「到点才允许跑」的（`run_once(at)`）：到点了就把它们放出来。
-        let waiting: Vec<String> = self.pending.keys().cloned().collect();
-        for p in waiting {
-            self.pump(&p).await;
-        }
+        self.pump_oneoff().await;
     }
 
     /// 建 run 记录 → 置 run_id（日志归属）→ 派发。整段在 spawned task 里跑，
@@ -4137,6 +4033,188 @@ impl Inner {
     /// 如果这些都在 spawned 任务里做，回包会把 handler 唤醒到**当前 worker 的 LIFO 槽位**，
     /// 而这个 worker 紧接着被 `while(true){}` 占住 —— handler 也跟着卡住。
     /// 实测：手动点「运行」在 JS 跑完（30s）之后才收到响应，界面看起来像卡死。
+    /// 子进程结束：写结果、推进计划线、喊一声。
+    fn finish_child(&mut self, run_id: i64, exit_code: Option<i32>, killed: bool) {
+        let Some(child) = self.children.remove(&run_id) else {
+            return; // 重复的 Finished（或重启前的旧 id）
+        };
+        let now = Local::now();
+        let ok = exit_code == Some(0);
+        let (status, err) = if ok {
+            ("ok", None)
+        } else if killed {
+            ("error", Some(format!("超过预算被杀（退出码 {:?}）", exit_code)))
+        } else {
+            ("error", Some(format!("子进程退出码 {:?}", exit_code)))
+        };
+        // runs 行由子进程自己回填（它可能比这里先写）；这里只补没写的，避免覆盖真实原因。
+        let (db, log) = (self.db.clone(), self.log.clone());
+        let (st, e) = (status.to_string(), err.clone());
+        let (plugin, task) = (child.plugin.clone(), child.task.clone());
+        {
+            let (p2, db2, log2) = (plugin.clone(), db, log);
+            tokio::spawn(async move {
+                let r = crate::runs::close_if_open(&db2, &log2, run_id, now.timestamp_millis(), &st, e).await;
+                if let Err(err) = r {
+                    log2.emit(&p2, Some(run_id), Level::Error, format!("回写运行记录失败: {err}"));
+                }
+            });
+        }
+        // 记账：这一拍是 ok 还是失败，只影响统计与熔断，不影响计划线（已经走过了）。
+        if let Some(i) = self.find(&plugin, &task) {
+            self.tasks[i].runs += 1;
+            self.tasks[i].last_run = Some(now.timestamp_millis());
+            self.tasks[i].last_error = err.clone();
+            self.tasks[i].last_took_ms = Some(now.timestamp_millis() - child.started);
+            if ok {
+                self.tasks[i].consecutive_failures = 0;
+                self.tasks[i].tripped = false;
+                self.tasks[i].trips = 0;
+            } else {
+                self.tasks[i].consecutive_failures += 1;
+                if self.tasks[i].consecutive_failures >= self.cfg.threshold {
+                    self.tasks[i].tripped = true;
+                    self.tasks[i].trips = self.tasks[i].trips.saturating_add(1);
+                    self.tasks[i].consecutive_failures = 0;
+                }
+            }
+            self.persist_task(i);
+        }
+        let took = (now.timestamp_millis() - child.started) / 1000;
+        self.log.emit(
+            &plugin,
+            Some(run_id),
+            if ok { Level::Info } else { Level::Warn },
+            format!("任务 {task} {}（{took} 秒）", if ok { "完成" } else { "失败" }),
+        );
+    }
+    /// 起一个一次性子进程跑这一拍（见 src/childrun.rs）。
+    ///
+    /// 顺序：先写 runs(pending) → 再 spawn → 记账。写库失败就只喊一声、不动计划线
+    /// （下一拍 \(catch_swallowed_beat\) 会再来一次）。
+    async fn spawn_child(&mut self, idx: usize, manual: bool, params: Option<Json>) {
+        let t = &self.tasks[idx];
+        let (plugin, task, handler, budget, lead) = (
+            t.plugin.clone(),
+            t.name.clone(),
+            t.handler.clone().unwrap_or_else(|| t.name.clone()),
+            t.budget_ms,
+            t.lead_ms,
+        );
+        self.spawn_child_run(plugin, task, handler, budget, manual, params, lead)
+            .await;
+    }
+
+    /// 起一个子进程跑「某插件的某个 handler」——定时任务与 `run_once` 共用这一条路。
+    #[allow(clippy::too_many_arguments)]
+    /// 捡 `oneoff` 表里的请求，一条起一个进程（受 `run.max_concurrent` 限制）。
+    ///
+    /// 由两处驱动：每秒的空闲拍（`Cmd::IdleTick`）与到点派发之后。
+    /// 只靠 fire_due 的话，`run_once` 最坏要等 60 秒才被捡起来 —— 插件的
+    /// 「后续步骤」等不起那么久。
+    async fn pump_oneoff(&mut self) {
+        while self.children.len() < crate::config::max_concurrent() {
+            match take_oneoff(&self.db).await {
+                Ok(Some((id, plugin, handler, params, budget))) => {
+                    self.log.emit(
+                        &plugin,
+                        None,
+                        Level::Debug,
+                        format!("一次性调用 {handler}（请求 #{id}）起一个进程"),
+                    );
+                    self.spawn_child_run(plugin, handler.clone(), handler, budget, false, params, 0)
+                        .await;
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    self.log.emit("panel", None, Level::Error, format!("读一次性调用请求失败: {e}"));
+                    break;
+                }
+            }
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn spawn_child_run(
+        &mut self,
+        plugin: String,
+        task: String,
+        handler: String,
+        budget: u64,
+        manual: bool,
+        params: Option<Json>,
+        lead_ms: u64,
+    ) {
+        // 单测里**不起真进程**：`current_exe()` 那时是测试二进制，起出来只会是一堆噪音。
+        // 真进程由 scripts/check-child-run.sh 端到端覆盖（那里有真二进制）。
+        if cfg!(test) {
+            return;
+        }
+        let started = Local::now().timestamp_millis();
+        let evt = serde_json::json!({
+            "task": task,
+            "plugin": plugin,
+            "manual": manual,
+            "params": params.unwrap_or(Json::Null),
+            "early": false,
+            "lead_ms": lead_ms,
+        });
+        // 先落账：这一拍「已经发生」，之后无论进程怎么死都有记录。
+        let run_id = match crate::runs::open(&self.db, &plugin, &task, started).await {
+            Ok(id) => id,
+            Err(e) => {
+                self.log.emit(&plugin, None, Level::Error, format!("建运行记录失败（这一拍不派发，下一拍会重来）: {e}"));
+                return;
+            }
+        };
+        let child = ChildRun {
+            plugin: plugin.clone(),
+            task: task.clone(),
+            handler: handler.clone(),
+            started,
+        };
+        self.children.insert(run_id, child.clone());
+        let tx = self.tx.clone();
+        let log = self.log.clone();
+        let bin = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("panel"));
+        let evt_text = evt.to_string();
+        tokio::spawn(async move {
+            let mut cmd = tokio::process::Command::new(&bin);
+            cmd.arg("__run")
+                .arg(&child.plugin)
+                .arg(&child.handler)
+                .arg(run_id.to_string())
+                .arg(&evt_text)
+                .env("PANEL_CHILD_TASK", &child.task)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped());
+            let mut spawned = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    log.emit(&child.plugin, Some(run_id), Level::Error, format!("起子进程失败: {e}"));
+                    let _ = tx.send(Cmd::ChildFinished { run_id, exit_code: None, killed: false });
+                    return;
+                }
+            };
+            // 超预算就杀：子进程自己也有 interrupt handler，但那条只在回到解释器循环时才生效。
+            let wait = spawned.wait();
+            let outcome = tokio::select! {
+                status = wait => status.map(|s| s.code()),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(budget)) => {
+                    let _ = spawned.start_kill();
+                    let _ = spawned.wait().await;
+                    Ok::<Option<i32>, std::io::Error>(None)
+                }
+            };
+            let (exit_code, killed) = match outcome {
+                Ok(code) => (code, false),
+                Err(e) => {
+                    log.emit(&child.plugin, Some(run_id), Level::Warn, format!("等子进程失败: {e}"));
+                    (None, false)
+                }
+            };
+            let _ = tx.send(Cmd::ChildFinished { run_id, exit_code, killed });
+        });
+    }
     async fn dispatch(
         &mut self,
         idx: usize,
@@ -4161,17 +4239,24 @@ impl Inner {
                     .unwrap_or(Json::Null),
             )
         };
+        // 定时派发（reply = None，且不是一次性调用）**不看运行时**：它走一次性子进程，
+        // 插件在不在内存都无所谓。
+        //
+        // **定时派发走一次性子进程**，插件在不在内存都无所谓；
+        // 手动派发（人点的、以及从队列里放出来的手动运行）仍在面板进程里跑 ——
+        // 它需要插件已加载，而且用户就盯着那一下的结果。
+        if !manual {
+            self.spawn_child(idx, false, params_override).await;
+            return;
+        }
         let blocked = match self.plugins.get(&plugin_name) {
             None => Some(format!("插件未加载: {plugin_name}")),
             Some(l) if l.busy => Some(format!("{plugin_name} 还有任务在跑，本次跳过")),
             Some(_) => None,
         };
         if let Some(e) = blocked {
-            match reply {
-                Some(r) => {
-                    let _ = r.send(Err(e));
-                }
-                None => self.log.emit(&plugin_name, None, Level::Warn, e),
+            if let Some(r) = reply {
+                let _ = r.send(Err(e));
             }
             return;
         }
@@ -4391,28 +4476,15 @@ impl Inner {
         };
         if let Some(i) = self.find(plugin, task) {
             self.tasks[i].in_flight = false;
-            if self.tasks[i].ephemeral {
-                // 一次性调用：算用时、记账，但**不推进、不熔断、不落库** ——
-                // 它没有「下一拍」，也不该出现在任务页主表里。
-                self.tasks[i].runs += 1;
-                self.tasks[i].last_run = Some(now.timestamp_millis());
-                self.tasks[i].last_error = error.clone();
-                self.tasks[i].last_took_ms = self.tasks[i]
-                    .run_started
-                    .take()
-                    .map(|started| now.timestamp_millis() - started)
-                    .filter(|d| *d >= 0);
-            } else {
-                let manual = self.tasks[i].manual_in_flight;
-                self.tasks[i].manual_in_flight = false;
-                self.tasks[i].advance(
-                    &self.cfg,
-                    now,
-                    if cancelled { None } else { error.clone() },
-                    manual,
-                );
-                self.persist_task(i);
-            }
+            let manual = self.tasks[i].manual_in_flight;
+            self.tasks[i].manual_in_flight = false;
+            self.tasks[i].advance(
+                &self.cfg,
+                now,
+                if cancelled { None } else { error.clone() },
+                manual,
+            );
+            self.persist_task(i);
         }
         if cancelled {
             self.log.emit(
@@ -4436,7 +4508,7 @@ impl Inner {
         // （现场：ServerChan 被灌满）。留痕可查，不打扰。
         let internal = self
             .find(plugin, task)
-            .map(|i| self.tasks[i].ephemeral || self.tasks[i].hidden)
+            .map(|i| self.tasks[i].hidden)
             .unwrap_or(false);
         if let Some(e) = error.as_ref().filter(|_| !cancelled) {
             crate::notify::record_bg(
@@ -4541,16 +4613,6 @@ impl Inner {
                 log.emit("panel", Some(run_id), Level::Warn, format!("收尾运行记录失败: {e}"));
             }
         });
-        // 「跑完自动删」：一次性调用的临时任务到这里就没了（运行记录留着）。
-        if self
-            .find(plugin, task)
-            .map(|i| self.tasks[i].ephemeral)
-            .unwrap_or(false)
-        {
-            if let Some(i) = self.find(plugin, task) {
-                self.tasks.remove(i);
-            }
-        }
     }
 }
 

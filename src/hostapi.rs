@@ -838,18 +838,17 @@ async fn op_set_job_paused(ctx: Ctx<'_>, name: String, paused: bool) -> Result<(
         .map_err(|e| err(&ctx, e))
 }
 
-/// `host.run_once(name, { params?, budget_ms?, at? })` —— 临时跑一次。
+/// `host.run_once(name, { params?, budget_ms?, at? })` —— 让面板**另起一个进程**跑一次。
 ///
-/// 为什么需要它：一个插件只有一个执行位（一个 `AsyncContext`，不能重入），而「8 个账号各跑
-/// 20 分钟」这类活既塞不进一条 cron（错开公式会撞车），也塞不进一次 handler（预算有上限）。
-/// 有了它，**插件自己决定**「生成几条、每条多长、什么时候」，面板负责排队、执行、留运行记录，
-/// 跑完自动删。
+/// 为什么是一行数据库而不是内存队列：调用方现在是一次性子进程（一条任务一个进程），
+/// 它和主进程之间只有这份库。写一行 = 请求一次，主进程每秒捡起来起新进程。
+/// 子进程崩了行还在，主进程重启也还在。
 ///
-/// 语义：**排队**，不是并行 —— 执行位空出来才跑。同名不合并（要几条就是几条），
-/// 返回 `{ ok, state: 'queued', position }`（position=1 表示下一个跑）。
+/// 语义变化（2026-12-03）：以前是「同一个 runtime 里排队」（因为一个插件只有一个执行位），
+/// 现在**真的是并行**——每个请求一个进程，受 `run.max_concurrent` 限制。
+/// 所以「8 个账号各跑 20 分钟」不再是一条接一条，而是能同时跑几个。
 async fn op_run_once(ctx: Ctx<'_>, name: String, opts: Undefined<String>) -> Result<String> {
     let h = host(&ctx)?;
-    let sched = sched_of(&ctx, &h)?;
     let o: Json = match opts.0.as_deref() {
         None | Some("") => Json::Null,
         Some(t) => serde_json::from_str(t)
@@ -865,15 +864,22 @@ async fn op_run_once(ctx: Ctx<'_>, name: String, opts: Undefined<String>) -> Res
         .and_then(Json::as_u64)
         .unwrap_or(crate::scheduler::default_budget_ms());
     let at = o.get("at").and_then(Json::as_i64);
-    let out = sched
-        .spawn_once(&h.plugin, &name, params, budget, at)
-        .await
-        .map_err(|e| err(&ctx, e))?;
-    let mut v = serde_json::to_value(out).unwrap_or(Json::Null);
-    if let Json::Object(ref mut m) = v {
-        m.insert("ok".to_string(), Json::Bool(true));
-    }
-    Ok(v.to_string())
+    let id = crate::scheduler::push_oneoff(
+        &h.db,
+        &h.plugin,
+        &name,
+        params.as_ref(),
+        budget,
+        at,
+    )
+    .await
+    .map_err(|e| err(&ctx, e))?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "state": "queued",
+        "id": id,
+    })
+    .to_string())
 }
 
 async fn op_set_job_summary(ctx: Ctx<'_>, name: String, text: String) -> Result<()> {

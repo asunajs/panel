@@ -1860,7 +1860,7 @@ function renderTasks() {
   // 已删除的任务默认不出现：它们还在库里（墓碑），只是不调度。
   // 一次性调用造出来的临时任务不进主表：它们只活一次运行的时间，
   // 混进来会让人以为插件注册了一堆怪名字的任务。排队的条目单独列在表尾。
-  const visible = state.tasks.filter((t) => (state.showDeleted || !t.deleted) && !t.ephemeral);
+  const visible = state.tasks.filter((t) => state.showDeleted || !t.deleted);
   const pending = state.pending || [];
   const deletedCount = state.tasks.filter((t) => t.deleted).length;
   const rows = sortBy(

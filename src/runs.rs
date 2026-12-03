@@ -113,6 +113,33 @@ pub async fn record_completed(
     .await
 }
 
+/// 只在「还在跑」（`ended_at IS NULL`）时回填结果 —— 不覆盖子进程已经写好的原因。
+///
+/// 为什么要这个：一条任务一个进程时，**子进程和父进程都会写这一行**。
+/// 谁先写谁算，后写的那个不能把真实错误（比如 `Error: boom`）冲成「退出码 1」。
+pub async fn close_if_open(
+    db: &Db,
+    log: &LogHub,
+    run_id: i64,
+    ended_ms: i64,
+    status: &str,
+    error: Option<String>,
+) -> Result<bool, String> {
+    let (s, e) = (status.to_string(), error);
+    let n = db
+        .call(move |c| {
+            c.execute(
+                "UPDATE runs SET ended_at=?1, status=?2, error=?3 WHERE id=?4 AND ended_at IS NULL",
+                rusqlite::params![ended_ms, s, e, run_id],
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await?;
+    if n == 0 {
+        log.emit("panel", Some(run_id), Level::Debug, format!("运行记录 {run_id} 已被子进程写过了"));
+    }
+    Ok(n > 0)
+}
 #[cfg(test)]
 #[path = "runs_tests.rs"]
 mod tests;
