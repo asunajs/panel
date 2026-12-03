@@ -240,6 +240,8 @@ pub const NODE_RUN: &str = include_str!("../tools/runner/run.mjs");
 pub const NODE_HOST: &str = include_str!("../tools/runner/host.mjs");
 pub const NODE_LOADER: &str = include_str!("../tools/runner/loader.mjs");
 pub const NODE_DECLARE: &str = include_str!("../tools/runner/declare.mjs");
+pub const NODE_SYNC_BRIDGE: &str = include_str!("../tools/runner/sync-bridge.mjs");
+pub const NODE_SYNC_WORKER: &str = include_str!("../tools/runner/sync-worker.mjs");
 
 /// 把 runner 脚本落到 `<data>/runner/`，返回目录。内容没变就不动（避免每次启动都写盘）。
 pub fn materialize(data_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
@@ -250,6 +252,8 @@ pub fn materialize(data_dir: &std::path::Path) -> Result<std::path::PathBuf, Str
         ("host.mjs", NODE_HOST),
         ("loader.mjs", NODE_LOADER),
         ("declare.mjs", NODE_DECLARE),
+        ("sync-bridge.mjs", NODE_SYNC_BRIDGE),
+        ("sync-worker.mjs", NODE_SYNC_WORKER),
     ] {
         let p = dir.join(name);
         let stale = std::fs::read_to_string(&p).map(|s| s != body).unwrap_or(true);
@@ -343,4 +347,34 @@ pub fn regs_of(plugin: &str, v: &Value) -> Vec<crate::hostapi::Registration> {
         });
     }
     out
+}
+
+/// \`POST /api/_runner/sqlite\` —— 插件用面板这份库（mcloud 那一族把状态存在这里）。
+///
+/// 同步/异步两个入口在插件侧是不同签名，但落到面板都是「一条 SQL + 绑定参数」，
+/// 所以这里一个端点、\`op\` 区分 query/exec。
+pub async fn sqlite(
+    State(st): State<AppState>,
+    h: HeaderMap,
+    JsonBody(body): JsonBody<Value>,
+) -> Result<Response, ApiError> {
+    let _ctx = ctx_of(&st, &h)?;
+    let op = body.get("op").and_then(Value::as_str).unwrap_or("query");
+    let sql = body.get("sql").and_then(Value::as_str).unwrap_or("").to_string();
+    let params = body.get("params").cloned().unwrap_or(Value::Null);
+    let binds = match crate::hostapi::params_from_json(&params) {
+        Ok(v) => v,
+        Err(e) => {
+            return Err(ApiError::new(axum::http::StatusCode::BAD_REQUEST, "bad_request", e))
+        }
+    };
+    let out = if op == "exec" {
+        crate::hostapi::db_exec(st.db.clone(), sql, binds).await
+    } else {
+        crate::hostapi::db_query(st.db.clone(), sql, binds).await
+    };
+    match out {
+        Ok(text) => Ok(ok(serde_json::from_str(&text).unwrap_or(Value::Null))),
+        Err(e) => Err(ApiError::new(axum::http::StatusCode::BAD_REQUEST, "bad_request", e)),
+    }
 }

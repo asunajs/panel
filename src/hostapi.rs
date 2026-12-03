@@ -527,6 +527,14 @@ fn sql_to_json(v: rusqlite::types::ValueRef<'_>) -> Json {
 }
 
 /// 参数是 JSON 文本（见 [`WRAP`]）。空/`null` 都是「无参数」。
+/// 把 JSON 形式的绑定参数变成 rusqlite 的值（runner 端点也用这一份）。
+pub fn params_from_json(v: &Json) -> std::result::Result<Vec<rusqlite::types::Value>, String> {
+    Ok(match v {
+        Json::Array(a) => a.iter().map(json_to_sql).collect(),
+        Json::Null => vec![],
+        other => vec![json_to_sql(other)],
+    })
+}
 fn params_of(v: Option<String>, ctx: &Ctx<'_>) -> Result<Vec<rusqlite::types::Value>> {
     let Some(text) = v else { return Ok(vec![]) };
     let parsed: Json =

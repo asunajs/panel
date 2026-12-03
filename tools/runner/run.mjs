@@ -9,7 +9,16 @@
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
-import host, { installFetch } from 'panel:host';
+import host, { installFetch, initSyncBridge } from 'panel:host';
+import { createSyncBridge } from './sync-bridge.mjs';
+
+// 同步 API 的桥：worker + Atomics.wait（插件调 host.http_fetch 时才会用到）。
+initSyncBridge(
+  createSyncBridge({
+    base: process.env.PANEL_HOST_URL || 'http://127.0.0.1:8787',
+    token: process.env.PANEL_RUN_TOKEN || '',
+  }),
+);
 
 // 全局 fetch 换成走面板的那一份（代理 / 出站规则 / 重定向上限与 LLRT 一致）
 installFetch();

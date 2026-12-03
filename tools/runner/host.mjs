@@ -11,6 +11,21 @@ const BASE = process.env.PANEL_HOST_URL || 'http://127.0.0.1:8787';
 // 原生 fetch 必须先抓住：installFetch() 之后全局 fetch 变成「走面板」的那份，
 // 而 call() 自己就是靠 HTTP 和面板说话 —— 用全局那个会自己调自己（实测栈溢出）。
 const nativeFetch = globalThis.fetch;
+
+// 同步桥：插件里的同步 API（http_fetch / sqlite_*_sync）要靠它把异步 HTTP 变成阻塞调用。
+// 只有真的用到才起 worker —— 纯异步插件不该付这份开销。
+let syncBridge = null;
+function syncCall(op, payload) {
+  if (syncBridge === null) {
+    // 动态 import 在这里做不到（要同步返回），所以用一个显式的同步 require 兜底：
+    // ESM 里没有 require，改成在模块顶层就 import 好（见文件底的 import 语句）。
+    throw new Error('同步桥没有初始化（runner 内部错误）');
+  }
+  return syncBridge.call(op, payload);
+}
+export function initSyncBridge(bridge) {
+  syncBridge = bridge;
+}
 const TOKEN = process.env.PANEL_RUN_TOKEN || '';
 const RUN_ID = Number(process.env.PANEL_RUN_ID || '-1');
 const PLUGIN = process.env.PANEL_PLUGIN || '';
@@ -123,18 +138,10 @@ export default {
 
   // 同步 API：Node 里做不到「阻塞等 HTTP」而不引入 worker/子进程，
   // 所以先明确报错 —— 宁可插件作者看到这句话，也不要静默给出错误结果。
-  http_fetch: () => {
-    throw new Error(
-      'host.http_fetch（同步 fetch）在 Node 运行时里还不支持：请改用 await host.fetch(...)。' +
-        '如果你的插件必须同步（比如 mcloud 那一族），先把 runtime 设回 llrt。',
-    );
-  },
-  sqlite_query_sync: () => {
-    throw new Error('host.sqlite_query_sync 在 Node 运行时里还不支持：请改用 await host.sqlite_query(...)');
-  },
-  sqlite_exec_sync: () => {
-    throw new Error('host.sqlite_exec_sync 在 Node 运行时里还不支持：请改用 await host.sqlite_exec(...)');
-  },
+  // 同步 fetch：和 host.fetch 同一条出站（代理 / SSRF / 限额），只是阻塞等待。
+  http_fetch: (url, opts) => syncCall('fetch', { url: String(url), opts: opts ?? {} }),
+  sqlite_query_sync: (sql, params) => syncCall('sqlite', { op: 'query', sql: String(sql), params: params ?? null }),
+  sqlite_exec_sync: (sql, params) => syncCall('sqlite', { op: 'exec', sql: String(sql), params: params ?? null }),
 
   ws_open: () => {
     throw new Error('host.ws_open 在 Node 运行时里还不支持（LLRT 侧由面板代管连接）');

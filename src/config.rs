@@ -538,11 +538,16 @@ pub fn max_concurrent() -> usize {
 /// 为什么默认 node：插件就是普通 node 脚本，用户拿到的生态、报错、调试体验都更好；
 /// LLRT 留着是为了「机器上没有 node」的场景（单文件二进制、小内存盒子）。
 /// 两种运行时走同一条契约（argv + 环境变量 + 退出码 + 日志），插件代码不用改。
+/// 默认运行时：**llrt**。
+///
+/// 为什么不默认 node：面板发出去是一个单文件二进制，用户机器上不一定有 node；
+/// 而且换运行时是行为变更，必须由用户显式开（`plugins.runtime = "node"`），
+/// 不能因为升级就悄悄换掉。
 pub fn plugin_runtime() -> String {
-    std::env::var("PANEL_PLUGIN_RUNTIME").unwrap_or_else(|_| "node".to_string())
+    std::env::var("PANEL_PLUGIN_RUNTIME").unwrap_or_else(|_| "llrt".to_string())
 }
 
-/// 某个插件用哪个运行时：`plugins.runtime`（默认 node）
+/// 某个插件用哪个运行时：`plugins.runtime`（默认 llrt，显式写 node 才走 node runner）
 /// 与 `plugins.runtime_llrt`（强制走 llrt 的插件名单）。
 ///
 /// 为什么要有例外名单：同步 API（`http_fetch` / `sqlite_*_sync`）在 Node 里还没做桥，
