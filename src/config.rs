@@ -564,3 +564,19 @@ pub fn runtime_for(plugin: &str, cfg: &serde_json::Value) -> String {
         .map(str::to_string)
         .unwrap_or_else(plugin_runtime)
 }
+
+/// node 可执行文件在哪（`plugins.node_bin`）。
+///
+/// 为什么需要配置：面板常由 launchd/systemd 拉起，PATH 是**最小集合** —— 用户 shell 里
+/// 有的 node（volta / nvm / homebrew）它看不见，表现就是「起声明进程失败: No such file」。
+/// 所以：配置 > 环境变量 > PATH 里的 `node`。
+pub fn node_bin(cfg: &serde_json::Value) -> String {
+    cfg.get("plugins")
+        .and_then(|p| p.get("node_bin"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| std::env::var("PANEL_NODE_BIN").ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| "node".to_string())
+}

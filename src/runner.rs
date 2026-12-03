@@ -277,9 +277,8 @@ pub async fn declare(
         c
     } else {
         let dir = materialize(data_dir)?;
-        let mut c = tokio::process::Command::new(
-            std::env::var("PANEL_NODE_BIN").unwrap_or_else(|_| "node".to_string()),
-        );
+        let cfg_text = crate::config::load(data_dir).unwrap_or(Value::Null);
+        let mut c = tokio::process::Command::new(crate::config::node_bin(&cfg_text));
         c.arg("--import").arg(dir.join("loader.mjs")).arg(dir.join("declare.mjs")).arg(plugin);
         c
     };
@@ -292,7 +291,7 @@ pub async fn declare(
     let out = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
         .await
         .map_err(|_| format!("插件 {plugin} 的声明超时（60 秒）"))?
-        .map_err(|e| format!("起声明进程失败: {e}"))?;
+        .map_err(|e| format!("起声明进程失败（{e}）：如果 node 不在面板的 PATH 里，在设置里填 plugins.node_bin（例如 /usr/local/bin/node）"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("插件 {plugin} 声明失败: {}", err.trim().chars().take(400).collect::<String>()));

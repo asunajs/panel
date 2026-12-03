@@ -4251,9 +4251,7 @@ impl Inner {
             // 两个运行时的命令形状不同，但契约一样：argv + env + 退出码。
             let mut cmd = match (&node_dir, &token) {
                 (Some(dir), Some(tok)) => {
-                    let mut c = tokio::process::Command::new(
-                        std::env::var("PANEL_NODE_BIN").unwrap_or_else(|_| "node".to_string()),
-                    );
+                    let mut c = tokio::process::Command::new(crate::config::node_bin(&cfg_json));
                     c.arg("--import")
                         .arg(dir.join("loader.mjs"))
                         .arg(dir.join("run.mjs"))
