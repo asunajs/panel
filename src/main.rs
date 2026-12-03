@@ -629,7 +629,11 @@ async fn load_all(
         // 这就是运行时分离的最后一步：面板进程里再也没有插件 runtime，
         // 也就没有 busy / 排队 / 空闲卸载那一整套。声明失败就退回 llrt 加载路径
         // （老插件、或用了 node 里没有的 API 的插件，不至于直接消失）。
-        let runtime = crate::config::plugin_runtime();
+        let runtime = {
+            let text = cfg.snapshot();
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            crate::config::runtime_for(&name, &v)
+        };
         if runtime != "llrt" {
             let adopt = !known.contains_key(&name);
             let data_dir = crate::resolve_dir("PANEL_DATA_DIR", "data");

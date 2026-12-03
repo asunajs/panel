@@ -541,3 +541,26 @@ pub fn max_concurrent() -> usize {
 pub fn plugin_runtime() -> String {
     std::env::var("PANEL_PLUGIN_RUNTIME").unwrap_or_else(|_| "node".to_string())
 }
+
+/// 某个插件用哪个运行时：`plugins.runtime`（默认 node）
+/// 与 `plugins.runtime_llrt`（强制走 llrt 的插件名单）。
+///
+/// 为什么要有例外名单：同步 API（`http_fetch` / `sqlite_*_sync`）在 Node 里还没做桥，
+/// 用它们的插件（cmcc / mgmusic）必须留在 llrt —— 这不是「兼容垫片」，
+/// 是**能力差异**，得能逐个插件表达。
+pub fn runtime_for(plugin: &str, cfg: &serde_json::Value) -> String {
+    let list = cfg
+        .get("plugins")
+        .and_then(|p| p.get("runtime_llrt"))
+        .and_then(serde_json::Value::as_array);
+    if let Some(items) = list {
+        if items.iter().any(|x| x.as_str() == Some(plugin)) {
+            return "llrt".to_string();
+        }
+    }
+    cfg.get("plugins")
+        .and_then(|p| p.get("runtime"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(plugin_runtime)
+}

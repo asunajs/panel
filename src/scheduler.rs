@@ -4218,7 +4218,11 @@ impl Inner {
             }
         };
         // 选运行时：node（默认）走 runner 脚本，llrt 走面板自己（__run）。
-        let runtime = crate::config::plugin_runtime();
+        // 每个插件可以单独指定运行时（`plugins.runtime_llrt` 名单）：同步 API 在 Node
+        // 里还没桥，用它的插件必须留 llrt。
+        let cfg_text = self.config.snapshot();
+        let cfg_json: Json = serde_json::from_str(&cfg_text).unwrap_or(Json::Null);
+        let runtime = crate::config::runtime_for(&plugin, &cfg_json);
         let node_dir = if runtime == "llrt" {
             None
         } else {
