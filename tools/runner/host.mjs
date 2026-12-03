@@ -143,18 +143,12 @@ export default {
   sqlite_query_sync: (sql, params) => syncCall('sqlite', { op: 'query', sql: String(sql), params: params ?? null }),
   sqlite_exec_sync: (sql, params) => syncCall('sqlite', { op: 'exec', sql: String(sql), params: params ?? null }),
 
-  ws_open: () => {
-    throw new Error('host.ws_open 在 Node 运行时里还不支持（LLRT 侧由面板代管连接）');
-  },
-  ws_send: () => {
-    throw new Error('host.ws_send 在 Node 运行时里还不支持');
-  },
-  ws_recv: () => {
-    throw new Error('host.ws_recv 在 Node 运行时里还不支持');
-  },
-  ws_close: () => {
-    throw new Error('host.ws_close 在 Node 运行时里还不支持');
-  },
+  // WebSocket：连接由**面板**代管（插件进程一次性的，跑完就退；弹幕要跨多次运行）。
+  // 插件侧仍是同步 API，所以走同步桥。
+  ws_open: (url, opts) => syncCall('ws_open', { url: String(url), opts: opts ?? {} }),
+  ws_send: (id, text) => syncCall('ws_send', { id: Number(id), text: String(text) }),
+  ws_recv: (id, ms) => syncCall('ws_recv', { id: Number(id), timeout_ms: ms ?? null }),
+  ws_close: (id) => syncCall('ws_close', { id: Number(id) }),
 
   __run_id: RUN_ID,
   __plugin: PLUGIN,

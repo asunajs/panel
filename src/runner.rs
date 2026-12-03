@@ -349,10 +349,10 @@ pub fn regs_of(plugin: &str, v: &Value) -> Vec<crate::hostapi::Registration> {
     out
 }
 
-/// \`POST /api/_runner/sqlite\` —— 插件用面板这份库（mcloud 那一族把状态存在这里）。
+/// `POST /api/_runner/sqlite` —— 插件用面板这份库（mcloud 那一族把状态存在这里）。
 ///
 /// 同步/异步两个入口在插件侧是不同签名，但落到面板都是「一条 SQL + 绑定参数」，
-/// 所以这里一个端点、\`op\` 区分 query/exec。
+/// 所以这里一个端点、`op` 区分 query/exec。
 pub async fn sqlite(
     State(st): State<AppState>,
     h: HeaderMap,
@@ -377,4 +377,63 @@ pub async fn sqlite(
         Ok(text) => Ok(ok(serde_json::from_str(&text).unwrap_or(Value::Null))),
         Err(e) => Err(ApiError::new(axum::http::StatusCode::BAD_REQUEST, "bad_request", e)),
     }
+}
+
+/// `POST /api/_runner/ws_open` —— 面板代管 WebSocket 连接（插件侧是同步 API）。
+///
+/// 为什么连接在面板侧而不是插件进程里：插件进程是一次性的，跑完就退；弹幕这种要跨多次
+/// 运行活着的连接只能由面板持有。`wsclient` 本来就是干这个的（LLRT 侧同一份实现）。
+pub async fn ws_open(
+    State(st): State<AppState>,
+    h: HeaderMap,
+    JsonBody(body): JsonBody<Value>,
+) -> Result<Response, ApiError> {
+    let _ctx = ctx_of(&st, &h)?;
+    let url = body.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+    let opts = body.get("opts").cloned().unwrap_or(Value::Null);
+    let id = crate::wsclient::open(&url, &opts)
+        .await
+        .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "ws_error", e))?;
+    Ok(ok(json!(id)))
+}
+
+pub async fn ws_send(
+    State(st): State<AppState>,
+    h: HeaderMap,
+    JsonBody(body): JsonBody<Value>,
+) -> Result<Response, ApiError> {
+    let _ctx = ctx_of(&st, &h)?;
+    let id = body.get("id").and_then(Value::as_i64).unwrap_or(-1);
+    let text = body.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+    crate::wsclient::send(id, text)
+        .await
+        .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "ws_error", e))?;
+    Ok(ok(Value::Null))
+}
+
+pub async fn ws_recv(
+    State(st): State<AppState>,
+    h: HeaderMap,
+    JsonBody(body): JsonBody<Value>,
+) -> Result<Response, ApiError> {
+    let _ctx = ctx_of(&st, &h)?;
+    let id = body.get("id").and_then(Value::as_i64).unwrap_or(-1);
+    let ms = body.get("timeout_ms").and_then(Value::as_u64);
+    let frame = crate::wsclient::recv(id, ms)
+        .await
+        .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "ws_error", e))?;
+    Ok(ok(frame))
+}
+
+pub async fn ws_close(
+    State(st): State<AppState>,
+    h: HeaderMap,
+    JsonBody(body): JsonBody<Value>,
+) -> Result<Response, ApiError> {
+    let _ctx = ctx_of(&st, &h)?;
+    let id = body.get("id").and_then(Value::as_i64).unwrap_or(-1);
+    crate::wsclient::close(id)
+        .await
+        .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "ws_error", e))?;
+    Ok(ok(Value::Null))
 }
