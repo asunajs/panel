@@ -532,3 +532,12 @@ pub fn max_concurrent() -> usize {
             .unwrap_or(DEFAULT_MAX_CONCURRENT),
     )
 }
+
+/// 插件跑在哪个运行时里（`plugins.runtime`）：`node`（默认）或 `llrt`。
+///
+/// 为什么默认 node：插件就是普通 node 脚本，用户拿到的生态、报错、调试体验都更好；
+/// LLRT 留着是为了「机器上没有 node」的场景（单文件二进制、小内存盒子）。
+/// 两种运行时走同一条契约（argv + 环境变量 + 退出码 + 日志），插件代码不用改。
+pub fn plugin_runtime() -> String {
+    std::env::var("PANEL_PLUGIN_RUNTIME").unwrap_or_else(|_| "node".to_string())
+}

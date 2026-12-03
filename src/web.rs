@@ -125,6 +125,8 @@ pub struct AppState {
     /// 为什么要有：加载失败既不在 `plugins`（没跑起来）也不在 `disabled`（库里没禁用），
     /// 界面就会**静默少一个插件**，只有翻日志才知道。启动加载和「启用」失败都写这里。
     pub load_errors: LoadErrors,
+    /// 子进程回调用的一次性令牌表（见 crate::runner）。
+    pub runner_tokens: crate::runner::Tokens,
     /// 鉴权凭据。`None` = 没配令牌（那种部署必须只绑回环，main.rs 负责强制）。
     /// 这里**没有明文**：磁盘上只有盐 + PBKDF2 哈希，见 `crate::auth`。
     /// 令牌材料：**可热替换**。
@@ -269,7 +271,7 @@ pub struct ApiError {
 pub struct ErrorDetail(pub String);
 
 impl ApiError {
-    fn new(status: StatusCode, code: &'static str, public_msg: impl Into<String>) -> Self {
+    pub(crate) fn new(status: StatusCode, code: &'static str, public_msg: impl Into<String>) -> Self {
         Self {
             status,
             code,
@@ -280,21 +282,21 @@ impl ApiError {
         }
     }
 
-    fn with_detail(mut self, d: impl Into<String>) -> Self {
+    pub(crate) fn with_detail(mut self, d: impl Into<String>) -> Self {
         self.detail = Some(d.into());
         self
     }
 
-    fn unauthorized(msg: impl Into<String>) -> Self {
+    pub(crate) fn unauthorized(msg: impl Into<String>) -> Self {
         Self::new(StatusCode::UNAUTHORIZED, "unauthorized", msg)
     }
 
-    fn not_found(msg: impl Into<String>) -> Self {
+    pub(crate) fn not_found(msg: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", msg)
     }
 
     /// 502：插件没响应 / 通道满了。上游的错在 detail 里，对外只说「没响应」。
-    fn bad_gateway(msg: impl Into<String>) -> Self {
+    pub(crate) fn bad_gateway(msg: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_GATEWAY, "plugin_busy", "插件没有响应。").with_detail(msg)
     }
 }
@@ -705,6 +707,20 @@ pub fn router(st: AppState) -> Router {
         .route("/api/alerts", get(api_alerts))
         .route("/api/alerts/clear", post(api_alerts_clear))
         .route("/api/export.csv", get(api_export_csv))
+        // runner（子进程）回调用：只认 x-runner-token，不认面板登录令牌。
+        .route("/api/_runner/log", post(crate::runner::log))
+        .route("/api/_runner/fetch", post(crate::runner::fetch))
+        .route("/api/_runner/config", post(crate::runner::config))
+        .route("/api/_runner/self_config", post(crate::runner::self_config))
+        .route("/api/_runner/plugin_data_dir", post(crate::runner::plugin_data_dir))
+        .route("/api/_runner/panel_version", post(crate::runner::panel_version))
+        .route("/api/_runner/panel_at_least", post(crate::runner::panel_at_least))
+        .route("/api/_runner/run_once", post(crate::runner::run_once))
+        .route("/api/_runner/job", post(crate::runner::job))
+        .route("/api/_runner/register_cron", post(crate::runner::register))
+        .route("/api/_runner/register_handler", post(crate::runner::register))
+        .route("/api/_runner/register_web", post(crate::runner::register))
+        .route("/api/_runner/sidebar", post(crate::runner::register))
         .route("/api/runs", get(api_runs))
         .route("/api/runs/plugins", get(api_run_plugins))
         .route("/api/runs/{id}", get(api_run_one))
@@ -1454,6 +1470,11 @@ async fn require_token(
     req: Request<Body>,
     next: Next,
 ) -> Response {
+    // `/api/_runner/*` 有自己的凭据（x-runner-token，只对一次运行有效），不走面板令牌：
+    // 子进程手里不该有用户的登录令牌。端点内部会校验令牌并绑死「插件 + run_id」。
+    if req.uri().path().starts_with("/api/_runner/") {
+        return next.run(req).await;
+    }
     let Some(auth) = st.auth() else {
         // 无鉴权时唯一的边界是 Host 头：浏览器发起的 DNS rebinding 会把 Host 设成
         // 攻击者域名而连到 127.0.0.1，`x-panel: 1` 在同源下随便加，挡不住它。

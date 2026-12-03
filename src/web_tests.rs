@@ -30,6 +30,7 @@ async fn setup() -> (Router, Db) {
         data_dir: PathBuf::from("data"),
         config: crate::config_store::ConfigStore::new(&json!({})),
         limits: std::sync::Arc::new(crate::ratelimit::Limits::new()),
+        runner_tokens: crate::runner::global(),
         load_errors: Default::default(),
         auth: std::sync::Arc::new(std::sync::RwLock::new(None)),
         ui: std::sync::Arc::new(crate::web::UiAssets::new(None)),
@@ -88,6 +89,7 @@ async fn setup_authed() -> Router {
         data_dir: PathBuf::from("data"),
         config: store,
         limits: std::sync::Arc::new(crate::ratelimit::Limits::new()),
+        runner_tokens: crate::runner::global(),
         load_errors: Default::default(),
         auth: std::sync::Arc::new(std::sync::RwLock::new(Some(Arc::new(crate::auth::Auth::derive("s3cret"))))),
         ui: std::sync::Arc::new(crate::web::UiAssets::new(None)),
@@ -312,6 +314,7 @@ async fn token_gates_the_api_but_not_the_assets() {
         config: store,
         // 真实部署里这里是 auth.json 派生出来的凭据；测试里直接派生一份同样的。
         limits: std::sync::Arc::new(crate::ratelimit::Limits::new()),
+        runner_tokens: crate::runner::global(),
         load_errors: Default::default(),
         auth: std::sync::Arc::new(std::sync::RwLock::new(Some(Arc::new(crate::auth::Auth::derive("s3cret"))))),
         ui: std::sync::Arc::new(crate::web::UiAssets::new(None)),
@@ -378,6 +381,7 @@ async fn a_rebinding_host_is_rejected_when_there_is_no_token() {
         data_dir: PathBuf::from("data"),
         config: store,
         limits: std::sync::Arc::new(crate::ratelimit::Limits::new()),
+        runner_tokens: crate::runner::global(),
         load_errors: Default::default(),
         auth: std::sync::Arc::new(std::sync::RwLock::new(Some(Arc::new(crate::auth::Auth::derive("s3cret"))))),
         ui: std::sync::Arc::new(crate::web::UiAssets::new(None)),
@@ -480,6 +484,7 @@ async fn setup_core_auth(
         data_dir: data.clone(),
         config: store.clone(),
         limits: std::sync::Arc::new(crate::ratelimit::Limits::new()),
+        runner_tokens: crate::runner::global(),
         load_errors: Default::default(),
         auth: std::sync::Arc::new(std::sync::RwLock::new(
             token.map(|t| Arc::new(crate::auth::Auth::derive(t))),
@@ -514,6 +519,7 @@ async fn setup_graceful(tag: &str) -> (Router, AppState, PathBuf) {
         data_dir: data.clone(),
         config: store,
         limits: std::sync::Arc::new(crate::ratelimit::Limits::new()),
+        runner_tokens: crate::runner::global(),
         load_errors: Default::default(),
         auth: std::sync::Arc::new(std::sync::RwLock::new(None)),
         ui: std::sync::Arc::new(crate::web::UiAssets::new(None)),
@@ -4743,6 +4749,35 @@ async fn info_notification_is_logged_as_info_not_warn() {
 /// - auth/token：改口令，handler 里要**旧口令**（PBKDF2 验过才动），没设过令牌直接拒。
 const PUBLIC_API: &[&str] = &["/api/login", "/api/logout", "/api/setup", "/api/auth/token"];
 
+/// runner 回调面（`/api/_runner/*`）不用面板令牌，但**必须**要 x-runner-token：
+/// 没有令牌 / 令牌无效一律 401 —— 子进程手里不该有用户的登录令牌。
+#[tokio::test]
+async fn runner_routes_need_their_own_token() {
+    let (app, _plugins, _data, _store, _db) = setup_core_auth("runner-token", Some("s3cret")).await;
+    for path in [
+        "/api/_runner/log",
+        "/api/_runner/fetch",
+        "/api/_runner/config",
+        "/api/_runner/run_once",
+        "/api/_runner/job",
+    ] {
+        let req = Request::post(path)
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        let (status, body) = send(&app, req).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} 没令牌却放行了: {body}");
+    }
+    // 带一个伪造的令牌也不行
+    let req = Request::post("/api/_runner/log")
+        .header("content-type", "application/json")
+        .header("x-runner-token", "deadbeef")
+        .body(Body::from("{}"))
+        .unwrap();
+    let (status, _) = send(&app, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
 #[tokio::test]
 async fn every_api_route_requires_a_token() {
     let (app, _plugins, _data, _store, _db) = setup_core_auth("auth-all", Some("s3cret")).await;
@@ -4754,6 +4789,11 @@ async fn every_api_route_requires_a_token() {
         };
         let Some(end) = rest.find('"') else { continue };
         let path = &rest[..end];
+        // `/api/_runner/*` 是子进程回调面，凭据是 x-runner-token（只对一次运行有效），
+        // 不走面板令牌 —— 它由下面单独那条用例盯着。
+        if path.starts_with("/api/_runner/") {
+            continue;
+        }
         if path.starts_with("/api/") && !paths.iter().any(|p| p == path) {
             paths.push(path.to_string());
         }
@@ -5167,6 +5207,7 @@ async fn files_app(
         data_dir: data,
         config: store,
         limits: std::sync::Arc::new(crate::ratelimit::Limits::new()),
+        runner_tokens: crate::runner::global(),
         load_errors: Default::default(),
         auth: std::sync::Arc::new(std::sync::RwLock::new(None)),
         ui: std::sync::Arc::new(crate::web::UiAssets::new(None)),
@@ -5400,6 +5441,7 @@ async fn data_app(
         data_dir: data,
         config: store,
         limits: std::sync::Arc::new(crate::ratelimit::Limits::new()),
+        runner_tokens: crate::runner::global(),
         load_errors: Default::default(),
         auth: std::sync::Arc::new(std::sync::RwLock::new(None)),
         ui: std::sync::Arc::new(crate::web::UiAssets::new(None)),

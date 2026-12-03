@@ -42,6 +42,7 @@ pub fn plugin_group(name: &str) -> String {
     name.split(['-', '_']).next().unwrap_or(name).to_string()
 }
 mod retention;
+mod runner;
 mod runs;
 mod panelversion;
 mod platform;
@@ -190,6 +191,11 @@ async fn main() -> Result<(), String> {
     let addr: SocketAddr = bind
         .parse()
         .map_err(|e| format!("PANEL_BIND 不是合法的地址: {bind} ({e})"))?;
+    // 子进程（node runner）回调面板要用它：端口可能是动态的，不能靠默认 8787 猜。
+    if std::env::var_os("PANEL_HOST_URL").is_none() {
+        let host = if addr.ip().is_unspecified() { "127.0.0.1".to_string() } else { addr.ip().to_string() };
+        std::env::set_var("PANEL_HOST_URL", format!("http://{host}:{}", addr.port()));
+    }
     // 没有凭据就只准绑回环 —— 否则局域网里任何人都能派发任务、读日志。
     if provisioned.auth.is_none() && !addr.ip().is_loopback() {
         return Err(format!(
@@ -395,6 +401,7 @@ async fn main() -> Result<(), String> {
         log.emit("panel", None, Level::Warn, msg);
     }
     let st = web::AppState {
+        runner_tokens: crate::runner::global(),
         limits: std::sync::Arc::new(crate::ratelimit::Limits::new()),
         db,
         log: log.clone(),

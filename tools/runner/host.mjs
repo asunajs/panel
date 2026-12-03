@@ -1,0 +1,209 @@
+// `panel:host` 的 **Node 实现** —— 和 LLRT 那份（src/hostapi.rs 的 WRAP）同一个形状。
+//
+// 每个 op 都映射成对面板的一次 HTTP 调用（面板侧见 src/runner.rs）。为什么走 HTTP 而不是
+// 直连 sqlite/文件：面板已经在这些 op 上做了脱敏、限额、SSRF、镜像、串行落库，插件绕过它
+// 就等于把那些保证丢掉一半。
+//
+// 令牌：父进程起 runner 时给 PANEL_RUN_TOKEN（只对这一次运行有效），
+// 面板校验「令牌 ↔ 插件 ↔ run_id」三者一致。
+
+const BASE = process.env.PANEL_HOST_URL || 'http://127.0.0.1:8787';
+// 原生 fetch 必须先抓住：installFetch() 之后全局 fetch 变成「走面板」的那份，
+// 而 call() 自己就是靠 HTTP 和面板说话 —— 用全局那个会自己调自己（实测栈溢出）。
+const nativeFetch = globalThis.fetch;
+const TOKEN = process.env.PANEL_RUN_TOKEN || '';
+const RUN_ID = Number(process.env.PANEL_RUN_ID || '-1');
+const PLUGIN = process.env.PANEL_PLUGIN || '';
+
+async function call(op, payload) {
+  const r = await nativeFetch(BASE + '/api/_runner/' + op, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-runner-token': TOKEN },
+    body: JSON.stringify(payload ?? {}),
+  });
+  const text = await r.text();
+  let v;
+  try {
+    v = text ? JSON.parse(text) : null;
+  } catch {
+    throw new Error(`面板返回的不是 JSON（${r.status}）：${text.slice(0, 200)}`);
+  }
+  if (!r.ok || (v && v.ok === false)) {
+    throw new Error((v && (v.error || v.detail)) || `面板拒绝了 ${op}（${r.status}）`);
+  }
+  return v && Object.prototype.hasOwnProperty.call(v, 'value') ? v.value : v;
+}
+
+const json = (v) => (v === undefined ? undefined : JSON.stringify(v));
+const parse = (s) => (s === undefined || s === null || s === '' ? null : JSON.parse(s));
+
+// 日志：本地排队 + 批量发，避免每条日志一次 HTTP（一次任务可能打几百行）。
+// 进程退出前必须 flush —— run.mjs 的 finally 会 await host.__flush()。
+const logQueue = [];
+let flushing = null;
+function enqueueLog(level, message) {
+  logQueue.push({ level, message: String(message) });
+  if (logQueue.length >= 32) void flushLogs();
+}
+async function flushLogs() {
+  if (flushing) return flushing;
+  if (logQueue.length === 0) return;
+  const batch = logQueue.splice(0, logQueue.length);
+  flushing = call('log', { lines: batch })
+    .catch(() => {})
+    .finally(() => {
+      flushing = null;
+    });
+  return flushing;
+}
+
+const logFn = (level) => (message) => enqueueLog(level, message);
+
+export default {
+  // 注意：`host.log(level, message)` 是两个参数（和 LLRT 那份一致），
+  // 而 debug/info/warn/error 是单参数。写错的话日志正文会变成 'info'。
+  log: (level, message) => enqueueLog(String(level || 'info'), message),
+  debug: logFn('debug'),
+  info: logFn('info'),
+  warn: logFn('warn'),
+  error: logFn('error'),
+  __flush: async () => {
+    await flushLogs();
+    while (flushing) await flushing;
+  },
+
+  // 通知：Node 侧先只落一条日志（面板的 notify 通道要额外接一层，见 docs/plugins.md）。
+  notify: async (title, body) => enqueueLog('info', '通知: ' + String(title) + (body === undefined ? '' : ' — ' + String(body))),
+  sleep: (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0))),
+
+  // 注册类：只有 __declare 模式有意义（run 模式下注册会被丢弃，cron 归面板）。
+  register_cron: async (name, cron, budget_ms, opts) => call('register_cron', { name: String(name), cron: String(cron), budget_ms: budget_ms ?? null, opts: opts ?? null }),
+  register_handler: async (name, fn, budget_ms, opts) => {
+    globalThis.__handlers[String(name)] = fn;
+    return call('register_handler', { name: String(name), budget_ms: budget_ms ?? null, opts: opts ?? null });
+  },
+  register_web: (v) => call('register_web', { value: v ?? null }),
+  sidebar: (v) => call('sidebar', { value: typeof v === 'string' ? { title: v } : (v ?? {}) }),
+
+  set_job_paused: (name, paused) => call('job', { op: 'paused', name: String(name), value: !!paused }),
+  set_job_summary: (name, text) => call('job', { op: 'summary', name: String(name), value: String(text ?? '') }),
+  set_job_blockers: (name, list) => call('job', { op: 'blockers', name: String(name), value: list ?? [] }),
+  set_job_schedule: (name, opts) => call('job', { op: 'schedule', name: String(name), value: opts ?? {} }),
+
+  run_once: (name, opts) => call('run_once', { name: String(name), opts: opts ?? {} }),
+  smtp_send: (opts) => call('smtp_send', { opts: opts ?? {} }),
+
+  panel_version: () => call('panel_version'),
+  panel_at_least: (v) => call('panel_at_least', { version: String(v) }),
+  config: () => call('config'),
+  self_config: () => call('self_config'),
+  plugin_dir: () => process.env.PANEL_PLUGIN_ROOT || null,
+  plugin_data_dir: () => call('plugin_data_dir'),
+
+  fetch: (url, opts) => call('fetch', { url: String(url), opts: opts ?? {} }),
+
+  // 同步 API：Node 里做不到「阻塞等 HTTP」而不引入 worker/子进程，
+  // 所以先明确报错 —— 宁可插件作者看到这句话，也不要静默给出错误结果。
+  http_fetch: () => {
+    throw new Error(
+      'host.http_fetch（同步 fetch）在 Node 运行时里还不支持：请改用 await host.fetch(...)。' +
+        '如果你的插件必须同步（比如 mcloud 那一族），先把 runtime 设回 llrt。',
+    );
+  },
+  sqlite_query_sync: () => {
+    throw new Error('host.sqlite_query_sync 在 Node 运行时里还不支持：请改用 await host.sqlite_query(...)');
+  },
+  sqlite_exec_sync: () => {
+    throw new Error('host.sqlite_exec_sync 在 Node 运行时里还不支持：请改用 await host.sqlite_exec(...)');
+  },
+
+  ws_open: () => {
+    throw new Error('host.ws_open 在 Node 运行时里还不支持（LLRT 侧由面板代管连接）');
+  },
+  ws_send: () => {
+    throw new Error('host.ws_send 在 Node 运行时里还不支持');
+  },
+  ws_recv: () => {
+    throw new Error('host.ws_recv 在 Node 运行时里还不支持');
+  },
+  ws_close: () => {
+    throw new Error('host.ws_close 在 Node 运行时里还不支持');
+  },
+
+  __run_id: RUN_ID,
+  __plugin: PLUGIN,
+  __parse: parse,
+  __json: json,
+};
+
+// 把全局 fetch 换成「走面板」的那一份。
+//
+// 为什么必须换：Node 原生 fetch **不读**面板的 net.proxy，也不受面板的出站规则约束。
+// 不换的话，同一个插件在 node 上和在 llrt 上行为不一样（有代理的机器上 node 全废）。
+// 换掉之后两边语义一致：同样的超时、同样的重定向上限、同样走面板的出口。
+//
+// 已知差异（写进文档，不假装一致）：响应是一次性读入内存，没有 res.body 流。
+export function installFetch() {
+  const b64ToBytes = (b64) => {
+    const bin = atob(b64 || '');
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+    return out;
+  };
+  globalThis.fetch = async (input, init) => {
+    let url = input;
+    let i = init || {};
+    if (input && typeof input === 'object' && typeof input.url === 'string') {
+      i = Object.assign({ method: input.method, headers: input.headers }, i);
+      url = input.url;
+    }
+    if (typeof url !== 'string') throw new TypeError('fetch: 第一个参数要是 URL 字符串或 Request');
+    const o = {};
+    if (i.method !== undefined) o.method = String(i.method);
+    if (i.headers !== undefined) {
+      const h = i.headers;
+      if (h && typeof h.entries === 'function') {
+        o.headers = {};
+        for (const [k, v] of h.entries()) o.headers[k] = String(v);
+      } else {
+        o.headers = h;
+      }
+    }
+    const body = i.body;
+    if (body !== undefined && body !== null) {
+      if (typeof body === 'string') {
+        o.body = body;
+      } else if (body instanceof URLSearchParams) {
+        // 和浏览器一致：补默认 content-type（不补的话服务端按纯文本读，解析失败）
+        o.body = body.toString();
+        o.headers = Object.assign({}, o.headers || {});
+        if (!Object.keys(o.headers).some((k) => k.toLowerCase() === 'content-type')) {
+          o.headers['content-type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+        }
+      } else if (body instanceof ArrayBuffer) {
+        o.body_base64 = Buffer.from(new Uint8Array(body)).toString('base64');
+      } else if (ArrayBuffer.isView(body)) {
+        o.body_base64 = Buffer.from(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)).toString('base64');
+      } else if (typeof body.arrayBuffer === 'function') {
+        // Blob / File
+        o.body_base64 = Buffer.from(new Uint8Array(await body.arrayBuffer())).toString('base64');
+        if (body.type) {
+          o.headers = Object.assign({}, o.headers || {});
+          if (!Object.keys(o.headers).some((k) => k.toLowerCase() === 'content-type')) o.headers['content-type'] = body.type;
+        }
+      } else if (typeof FormData !== 'undefined' && body instanceof FormData) {
+        // 明确报错，不要静默发出 "[object FormData]"。要发 multipart 就自己拼。
+        throw new TypeError('fetch: 面板的 fetch 不支持 FormData 请求体（会变成无效包）。请自己拼 multipart 或改用 URLSearchParams');
+      } else {
+        o.body = String(body);
+      }
+    }
+    if (i.redirect !== undefined) o.redirect = String(i.redirect);
+    o.binary = true;
+    const raw = await call('fetch', { url, opts: o });
+    return new Response(b64ToBytes(raw.body_base64), {
+      status: raw.status,
+      headers: raw.headers,
+    });
+  };
+}

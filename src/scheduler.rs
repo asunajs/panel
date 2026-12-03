@@ -1455,6 +1455,8 @@ async fn take_oneoff(db: &Db) -> Result<Option<(i64, String, String, Option<Json
 struct ChildRun {
     plugin: String,
     task: String,
+    /// Node runner 的回调令牌（LLRT 那条是 None，它直接在进程内实现 host）。
+    token: Option<String>,
     /// 要调的 handler（一次性调用的任务名带 #N，handler 是插件给的那个名字）。
     handler: String,
     started: i64,
@@ -4039,6 +4041,10 @@ impl Inner {
             return; // 重复的 Finished（或重启前的旧 id）
         };
         let now = Local::now();
+        // 令牌只活这一次运行。
+        if let Some(t) = child.token.as_deref() {
+            crate::runner::global().revoke(t);
+        }
         let ok = exit_code == Some(0);
         let (status, err) = if ok {
             ("ok", None)
@@ -4166,10 +4172,25 @@ impl Inner {
                 return;
             }
         };
+        // 选运行时：node（默认）走 runner 脚本，llrt 走面板自己（__run）。
+        let runtime = crate::config::plugin_runtime();
+        let node_dir = if runtime == "llrt" {
+            None
+        } else {
+            match crate::runner::materialize(&self.data_dir) {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    self.log.emit(&plugin, Some(run_id), Level::Error, format!("准备 node runner 失败（改用 llrt）: {e}"));
+                    None
+                }
+            }
+        };
+        let token = node_dir.as_ref().map(|_| crate::runner::global().issue(&plugin, run_id));
         let child = ChildRun {
             plugin: plugin.clone(),
             task: task.clone(),
             handler: handler.clone(),
+            token: token.clone(),
             started,
         };
         self.children.insert(run_id, child.clone());
@@ -4178,14 +4199,41 @@ impl Inner {
         let bin = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("panel"));
         let evt_text = evt.to_string();
         tokio::spawn(async move {
-            let mut cmd = tokio::process::Command::new(&bin);
-            cmd.arg("__run")
-                .arg(&child.plugin)
-                .arg(&child.handler)
-                .arg(run_id.to_string())
-                .arg(&evt_text)
-                .env("PANEL_CHILD_TASK", &child.task)
-                .stdout(std::process::Stdio::null())
+            // 两个运行时的命令形状不同，但契约一样：argv + env + 退出码。
+            let mut cmd = match (&node_dir, &token) {
+                (Some(dir), Some(tok)) => {
+                    let mut c = tokio::process::Command::new(
+                        std::env::var("PANEL_NODE_BIN").unwrap_or_else(|_| "node".to_string()),
+                    );
+                    c.arg("--import")
+                        .arg(dir.join("loader.mjs"))
+                        .arg(dir.join("run.mjs"))
+                        .arg(&child.plugin)
+                        .arg(&child.handler)
+                        .arg(run_id.to_string())
+                        .arg(&evt_text)
+                        .env("PANEL_RUN_TOKEN", tok)
+                        .env("PANEL_RUN_ID", run_id.to_string())
+                        .env("PANEL_PLUGIN", &child.plugin)
+                        .env(
+                            "PANEL_HOST_URL",
+                            std::env::var("PANEL_HOST_URL")
+                                .unwrap_or_else(|_| "http://127.0.0.1:8787".to_string()),
+                        );
+                    c
+                }
+                _ => {
+                    let mut c = tokio::process::Command::new(&bin);
+                    c.arg("__run")
+                        .arg(&child.plugin)
+                        .arg(&child.handler)
+                        .arg(run_id.to_string())
+                        .arg(&evt_text);
+                    c
+                }
+            };
+            cmd.env("PANEL_CHILD_TASK", &child.task)
+                .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
             let mut spawned = match cmd.spawn() {
                 Ok(c) => c,
@@ -4196,22 +4244,45 @@ impl Inner {
                 }
             };
             // 超预算就杀：子进程自己也有 interrupt handler，但那条只在回到解释器循环时才生效。
-            let wait = spawned.wait();
-            let outcome = tokio::select! {
-                status = wait => status.map(|s| s.code()),
-                _ = tokio::time::sleep(std::time::Duration::from_millis(budget)) => {
-                    let _ = spawned.start_kill();
-                    let _ = spawned.wait().await;
-                    Ok::<Option<i32>, std::io::Error>(None)
+            // 两个运行时的失败原因都在 stderr 里（node 的栈、llrt 的报错），必须收下来：
+            // 只报「退出码 1」等于让用户去猜。
+            let mut err_pipe = spawned.stderr.take();
+            let err_task = tokio::spawn(async move {
+                let mut buf = Vec::new();
+                if let Some(mut e) = err_pipe.take() {
+                    use tokio::io::AsyncReadExt;
+                    let _ = e.read_to_end(&mut buf).await;
                 }
-            };
-            let (exit_code, killed) = match outcome {
-                Ok(code) => (code, false),
-                Err(e) => {
+                buf
+            });
+            let waited = tokio::time::timeout(
+                std::time::Duration::from_millis(budget),
+                spawned.wait(),
+            )
+            .await;
+            let (exit_code, killed) = match waited {
+                Ok(Ok(st)) => (st.code(), false),
+                Ok(Err(e)) => {
                     log.emit(&child.plugin, Some(run_id), Level::Warn, format!("等子进程失败: {e}"));
                     (None, false)
                 }
+                Err(_) => {
+                    let _ = spawned.start_kill();
+                    let _ = spawned.wait().await;
+                    (None, true)
+                }
             };
+            let stderr_tail = err_task
+                .await
+                .ok()
+                .map(|b| String::from_utf8_lossy(&b).trim().to_string())
+                .filter(|t| !t.is_empty())
+                .map(|t| if t.len() > 2000 { t[t.len() - 2000..].to_string() } else { t });
+            if let Some(t) = stderr_tail.as_deref() {
+                if exit_code != Some(0) {
+                    log.emit(&child.plugin, Some(run_id), Level::Error, format!("子进程报错: {t}"));
+                }
+            }
             let _ = tx.send(Cmd::ChildFinished { run_id, exit_code, killed });
         });
     }
