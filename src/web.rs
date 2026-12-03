@@ -5762,6 +5762,69 @@ async fn plugin_webui_index(
     serve_webui_file(&st, &name, "index.html").await
 }
 
+
+
+/// 让插件的 handler 处理一次界面请求：**起一个一次性进程**（`panel __web`）。
+///
+/// 为什么不再用面板进程里的常驻 runtime：插件代码只活一次（见 docs/plugins.md），
+/// 面板进程里不再有插件 runtime，也就没有 busy / 排队 / 空闲卸载那一整套。
+/// 代价是每次请求约 0.3 秒冷启动 —— 界面请求是人点出来的，可以接受；
+/// 高频轮询应该打面板自己的 /api/state、/api/runs（那里不用起进程）。
+///
+/// ⚠ 单测里走进程内那条路：`current_exe()` 那时是测试二进制，起出来只是噪音。
+/// 真进程由 scripts/check-web-bridge.sh 端到端覆盖。
+async fn call_plugin_web(
+    st: &AppState,
+    name: &str,
+    handler: &str,
+    evt: serde_json::Value,
+    budget_ms: u64,
+) -> Result<serde_json::Value, String> {
+    if cfg!(test) {
+        return st
+            .sched
+            .web_call(name, handler, evt, budget_ms)
+            .await
+            .map(|v| v.unwrap_or(serde_json::Value::Null));
+    }
+    let bin = std::env::current_exe().map_err(|e| format!("找不到自己的可执行文件: {e}"))?;
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.arg("__web")
+        .arg(name)
+        .arg(handler)
+        .arg(budget_ms.to_string())
+        .env("PANEL_DATA_DIR", &st.data_dir)
+        .env("PANEL_PLUGINS_DIR", &st.plugins_dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().map_err(|e| format!("起界面进程失败: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use tokio::io::AsyncWriteExt;
+        let _ = stdin.write_all(evt.to_string().as_bytes()).await;
+        drop(stdin);
+    }
+    let out = tokio::time::timeout(
+        std::time::Duration::from_millis(budget_ms + 5_000),
+        child.wait_with_output(),
+    )
+    .await
+    .map_err(|_| format!("插件 {name} 处理界面请求超时（{} 秒）", budget_ms / 1000))?
+    .map_err(|e| format!("等界面进程失败: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().last().unwrap_or("");
+    let v: serde_json::Value = serde_json::from_str(line)
+        .map_err(|e| format!("插件 {name} 的界面进程没返回合法 JSON（{e}）：{line}"))?;
+    if v.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+        Ok(v.get("value").cloned().unwrap_or(serde_json::Value::Null))
+    } else {
+        Err(v
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("界面进程没有给出原因")
+            .to_string())
+    }
+}
 /// `/plugins/<name>/<*rel>` 的统一入口：静态文件优先，其次交给插件自己的路由。
 ///
 /// 旧面板的插件把「静态资源」和「接口」放在同一个命名空间里
@@ -5822,16 +5885,19 @@ async fn plugin_webui_any(
             "path": uri.path(),
             "handler": handler,
         });
-        let out = st
-            .sched
-            .web_call(&name, &handler, evt, WEBUI_BUDGET_MS)
+        let out = call_plugin_web(&st, &name, &handler, evt, WEBUI_BUDGET_MS)
             .await
             .map_err(ApiError::bad_gateway)?;
-        return Ok(Json(json!({ "ok": true, "value": out.unwrap_or(Value::Null) })).into_response());
+        return Ok(Json(json!({ "ok": true, "value": out })).into_response());
     }
 
-    // 3) 插件自己注册过路由
-    if has_web {
+    // 3) 插件自己的 `__route`。
+    //
+    // 以前这里用 `has_web`（加载时记的「这个插件有没有界面」）当闸门；运行时分离之后
+    // 面板不再加载插件，那个标志可能还没被记下来（新装的插件、或从没打开过界面），
+    // 于是「明明注册了 __route 却 404」。现在**无条件试一次**：没注册的插件会回
+    // 「没有这个 handler: __route」，按 404 处理，行为和以前一致。
+    if true {
         let mut h = serde_json::Map::new();
         for (k, v) in headers.iter() {
             let name = k.as_str().to_ascii_lowercase();
@@ -5857,36 +5923,47 @@ async fn plugin_webui_any(
             "headers": Value::Object(h),
             "body": String::from_utf8_lossy(&body),
         });
-        let out = st
-            .sched
-            .web_call(&name, "__route", evt, WEBUI_BUDGET_MS)
-            .await
-            .map_err(ApiError::bad_gateway)?
-            .unwrap_or(Value::Null);
-
-        // 插件返回 {status, headers, body} 就照着发；否则当 JSON 值发。
-        let status = out
+        let out = match call_plugin_web(&st, &name, "__route", evt, WEBUI_BUDGET_MS).await {
+            Ok(v) => v,
+            // 没注册 __route：当成「这个插件没有自己的路由」，落到下面的 404
+            // 没注册 __route、插件不在、或插件目录里没这个插件：都当成「没有自己的路由」，
+            // 落到下面的尾巴去分辨（那里会说清是「少了个文件」还是「界面目录整个不在」）。
+            Err(e)
+                if e.contains("没有这个 handler")
+                    || e.contains("插件未加载")
+                    || e.contains("找不到插件") =>
+            {
+                serde_json::Value::Null
+            }
+            Err(e) => return Err(ApiError::bad_gateway(e)),
+        };
+        // 没注册 __route（或它返回 null）：不在这里下结论，落到下面的尾巴 ——
+        // 那里能分清「界面目录整个不在（该重装）」和「只是少了个文件」。
+        if !out.is_null() {
+            // 插件返回 {status, headers, body} 就照着发；否则当 JSON 值发。
+            let status = out
             .get("status")
             .and_then(Value::as_u64)
             .and_then(|v| u16::try_from(v).ok())
             .unwrap_or(200);
-        let mut builder = Response::builder()
-            .status(StatusCode::from_u16(status).unwrap_or(StatusCode::OK));
-        if let Some(hs) = out.get("headers").and_then(Value::as_object) {
-            for (k, v) in hs {
-                if let Some(text) = v.as_str() {
-                    builder = builder.header(k.as_str(), text);
+            let mut builder = Response::builder()
+                .status(StatusCode::from_u16(status).unwrap_or(StatusCode::OK));
+            if let Some(hs) = out.get("headers").and_then(Value::as_object) {
+                for (k, v) in hs {
+                    if let Some(text) = v.as_str() {
+                        builder = builder.header(k.as_str(), text);
+                    }
                 }
             }
+            let payload = match out.get("body") {
+                Some(Value::String(text)) => text.clone(),
+                Some(other) => other.to_string(),
+                None => out.to_string(),
+            };
+            return builder
+                .body(axum::body::Body::from(payload))
+                .map_err(|e| internal(format!("构造响应失败: {e}")));
         }
-        let payload = match out.get("body") {
-            Some(Value::String(text)) => text.clone(),
-            Some(other) => other.to_string(),
-            None => out.to_string(),
-        };
-        return builder
-            .body(axum::body::Body::from(payload))
-            .map_err(|e| internal(format!("构造响应失败: {e}")));
     }
 
     // 静态文件没找到、插件路由也不认：如果**界面目录整个不在**，那不是「少了个文件」，

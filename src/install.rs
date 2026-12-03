@@ -192,6 +192,9 @@ pub fn verify_sha256(data: &[u8], want: Option<&str>) -> Result<String, String> 
 /// `.ts` 是唯一需要先过一道 OXC 的：擦掉类型后**改名成 `.js` 再交给 upload** ——
 /// 面板的加载器只扫 `plugins/*.js`，留着 `.ts` 就是「装了但看不见」。
 /// sha256 校验在调用方对**原始 .ts 字节**做（和目录里写的值对得上），转译在落盘前。
+/// 只给测试用的便捷包装（不带口令）。非测试构建里没有调用方 —— 用 `#[cfg(test)]`
+/// 说清楚，而不是让 clippy 的 dead_code 一直红着。
+#[cfg(test)]
 pub fn save_bytes(
     dir: &Path,
     name: &str,

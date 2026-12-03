@@ -100,7 +100,7 @@ fn print_usage() {
     println!(
         "\
 panel {}（panel-llrt）\n\
-用法：\n  panel                      启动面板（默认读 ./data，听 127.0.0.1:8787）\n  panel version              打印版本后退出\n  panel --help               打印这段用法后退出\n\n离线动作（不启动服务）：\n  panel service print|install|status|uninstall   开机自启动\n  panel token ...            口令重置\n  panel ui ...               界面包\n  panel plugin ...           插件命令行（check 等）\n  panel migrate <目录> ...   从 0.3.x 面板迁移\n  panel keygen|backup|restore 备份与加密\n  panel net                  出站连通性自检\n  panel __run <插件> <handler> <run_id> [事件]   跑一次任务就退出（调度器内部用）\n\n环境变量：PANEL_DATA_DIR / PANEL_PLUGINS_DIR / PANEL_SCRIPTS_DIR / PANEL_BIND / PANEL_TOKEN\n同一个数据目录只允许一个进程（第二个会直接报错退出）。",
+用法：\n  panel                      启动面板（默认读 ./data，听 127.0.0.1:8787）\n  panel version              打印版本后退出\n  panel --help               打印这段用法后退出\n\n离线动作（不启动服务）：\n  panel service print|install|status|uninstall   开机自启动\n  panel token ...            口令重置\n  panel ui ...               界面包\n  panel plugin ...           插件命令行（check 等）\n  panel migrate <目录> ...   从 0.3.x 面板迁移\n  panel keygen|backup|restore 备份与加密\n  panel net                  出站连通性自检\n  panel __run <插件> <handler> <run_id> [事件]   跑一次任务就退出（调度器内部用）\n  panel __web <插件> <handler> <预算>            处理一次界面请求（面板内部用）\n\n环境变量：PANEL_DATA_DIR / PANEL_PLUGINS_DIR / PANEL_SCRIPTS_DIR / PANEL_BIND / PANEL_TOKEN\n同一个数据目录只允许一个进程（第二个会直接报错退出）。",
         crate::panelversion::current()
     );
 }
@@ -136,6 +136,11 @@ async fn main() -> Result<(), String> {
         // 它不监听端口、不碰 data/panel.lock，几十个并发起来也不该互相挡。
         Some("__run") => {
             let code = childrun::run(&args[1..]).await?;
+            std::process::exit(code);
+        }
+        // WebUI 的一次请求：同样是一次性进程（见 childrun::web 的注释）。
+        Some("__web") => {
+            let code = childrun::web(&args[1..]).await?;
             std::process::exit(code);
         }
         Some("net") => return gh::check_cli().await,

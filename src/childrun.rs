@@ -159,3 +159,75 @@ fn parse(args: &[String]) -> Result<(String, String, i64, Json), String> {
 
 #[allow(dead_code)]
 fn _unused(_p: PathBuf) {}
+
+/// `panel __web <plugin> <handler> <budget_ms>` —— 为一次 WebUI 请求起一个进程。
+///
+/// stdin  : 一个 JSON 对象（method / path / rel / query / headers / body）
+/// stdout : 一行 JSON `{"ok":true,"value":<handler 返回值>}` 或 `{"ok":false,"error":"..."}`
+///
+/// 为什么 WebUI 请求也走进程：插件代码只活一次，面板进程里不再有插件 runtime
+/// （见 docs/plugins.md「运行时分离」）。代价是每次点击约 0.3 秒冷启动 —— WebUI 的请求
+/// 是人点出来的，可以接受；每几秒一次的轮询应该打面板自己的 /api/state、/api/runs。
+pub async fn web(args: &[String]) -> Result<i32, String> {
+    let usage = "用法：panel __web <插件> <handler> <预算毫秒>";
+    if args.len() < 3 {
+        return Err(usage.to_string());
+    }
+    let (plugin, handler) = (args[0].clone(), args[1].clone());
+    let budget: u64 = args[2].parse().unwrap_or(30_000);
+
+    // 事件从 stdin 读：body 可能是二进制/大 JSON，走参数会撞上限。
+    let mut text = String::new();
+    {
+        use std::io::Read;
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|e| format!("读 stdin 失败: {e}"))?;
+    }
+    let evt: Json = serde_json::from_str(&text).unwrap_or(Json::Null);
+
+    let data_dir = crate::resolve_dir("PANEL_DATA_DIR", "data");
+    let plugins_dir = crate::resolve_dir("PANEL_PLUGINS_DIR", "plugins");
+    let db = crate::db::Db::open(&data_dir.join("panel.db"))?;
+    let log = crate::log::LogHub::new(db.clone());
+    let cfg = crate::config::load(&data_dir).unwrap_or(Json::Null);
+    let config = crate::config_store::ConfigStore::new(&cfg);
+    let (reg, mut reg_rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move { while reg_rx.recv().await.is_some() {} });
+
+    let (source, root) = match crate::pluginfs::read_source(&plugins_dir, &plugin) {
+        Ok(v) => v,
+        Err(e) => return emit_err(&log, &plugin, e),
+    };
+    let handle = crate::hostapi::HostHandle {
+        plugin: plugin.clone(),
+        inv: std::sync::Arc::new(crate::engine::Invocation::default()),
+        log: log.clone(),
+        db: db.clone(),
+        reg,
+        config,
+        sched: None,
+        data_dir: data_dir.clone(),
+        plugin_root: root.clone(),
+    };
+    let p = match crate::engine::Plugin::load_in_dir(&source, root, handle).await {
+        Ok(p) => p,
+        Err(e) => return emit_err(&log, &plugin, e),
+    };
+    match crate::engine::catch_panic(p.call_json(&handler, &evt, budget)).await {
+        Ok(v) => {
+            let line = serde_json::json!({"ok": true, "value": v.unwrap_or(Json::Null)});
+            println!("{line}");
+            Ok(0)
+        }
+        Err(e) => emit_err(&log, &plugin, e),
+    }
+}
+
+fn emit_err(log: &crate::log::LogHub, plugin: &str, e: String) -> Result<i32, String> {
+    log.emit(plugin, None, crate::log::Level::Warn, format!("界面请求失败: {e}"));
+    println!("{}", serde_json::json!({"ok": false, "error": e}));
+    // 退出码 0：错误已经写在 stdout 的 JSON 里，父进程按 ok:false 处理。
+    // 非 0 只留给「连 JSON 都没吐出来」的崩溃。
+    Ok(0)
+}
