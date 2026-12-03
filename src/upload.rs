@@ -439,6 +439,43 @@ fn prune_other_shapes(
     }
 }
 
+/// 压缩方法编号 → 人话（ZIP APPNOTE 4.4.5）。只列可能遇到的，其余给编号。
+///
+/// 为什么要这张表：`zip` crate 只编了 store 与 deflate 两种解码器（见 Cargo.toml），
+/// 别的方法会原样抛出 `compression method not supported: 12` —— 编号对用户是天书，
+/// 他不知道 12 是 bzip2，更不知道该怎么办。
+fn compression_name(m: u16) -> &'static str {
+    match m {
+        0 => "store（不压缩）",
+        1 => "shrunk",
+        6 => "implode",
+        8 => "deflate",
+        9 => "deflate64",
+        12 => "bzip2",
+        14 => "lzma",
+        93 => "zstd",
+        95 => "xz",
+        98 => "ppmd",
+        _ => "",
+    }
+}
+
+/// 把「不支持的压缩方法」翻成人话，并给出具体怎么重新打包。
+///
+/// 编号来自 `ZipError::CompressionMethodNotSupported(u16)` —— zip 9 为这件事单开了一个
+/// 变体，别去解析 `UnsupportedArchive` 的字符串（那是个 `&static str`，装不下编号）。
+fn unsupported_compression(id: u16) -> String {
+    let name = compression_name(id);
+    let what = if name.is_empty() {
+        format!("方法 {id}")
+    } else {
+        format!("{name}（方法 {id}）")
+    };
+    format!(
+        "这个压缩包用了 {what}压缩，面板只认 store 与 deflate。重新打包时不要指定压缩算法：macOS / Linux 用 `zip -r 包名.zip 目录`（默认就是 deflate），Windows 右键「压缩为 ZIP」或 7-Zip 选 Deflate。"
+    )
+}
+
 fn zip_entry_err(index: usize, e: zip::result::ZipError) -> String {
     match e {
         zip::result::ZipError::InvalidPassword => {
@@ -449,6 +486,8 @@ fn zip_entry_err(index: usize, e: zip::result::ZipError) -> String {
         {
             "这个压缩包有密码，请先配置口令".to_string()
         }
+        // 面板只编了 store / deflate 两种解码器：别的方法在这里被拦住，翻成人话再抛。
+        zip::result::ZipError::CompressionMethodNotSupported(id) => unsupported_compression(id),
         other => format!("读取 zip 第 {} 项失败: {other}", index + 1),
     }
 }

@@ -336,6 +336,11 @@ $ curl -X POST '.../api/plugins/upload?name=up1.js&overwrite=1' --data-binary @o
 ZipCrypto。CLI 从环境变量 `PANEL_PLUGIN_PASSPHRASE` 读口令（别放进 argv，进程列表会看见）。
 CLI 不加载插件：装完要到界面点「重载」或重启面板才生效。
 
+**压缩方法只认 store 与 deflate**（zip 的默认值）。bzip2 / lzma / zstd / xz / ppmd 的 zip
+解不开 —— 面板只编了这两种解码器（见 `Cargo.toml` 的 `zip` features），不为少见格式拖进
+几份解压实现。这类包会明确报「这个压缩包用了 bzip2（方法 12）压缩，面板只认 store 与 deflate」
+并给出重新打包的办法，而不是抛一个 `compression method not supported: 12` 让人猜。
+
 ### 挡什么（每条都有读数）
 
 | 攻击面 | 报错 | 实测 |
@@ -347,6 +352,7 @@ CLI 不加载插件：装完要到界面点「重载」或重启面板才生效�
 | 条目太多 | `zip 条目太多（2100，上限 2000）` | 400 |
 | **zip bomb**（压缩 80 KB → 解压 80 MB） | `zip 解压后太大（上限 64 MiB）` | 400，一个字节不落盘 |
 | 单个文件超 32 MB | `zip 里单个文件太大: big.js` | 400 |
+| 用 bzip2 / lzma / zstd 压缩的 zip | `这个压缩包用了 bzip2（方法 12）压缩，面板只认 store 与 deflate…` | 400，附重新打包的办法 |
 | 传 `.txt` / `.sh` 当插件 | `插件只支持 .js 单文件（或 .zip）` | 400 |
 | body 超 64 MiB | 由 `DefaultBodyLimit` 截住 | 413/400 |
 
