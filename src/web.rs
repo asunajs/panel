@@ -2281,6 +2281,11 @@ struct InstallReq {
     sha256: Option<String>,
     #[serde(default)]
     overwrite: bool,
+    /// 标准密码 ZIP：用口令逐条目解压（口令不写日志）。
+    #[serde(default)]
+    encrypted: Option<bool>,
+    #[serde(default)]
+    passphrase: Option<String>,
 }
 
 async fn plugins_install(
@@ -2311,15 +2316,36 @@ async fn plugins_install(
         Some(n) => n.to_string(),
         None => crate::install::name_from_url(&url).map_err(bad)?,
     };
+    // 加密 ZIP：口令与标志必须成对出现，否则是调用方写错了，别静默按明文装
+    // （2026-12-03 现场：商店传了 encrypted/passphrase，而 0.9.11 的 InstallReq 没有
+    //  这两个字段，serde 静默丢掉 → 按明文装 → 用户看到「Password required」）。
+    let encrypted = req.encrypted.unwrap_or(false);
+    let passphrase = req.passphrase.unwrap_or_default();
+    if encrypted && passphrase.is_empty() {
+        return Err(bad(
+            "这个插件包有密码，请先在插件商店里为它配置口令".to_string(),
+        ));
+    }
+    if !encrypted && !passphrase.is_empty() {
+        return Err(bad(
+            "这个插件包没有标 encrypted，不需要口令（检查目录里的 encrypted 字段）".to_string(),
+        ));
+    }
+    if encrypted && !name.to_ascii_lowercase().ends_with(".zip") {
+        return Err(bad(format!("加密插件包必须是 zip（收到 {name}）")));
+    }
+
     let data = crate::install::download(&url).await.map_err(bad)?;
-    // 先校验再落盘：写一半才发现 sha 不对，等于留个半成品
+    // 先校验再落盘：写一半才发现 sha 不对，等于留个半成品。
+    // 加密 ZIP 校验的是下载到的密文；解压时再用口令。
     let sha = crate::install::verify_sha256(&data, req.sha256.as_deref()).map_err(bad)?;
     let bytes = data.len() as u64;
 
     let dir = st.plugins_dir.clone();
     let overwrite = req.overwrite;
     let saved = tokio::task::spawn_blocking(move || {
-        crate::install::save_bytes(&dir, &name, &data, overwrite)
+        let password = if encrypted { Some(passphrase.as_str()) } else { None };
+        crate::install::save_bytes_with_password(&dir, &name, &data, overwrite, password)
     })
     .await
     .map_err(|e| bad(format!("安装任务异常: {e}")))?
