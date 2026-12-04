@@ -787,7 +787,8 @@ pub enum Cmd {
         params: Option<Json>,
         reply: oneshot::Sender<Result<StartOutcome, String>>,
     },
-    /// 插件的一次性调用：`host.run_once` 走这条 —— 入队，执行位空出来就跑。
+    /// 插件的一次性调用：host.run_once 走这条 —— 落库（oneoff 表），
+    /// 调度器捡到就起一个子进程；同一个插件串行，插件之间并行。
     /// 队列快照（界面的「临时调用」折叠区、任务行的「排队 N」）
     Pending {
         reply: oneshot::Sender<Vec<PendingView>>,
