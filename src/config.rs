@@ -563,25 +563,64 @@ pub fn runtime_for(plugin: &str, cfg: &serde_json::Value) -> String {
             return "llrt".to_string();
         }
     }
-    cfg.get("plugins")
+    let want = cfg
+        .get("plugins")
         .and_then(|p| p.get("runtime"))
         .and_then(serde_json::Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(plugin_runtime)
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| plugin_runtime().to_ascii_lowercase());
+    match want.as_str() {
+        // bun 先明确拒掉：它的模块解析钩子（module.register / Bun.plugin）拦不住
+        // \`panel:host\` 这种带冒号的说明符，插件根本加载不起来（实测 1.3.13）。
+        // 与其让它以「Cannot find package 'panel:host'」失败，不如这里说清楚。
+        "bun" => "bun".to_string(),
+        "node" => "node".to_string(),
+        _ => "llrt".to_string(),
+    }
 }
 
-/// node 可执行文件在哪（`plugins.node_bin`）。
+/// 跑 node / bun 的可执行文件路径。
 ///
-/// 为什么需要配置：面板常由 launchd/systemd 拉起，PATH 是**最小集合** —— 用户 shell 里
-/// 有的 node（volta / nvm / homebrew）它看不见，表现就是「起声明进程失败: No such file」。
-/// 所以：配置 > 环境变量 > PATH 里的 `node`。
-pub fn node_bin(cfg: &serde_json::Value) -> String {
-    cfg.get("plugins")
-        .and_then(|p| p.get("node_bin"))
+/// 顺序：`plugins.runtime_bin`（显式路径）→ 环境变量 `PANEL_RUNTIME_BIN` → PATH 里的名字
+/// → 几个常见安装位置。最后那一步是为 launchd/systemd 准备的：它们的 PATH 是最小集合，
+/// 用户 shell 里有的 volta / nvm / homebrew / bun 它看不见（2026-12-03 现场）。
+pub fn runtime_bin(cfg: &serde_json::Value, runtime: &str) -> String {
+    let explicit = cfg
+        .get("plugins")
+        .and_then(|p| p.get("runtime_bin"))
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or_else(|| std::env::var("PANEL_NODE_BIN").ok().filter(|s| !s.trim().is_empty()))
-        .unwrap_or_else(|| "node".to_string())
+        .or_else(|| std::env::var("PANEL_RUNTIME_BIN").ok().filter(|s| !s.trim().is_empty()));
+    if let Some(p) = explicit {
+        return p;
+    }
+    let name = if runtime == "bun" { "bun" } else { "node" };
+    // PATH 里有就直接用名字（Command 自己会搜 PATH）
+    if which(name) {
+        return name.to_string();
+    }
+    // PATH 里没有：探几个常见位置（launchd 下 PATH 只有 /usr/bin:/bin 之类）
+    let home = std::env::var("HOME").unwrap_or_default();
+    let cands = [
+        format!("/opt/homebrew/bin/{name}"),
+        format!("/usr/local/bin/{name}"),
+        format!("{home}/.volta/bin/{name}"),
+        format!("{home}/.bun/bin/{name}"),
+        format!("{home}/.local/bin/{name}"),
+    ];
+    for c in cands {
+        if std::path::Path::new(&c).is_file() {
+            return c;
+        }
+    }
+    name.to_string()
 }
+
+/// PATH 里有没有这个命令（只查存在性，不执行）。
+fn which(name: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else { return false };
+    std::env::split_paths(&path).any(|d| d.join(name).is_file())
+}
+

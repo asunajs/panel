@@ -4203,6 +4203,26 @@ const CFG_GROUPS = [
     ],
   },
   {
+    title: '插件运行时',
+    note: '改了下一次运行生效（任务与界面请求都是新起的进程）',
+    fields: [
+      {
+        path: 'plugins.runtime',
+        label: '运行时',
+        kind: 'text',
+        placeholder: 'llrt',
+        help: 'llrt = 编在二进制里的那个（默认，机器上不需要装任何东西）；node = 用机器上的 node 跑插件，冷启动更快（50–80ms vs 230–320ms）。bun 暂不支持：它拦不住 panel:host 的模块解析，填了会明确报错。',
+      },
+      {
+        path: 'plugins.runtime_bin',
+        label: 'node 路径',
+        kind: 'text',
+        placeholder: '留空 = 自动找',
+        help: '留空时按 PATH → /opt/homebrew/bin → /usr/local/bin → ~/.volta/bin → ~/.bun/bin 找。面板由 launchd / systemd 拉起时 PATH 很小，找不到就填绝对路径（例如 /usr/local/bin/node）。',
+      },
+    ],
+  },
+  {
     title: '日志',
     note: '清理每小时跑一次（整点之外的固定分钟），改了下轮生效',
     fields: [

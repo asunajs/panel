@@ -4225,12 +4225,25 @@ impl Inner {
                 return;
             }
         };
-        // 选运行时：node（默认）走 runner 脚本，llrt 走面板自己（__run）。
         // 每个插件可以单独指定运行时（`plugins.runtime_llrt` 名单）：同步 API 在 Node
         // 里还没桥，用它的插件必须留 llrt。
         let cfg_text = self.config.snapshot();
         let cfg_json: Json = serde_json::from_str(&cfg_text).unwrap_or(Json::Null);
         let runtime = crate::config::runtime_for(&plugin, &cfg_json);
+        // bun 先拒掉：它的模块解析钩子拦不住 `panel:host`（实测 1.3.13），
+        // 与其让子进程报「Cannot find package 'panel:host'」，不如这里说清楚。
+        if runtime == "bun" {
+            self.log.emit(
+                &plugin,
+                Some(run_id),
+                Level::Error,
+                format!(
+                    "插件 {plugin} 配的是 bun 运行时，但 bun 拦不住 `panel:host` 的模块解析（实测 1.3.13）：请改成 node 或 llrt"
+                ),
+            );
+            return;
+        }
+
         let node_dir = if runtime == "llrt" {
             None
         } else {
@@ -4259,7 +4272,7 @@ impl Inner {
             // 两个运行时的命令形状不同，但契约一样：argv + env + 退出码。
             let mut cmd = match (&node_dir, &token) {
                 (Some(dir), Some(tok)) => {
-                    let mut c = tokio::process::Command::new(crate::config::node_bin(&cfg_json));
+                    let mut c = tokio::process::Command::new(crate::config::runtime_bin(&cfg_json, &runtime));
                     c.arg("--import")
                         .arg(dir.join("loader.mjs"))
                         .arg(dir.join("run.mjs"))

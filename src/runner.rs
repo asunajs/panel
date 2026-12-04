@@ -274,6 +274,11 @@ pub async fn declare(
     plugin: &str,
     runtime: &str,
 ) -> Result<Value, String> {
+    if runtime == "bun" {
+        return Err(format!(
+            "插件 {plugin} 配的是 bun 运行时，但 bun 目前拦不住 `panel:host` 的模块解析（实测 1.3.13）：请改成 node 或 llrt"
+        ));
+    }
     let mut cmd = if runtime == "llrt" {
         let exe = std::env::current_exe().map_err(|e| format!("找不到自己的可执行文件: {e}"))?;
         let mut c = tokio::process::Command::new(exe);
@@ -282,7 +287,7 @@ pub async fn declare(
     } else {
         let dir = materialize(data_dir)?;
         let cfg_text = crate::config::load(data_dir).unwrap_or(Value::Null);
-        let mut c = tokio::process::Command::new(crate::config::node_bin(&cfg_text));
+        let mut c = tokio::process::Command::new(crate::config::runtime_bin(&cfg_text, runtime));
         c.arg("--import").arg(dir.join("loader.mjs")).arg(dir.join("declare.mjs")).arg(plugin);
         c
     };
@@ -304,7 +309,7 @@ pub async fn declare(
     let out = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
         .await
         .map_err(|_| format!("插件 {plugin} 的声明超时（60 秒）"))?
-        .map_err(|e| format!("起声明进程失败（{e}）：如果 node 不在面板的 PATH 里，在设置里填 plugins.node_bin（例如 /usr/local/bin/node）"))?;
+        .map_err(|e| format!("起声明进程失败（{e}）：如果 node 不在面板的 PATH 里，在设置里填 plugins.runtime_bin（例如 /usr/local/bin/node）"))?;
     global().revoke(&token);
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
