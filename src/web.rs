@@ -1059,6 +1059,14 @@ async fn rate_limit_writes(
     {
         return next.run(req).await;
     }
+    // `/api/_runner/*` 是**子进程回调**，不是人在点按钮：插件跑一轮任务可能调几十上百次
+    // （每账号每接口一次），按「人写接口」的额度限它必然 429。
+    // 它有自己的凭据（一次性令牌，绑死插件 + run_id），限流在这里没有意义：
+    // 一个插件真跑疯了，也是它自己的运行预算（run.budget_ms）兜底。
+    // 2026-12-04 现场：yangshipin 在 node 下跑日常，「请求太频繁了，2 秒后再试」。
+    if req.uri().path().starts_with("/api/_runner/") {
+        return next.run(req).await;
+    }
     if let Some(addr) = peer(&req) {
         if let Err(r) = st.limits.write.check(addr.ip()) {
             return too_many(r);
