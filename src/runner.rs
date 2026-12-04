@@ -1,7 +1,7 @@
 //! 子进程（runner）与面板之间的**内部接口**：`/api/_runner/*`。
 //!
 //! 为什么需要它：插件代码现在只在子进程里活一次（见 docs/plugins.md「运行时分离」），
-//! 但 `host.log` / `host.fetch` / `host.run_once` 这些能力都在面板进程里（脱敏、限额、
+//! 但 `host.log` / `host.fetch` 这些能力都在面板进程里（脱敏、限额、
 //! SSRF、镜像、串行落库）。所以子进程要通过一条**只对本次运行有效**的通道回调面板。
 //!
 //! 鉴权：父进程起子进程时生成一个随机令牌，写进 `PANEL_RUN_TOKEN`；
@@ -160,27 +160,6 @@ pub async fn panel_at_least(
     let _ctx = ctx_of(&st, &h)?;
     let want = body.get("version").and_then(Value::as_str).unwrap_or("");
     Ok(ok(Value::Bool(crate::panelversion::at_least(want).unwrap_or(false))))
-}
-
-/// `POST /api/_runner/run_once` —— 一次运行里的「再排一条」，走 oneoff 表。
-pub async fn run_once(
-    State(st): State<AppState>,
-    h: HeaderMap,
-    JsonBody(body): JsonBody<Value>,
-) -> Result<Response, ApiError> {
-    let ctx = ctx_of(&st, &h)?;
-    let name = body.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-    let opts = body.get("opts").cloned().unwrap_or(Value::Null);
-    let params = opts.get("params").filter(|v| !v.is_null()).cloned();
-    let budget = opts
-        .get("budget_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or_else(crate::scheduler::default_budget_ms);
-    let at = opts.get("at").and_then(Value::as_i64);
-    let id = crate::scheduler::push_oneoff(&st.db, &ctx.plugin, &name, params.as_ref(), budget, at)
-        .await
-        .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_REQUEST, "bad_request", e))?;
-    Ok(ok(json!({ "state": "queued", "id": id })))
 }
 
 /// `POST /api/_runner/job` —— set_job_* 的统一入口。
@@ -349,6 +328,23 @@ pub fn regs_of(plugin: &str, v: &Value) -> Vec<crate::hostapi::Registration> {
             budget_ms: h.get("budget_ms").and_then(Value::as_u64).unwrap_or(default_budget),
             paused: opts.get("paused").and_then(Value::as_bool).unwrap_or(false),
             hidden: opts.get("hidden").and_then(Value::as_bool).unwrap_or(false),
+        });
+    }
+    // WebUI 两半：register_web（插件自带接口）与 sidebar（侧栏入口）。
+    // 少了这两条，node 插件会被判成「没有界面」，侧栏也不出现。
+    if v.get("web").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+        out.push(crate::hostapi::Registration::Web { plugin: plugin.to_string() });
+    }
+    if let Some(title) = v.get("sidebar").and_then(|x| x.get("title")).and_then(Value::as_str) {
+        let order = v
+            .get("sidebar")
+            .and_then(|x| x.get("order"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        out.push(crate::hostapi::Registration::Sidebar {
+            plugin: plugin.to_string(),
+            title: title.to_string(),
+            order,
         });
     }
     out

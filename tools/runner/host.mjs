@@ -124,7 +124,6 @@ export default {
   set_job_blockers: (name, list) => call('job', { op: 'blockers', name: String(name), value: list ?? [] }),
   set_job_schedule: (name, opts) => call('job', { op: 'schedule', name: String(name), value: opts ?? {} }),
 
-  run_once: (name, opts) => call('run_once', { name: String(name), opts: opts ?? {} }),
   smtp_send: (opts) => call('smtp_send', { opts: opts ?? {} }),
 
   panel_version: () => call('panel_version'),

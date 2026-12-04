@@ -144,7 +144,6 @@ const WRAP: &str = r#"(raw) => {
     set_job_blockers: async (name, list) => raw.set_job_blockers(String(name), JSON.stringify(list ?? [])),
     set_job_schedule: async (name, opts) => raw.set_job_schedule(String(name), j(opts)),
     // 一次性调用：{ params, budget_ms, at } → { ok, state:'queued', position }
-    run_once: async (name, opts) => JSON.parse(await raw.run_once(String(name), j(opts ?? {}))),
     smtp_send: (opts) => raw.smtp_send(j(opts)),
     panel_version: () => raw.panel_version(),
     panel_at_least: (v) => raw.panel_at_least(String(v)),
@@ -162,7 +161,7 @@ const WRAP: &str = r#"(raw) => {
   };
 }"#;
 
-pub(crate) const OP_NAMES: [&str; 33] = [
+pub(crate) const OP_NAMES: [&str; 32] = [
     "log",
     "debug",
     "info",
@@ -192,7 +191,6 @@ pub(crate) const OP_NAMES: [&str; 33] = [
     "set_job_summary",
     "set_job_blockers",
     "set_job_schedule",
-    "run_once",
     "smtp_send",
     "panel_version",
     "panel_at_least",
@@ -373,7 +371,6 @@ fn ops<'js>(ctx: &Ctx<'js>) -> Result<Vec<(&'static str, Value<'js>)>> {
         ("set_job_summary", Func::from(Async(op_set_job_summary)).into_js(ctx)?),
         ("set_job_blockers", Func::from(Async(op_set_job_blockers)).into_js(ctx)?),
         ("set_job_schedule", Func::from(Async(op_set_job_schedule)).into_js(ctx)?),
-        ("run_once", Func::from(Async(op_run_once)).into_js(ctx)?),
         // 发邮件：同步（插件那边是阻塞调用）
         ("smtp_send", Func::from(op_smtp_send).into_js(ctx)?),
         // 面板版本（能力降级用）
@@ -844,50 +841,6 @@ async fn op_set_job_paused(ctx: Ctx<'_>, name: String, paused: bool) -> Result<(
         .set_job_state(&p, &t, crate::scheduler::JobOp::Paused(paused))
         .await
         .map_err(|e| err(&ctx, e))
-}
-
-/// `host.run_once(name, { params?, budget_ms?, at? })` —— 让面板**另起一个进程**跑一次。
-///
-/// 为什么是一行数据库而不是内存队列：调用方现在是一次性子进程（一条任务一个进程），
-/// 它和主进程之间只有这份库。写一行 = 请求一次，主进程每秒捡起来起新进程。
-/// 子进程崩了行还在，主进程重启也还在。
-///
-/// 语义变化（2026-12-03）：以前是「同一个 runtime 里排队」（因为一个插件只有一个执行位），
-/// 现在**真的是并行**——每个请求一个进程，受 `run.max_concurrent` 限制。
-/// 所以「8 个账号各跑 20 分钟」不再是一条接一条，而是能同时跑几个。
-async fn op_run_once(ctx: Ctx<'_>, name: String, opts: Undefined<String>) -> Result<String> {
-    let h = host(&ctx)?;
-    let o: Json = match opts.0.as_deref() {
-        None | Some("") => Json::Null,
-        Some(t) => serde_json::from_str(t)
-            .map_err(|e| err(&ctx, format!("run_once 的 opts 不是合法 JSON: {e}")))?,
-    };
-    only_keys(&o, &["params", "budget_ms", "at"], "run_once").map_err(|e| err(&ctx, e))?;
-    let params = match o.get("params") {
-        None | Some(Json::Null) => None,
-        Some(v) => Some(v.clone()),
-    };
-    let budget = o
-        .get("budget_ms")
-        .and_then(Json::as_u64)
-        .unwrap_or(crate::scheduler::default_budget_ms());
-    let at = o.get("at").and_then(Json::as_i64);
-    let id = crate::scheduler::push_oneoff(
-        &h.db,
-        &h.plugin,
-        &name,
-        params.as_ref(),
-        budget,
-        at,
-    )
-    .await
-    .map_err(|e| err(&ctx, e))?;
-    Ok(serde_json::json!({
-        "ok": true,
-        "state": "queued",
-        "id": id,
-    })
-    .to_string())
 }
 
 async fn op_set_job_summary(ctx: Ctx<'_>, name: String, text: String) -> Result<()> {

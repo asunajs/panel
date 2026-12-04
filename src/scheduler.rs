@@ -255,10 +255,10 @@ struct Task {
     /// 真正要调的 handler 名。None = 和任务名一样。
     ///
     /// 为什么需要它：一次性调用的任务名要唯一（重名加 `#2`），但 handler 名是插件给的那个。
-    /// 两者混在一起时，第二条 `run_once('one')` 会变成调 `one#2` —— 没有这个 handler，
+    /// 两者混在一起时，第二条同名运行会变成调 `one#2` —— 没有这个 handler，
     /// 立刻失败（实测：三条调用 150ms 内全灭，任务页里干干净净，看着像「什么都没发生」）。
     handler: Option<String>,
-    /// 一次性调用：由 `host.run_once` 排队后临时造出来的任务。
+    /// 同名运行的序号后缀（`one` → `one#2`）：handler 名不变，任务名唯一。
     ///
     /// 它**不落库**、不进任务页主表（`views()` 里带 `ephemeral: true`，前端归到折叠区），
     /// 跑完就从 `self.tasks` 里删掉 —— 「跑完自动删」。与 `lazy` 的区别：lazy 是「插件没装」，
@@ -787,8 +787,7 @@ pub enum Cmd {
         params: Option<Json>,
         reply: oneshot::Sender<Result<StartOutcome, String>>,
     },
-    /// 插件的一次性调用：host.run_once 走这条 —— 落库（oneoff 表），
-    /// 调度器捡到就起一个子进程；同一个插件串行，插件之间并行。
+    /// 队列快照：手动运行与 WebUI 请求的排队情况（界面的「排队 N」）。
     /// 队列快照（界面的「临时调用」折叠区、任务行的「排队 N」）
     Pending {
         reply: oneshot::Sender<Vec<PendingView>>,
@@ -1420,77 +1419,6 @@ struct Loaded {
 /// 直接被拒（409「还有任务在跑，本次跳过」），用户点了没反应；现在**默认排队**，执行位空出来
 /// 就接着跑。定时到点那条本来就是这样等的（留在 due 里），这里把「手动执行」和「插件自己
 /// spawn 的一次性调用」也接进同一条队。
-/// `host.run_once` 的请求入队：写一行，主进程下一秒捡起来起进程。
-pub async fn push_oneoff(
-    db: &Db,
-    plugin: &str,
-    handler: &str,
-    params: Option<&Json>,
-    budget_ms: u64,
-    at: Option<i64>,
-) -> Result<i64, String> {
-    let (p, h) = (plugin.to_string(), handler.to_string());
-    let params = params.map(|v| v.to_string());
-    let now = Local::now().timestamp_millis();
-    db.call(move |c| {
-        c.execute(
-            "INSERT INTO oneoff(plugin,handler,params,budget_ms,at,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
-            rusqlite::params![p, h, params, budget_ms as i64, at, now],
-        )
-        .map_err(|e| format!("写一次性调用请求失败: {e}"))?;
-        Ok(c.last_insert_rowid())
-    })
-    .await
-}
-
-/// 捡一条到点的请求并**立刻认领**（同一行不会被两个 tick 各起一个进程）。
-/// 捡一条待跑的一次性调用。
-///
-/// `busy` 里的插件**跳过**（同插件串行，见 plugin_busy）：它们留在队列里，下一拍再捡。
-async fn take_oneoff_excluding(
-    db: &Db,
-    busy: &[String],
-) -> Result<Option<(i64, String, String, Option<Json>, u64)>, String> {
-    let busy = busy.to_vec();
-    let now = Local::now().timestamp_millis();
-    db.call(move |c| {
-        // 取一小批候选再在 Rust 里过滤：忙的插件可能排在最前面，SQL 里拼 NOT IN 反而难读。
-        let mut row: Option<(i64, String, String, Option<String>, i64)> = None;
-        {
-            let mut st = c
-                .prepare("SELECT id,plugin,handler,params,budget_ms FROM oneoff WHERE picked_at IS NULL AND (at IS NULL OR at <= ?1) ORDER BY id LIMIT 32")
-                .map_err(|e| e.to_string())?;
-            let mut rows = st.query([now]).map_err(|e| e.to_string())?;
-            while let Some(r) = rows.next().map_err(|e| e.to_string())? {
-                let plugin: String = r.get(1).map_err(|e| e.to_string())?;
-                if busy.iter().any(|b| b == &plugin) {
-                    continue;
-                }
-                row = Some((
-                    r.get(0).map_err(|e| e.to_string())?,
-                    plugin,
-                    r.get(2).map_err(|e| e.to_string())?,
-                    r.get(3).map_err(|e| e.to_string())?,
-                    r.get(4).map_err(|e| e.to_string())?,
-                ));
-                break;
-            }
-        }
-        let Some((id, plugin, handler, params, budget)) = row else {
-            return Ok(None);
-        };
-        // 认领：条件里再带一次 picked_at IS NULL，两个人抢同一行只有一个成功
-        let n = c
-            .execute("UPDATE oneoff SET picked_at=?1 WHERE id=?2 AND picked_at IS NULL", rusqlite::params![now, id])
-            .map_err(|e| e.to_string())?;
-        if n == 0 {
-            return Ok(None);
-        }
-        let params = params.and_then(|t| serde_json::from_str::<Json>(&t).ok());
-        Ok(Some((id, plugin, handler, params, budget.max(1) as u64)))
-    })
-    .await
-}
 /// 一个正在跑的一次性子进程（见 src/childrun.rs）。
 #[derive(Debug, Clone)]
 struct ChildRun {
@@ -1507,7 +1435,7 @@ struct ChildRun {
     name: String,
     params: Option<Json>,
     source: RunSource,
-    /// 什么时候才允许开始（毫秒时间戳）：`run_once` 的 `at`，缺省 = 入队那一刻。
+    /// 什么时候才允许开始（毫秒时间戳）：缺省 = 入队那一刻。
     ready_at: i64,
     enqueued_at: i64,
 }
@@ -1575,6 +1503,8 @@ struct Inner {
     web: std::collections::HashSet<String>,
     /// 侧栏入口：插件名 → 入口
     sidebar: std::collections::HashMap<String, NavEntry>,
+    /// 声明过的插件名（node 运行时下这些插件不在内存里，但界面要能看到它们的侧栏与任务）。
+    declared: std::collections::BTreeSet<String>,
     /// 优雅更新排水中：到点任务不派发，手动/一次性/界面调用不再接收。
     draining: bool,
     /// 等执行位的 web 调用（插件名 → 队列）
@@ -1683,6 +1613,7 @@ pub fn start(
         web: std::collections::HashSet::new(),
         suspended: std::collections::HashSet::new(),
         sidebar: std::collections::HashMap::new(),
+        declared: std::collections::BTreeSet::new(),
         draining: false,
         web_q: std::collections::HashMap::new(),
         next_qid: 0,
@@ -2033,8 +1964,6 @@ impl Inner {
                 }
                 let n = self.idle_tick();
                 // 一次性调用的请求也在这里捡（这条拍 1 秒一次），
-                // run_once 的后续步骤不用等下一轮 fire_due。
-                self.pump_oneoff().await;
                 let _ = reply.send(n);
             }
             Cmd::SeedLazy { tasks, names, reply } => {
@@ -2097,6 +2026,7 @@ impl Inner {
             } => {
                 let out = match result {
                     Ok(p) => {
+                        self.declared.insert(name.clone());
                         // 并发装了两份时，后到的替换先到的；先把旧的 invocation 停掉，
                         // 否则旧运行时会一直活着（不报错，只是白占内存/抢执行）。
                         if let Some(old) = self.plugins.insert(
@@ -2251,6 +2181,7 @@ impl Inner {
                 self.plugins.remove(&name);
                 self.web.remove(&name);
                 self.sidebar.remove(&name);
+                self.declared.remove(&name);
                 // 排队等这个插件的请求：插件没了，直接告诉它们失败（不然前端要干等到超时）
                 if let Some(q) = self.web_q.remove(&name) {
                     for item in q {
@@ -2303,6 +2234,27 @@ impl Inner {
                     });
                 }
                 v.sort_by(|a, b| a.name.cmp(&b.name));
+                // 声明过但**没加载**的（node 运行时是常态）：也要列，否则界面上侧栏入口消失、
+                // 「这个插件有没有界面」也判不出来。
+                for name in &self.declared {
+                    if self.plugins.contains_key(name) || self.unloaded.contains_key(name) {
+                        continue;
+                    }
+                    v.push(PluginView {
+                        name: name.clone(),
+                        group: crate::plugin_group(name),
+                        busy: false,
+                        tasks: self
+                            .tasks
+                            .iter()
+                            .filter(|t| &t.plugin == name && t.deleted_at.is_none())
+                            .count(),
+                        has_web: self.web.contains(name),
+                        nav: self.sidebar.get(name).cloned(),
+                        unloaded: false,
+                        lazy: false,
+                    });
+                }
                 let _ = reply.send(v);
             }
             Cmd::WebCall {
@@ -2559,7 +2511,7 @@ impl Inner {
                 }
                 // 执行位空出来了：把排队的那个派出去
                 self.pump_web(&plugin);
-                // 插件可能在这次 web 调用里 `run_once` 了一把——
+                // 插件可能在这次 web 调用里改了任务状态——
                 // 执行位刚空出来，正好接着跑。不在这里放行的话，要等到下一次
                 // fire_due（最长 60 秒）才会动，用户看到的是「点了没反应」。
                 self.pump(&plugin).await;
@@ -2783,7 +2735,7 @@ impl Inner {
     //
     // 一个插件只有一个执行位（一个 `AsyncContext`，不能重入）。所以「同时要跑两条」这件事
     // 只能排队 —— 以前是直接拒（409「还有任务在跑，本次跳过」），用户点了像没反应。
-    // 现在统一进这条队：手动执行、插件的一次性调用、以及「到点才允许跑」的 `run_once(at)`。
+    // 现在统一进这条队：手动执行与「到点才允许跑」的请求。
 
     /// 入队。返回 1 基的位置（1 = 下一个跑）。
     fn enqueue(&mut self, run: PendingRun) -> Result<usize, String> {
@@ -3359,6 +3311,14 @@ impl Inner {
             }
 
     fn register(&mut self, r: Registration) {
+        // 记下「这个插件声明过」：node 运行时不加载进内存，但侧栏/界面判定要它。
+        let who = match &r {
+            Registration::Cron { plugin, .. }
+            | Registration::Handler { plugin, .. }
+            | Registration::Web { plugin }
+            | Registration::Sidebar { plugin, .. } => plugin.clone(),
+        };
+        self.declared.insert(who);
         match r {
             Registration::Cron {
                 plugin,
@@ -4093,7 +4053,6 @@ impl Inner {
         // 放在前面的话，同一次 tick 里正常路径刚派发完、还没置 last_beat_fired，
         // 兜底会把它当成「漏了」再报一次（实测：准点跑的任务也留一条「现在补跑」）。
         self.catch_swallowed_beat(now).await;
-        self.pump_oneoff().await;
     }
 
     /// 建 run 记录 → 置 run_id（日志归属）→ 派发。整段在 spawned task 里跑，
@@ -4167,7 +4126,7 @@ impl Inner {
     }
     /// 起一个一次性子进程跑这一拍（见 src/childrun.rs）。
     ///
-    /// 顺序：先写 runs(pending) → 再 spawn → 记账。写库失败就只喊一声、不动计划线
+    /// 定时任务与手动运行共用这一条路：先写 runs(pending) → 再 spawn → 记账。写库失败就只喊一声、不动计划线
     /// （下一拍 \(catch_swallowed_beat\) 会再来一次）。
     async fn spawn_child(&mut self, idx: usize, manual: bool, params: Option<Json>) {
         let t = &self.tasks[idx];
@@ -4182,46 +4141,16 @@ impl Inner {
             .await;
     }
 
-    /// 起一个子进程跑「某插件的某个 handler」——定时任务与 `run_once` 共用这一条路。
-    #[allow(clippy::too_many_arguments)]
-    /// 捡 `oneoff` 表里的请求，一条起一个进程（受 `run.max_concurrent` 限制）。
-    ///
-    /// 由两处驱动：每秒的空闲拍（`Cmd::IdleTick`）与到点派发之后。
-    /// 只靠 fire_due 的话，`run_once` 最坏要等 60 秒才被捡起来 —— 插件的
-    /// 「后续步骤」等不起那么久。
     /// 这个插件现在有没有子进程在跑。
     ///
     /// **同一个插件同一时间只跑一个**：这是插件侧的硬假设 —— 它们把状态写成
-    /// \`plugin-data/<名字>/state.json\` 这类文件，两个进程同时写就会互相踩
-    /// （2026-12-04 现场：yangshipin 两个一次性调用同毫秒起进程，rename 的 tmp 文件被
-    /// 对方先搬走 → ENOENT）。并发放在**插件之间**，插件内部保持串行。
+    /// `plugin-data/<名字>/state.json` 这类文件，两个进程同时写就会互相踩
+    /// （2026-12-04 现场：yangshipin 两个运行同毫秒起进程，rename 的 tmp 被对方先搬走 → ENOENT）。
+    /// 并发放在**插件之间**，插件内部保持串行。
     fn plugin_busy(&self, plugin: &str) -> bool {
         self.children.values().any(|c| c.plugin == plugin)
     }
 
-    async fn pump_oneoff(&mut self) {
-        while self.children.len() < crate::config::max_concurrent() {
-            // 只挑「这个插件现在没在跑」的请求：忙的留在队列里，下一拍再捡。
-            let busy: Vec<String> = self.children.values().map(|c| c.plugin.clone()).collect();
-            match take_oneoff_excluding(&self.db, &busy).await {
-                Ok(Some((id, plugin, handler, params, budget))) => {
-                    self.log.emit(
-                        &plugin,
-                        None,
-                        Level::Debug,
-                        format!("一次性调用 {handler}（请求 #{id}）起一个进程"),
-                    );
-                    self.spawn_child_run(plugin, handler.clone(), handler, budget, false, params, 0)
-                        .await;
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    self.log.emit("panel", None, Level::Error, format!("读一次性调用请求失败: {e}"));
-                    break;
-                }
-            }
-        }
-    }
     #[allow(clippy::too_many_arguments)]
     async fn spawn_child_run(
         &mut self,

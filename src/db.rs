@@ -126,22 +126,8 @@ fn migrate(conn: &mut Connection) -> Result<(), String> {
         -- 脚本页/任务页的「上一次运行」是 (plugin, task) → 最新一条。
         -- 没有这条索引时实测 1.5 万行同插件要 9ms/行，还带 USE TEMP B-TREE FOR ORDER BY。
         CREATE INDEX IF NOT EXISTS runs_plugin_task_id ON runs(plugin, task, id DESC);
-        -- 一次性调用的**请求队列**（`host.run_once`）。
-        --
-        -- 为什么是一张表而不是内存队列：调用方现在是**子进程**（一条任务一个进程），
-        -- 它和主进程之间只有这份库。写一行 = 请求一次；主进程每秒捡起来起一个新进程。
-        -- 子进程崩了也不丢（行还在），主进程重启也不丢。
-        CREATE TABLE IF NOT EXISTS oneoff (
-            id          INTEGER PRIMARY KEY,
-            plugin      TEXT NOT NULL,
-            handler     TEXT NOT NULL,
-            params      TEXT,
-            budget_ms   INTEGER NOT NULL,
-            at          INTEGER,          -- 最早什么时候可以跑（NULL = 立刻）
-            created_at  INTEGER NOT NULL,
-            picked_at   INTEGER           -- 已被主进程认领（起进程）的时刻
-        );
-        CREATE INDEX IF NOT EXISTS oneoff_pending ON oneoff(picked_at, at);
+        -- 0.10.0：`host.run_once` 删了，这张表不再有用（瞬时队列，丢了也无所谓）。
+        DROP TABLE IF EXISTS oneoff;
 
         CREATE TABLE IF NOT EXISTS logs (
             id          INTEGER PRIMARY KEY,

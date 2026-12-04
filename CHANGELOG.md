@@ -24,6 +24,10 @@ patch 只修 bug。
 - **host.run_once 语义变了**：以前是「同一个 runtime 里排队」，现在每个请求起一个进程，
   **真并行**（受 run.max_concurrent 限制），请求落库，子进程崩了也不丢。
 - readyz 的 plugins 改成「装了几个」，另加 loaded（真正有 runtime 的个数）。
+- **删掉 `host.run_once`**：并发与拆分交回插件（Node 里 `Promise.all`，llrt 里顺序循环）。
+  它原来是「避免占住唯一执行位」的手段，一条任务一个进程之后这个理由不成立了；`oneoff` 表一并 DROP。
+- **node 插件的 WebUI 声明补全**：`register_web` 与 `host.sidebar` 之前没映射到调度器，
+  侧栏入口和「这个插件有没有界面」的判定都会丢（shop 声明时报「0 条注册」）。
 
 没做：面板里那条 **llrt 常驻路径**还在（默认运行时就是它）。要彻底删掉它，前提是所有人都
 用 node —— 那是 0.10.x 之后的决定，不是这一版。

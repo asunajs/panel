@@ -715,7 +715,6 @@ pub fn router(st: AppState) -> Router {
         .route("/api/_runner/plugin_data_dir", post(crate::runner::plugin_data_dir))
         .route("/api/_runner/panel_version", post(crate::runner::panel_version))
         .route("/api/_runner/panel_at_least", post(crate::runner::panel_at_least))
-        .route("/api/_runner/run_once", post(crate::runner::run_once))
         .route("/api/_runner/job", post(crate::runner::job))
         .route("/api/_runner/sqlite", post(crate::runner::sqlite))
         .route("/api/_runner/ws_open", post(crate::runner::ws_open))
