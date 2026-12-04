@@ -1098,6 +1098,17 @@ impl Scheduler {
         })
         .await?
     }
+    /// 把「等插件装好再写」的 job 状态立刻刷一遍。
+    ///
+    /// 为什么需要：`SummaryAwait` / `BlockersAwait` 本来等 Loaded 才落库，而面板现在
+    /// 根本不加载插件（启动走 panel __declare）—— 声明期带回来的这些得由调用方主动刷。
+    pub async fn flush_jobs(&self, plugin: &str) -> usize {
+        let plugin = plugin.to_string();
+        self.call(|reply| Cmd::FlushAwaitJob { plugin, reply })
+            .await
+            .unwrap_or(0)
+    }
+
     /// 改一条任务的调度。`expr = None` 恢复插件注册的那条。
     ///
     /// 只换表达式：`runs` / 熔断计数 / 暂停状态全部保留。
@@ -2730,6 +2741,7 @@ impl Inner {
                 reg,
                 config,
                 sched,
+                jobs: None,
                 data_dir,
             plugin_root: root.clone(),
         };
@@ -3759,7 +3771,8 @@ impl Inner {
                 }
             }
         };
-        let token = node_dir.as_ref().map(|_| crate::runner::global().issue(&plugin, run_id));
+        // 令牌两种运行时都要发：llrt 子进程也用它回面板（set_job_* / 日志）。
+        let token = Some(crate::runner::global().issue(&plugin, run_id));
         let child = ChildRun {
             plugin: plugin.clone(),
             task: task.clone(),
@@ -3772,10 +3785,11 @@ impl Inner {
         let log = self.log.clone();
         let bin = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("panel"));
         let evt_text = evt.to_string();
+        let tok_env = token.clone().unwrap_or_default();
         tokio::spawn(async move {
             // 两个运行时的命令形状不同，但契约一样：argv + env + 退出码。
             let mut cmd = match (&node_dir, &token) {
-                (Some(dir), Some(tok)) => {
+                (Some(dir), Some(_tok)) => {
                     let mut c = tokio::process::Command::new(crate::config::runtime_bin(&cfg_json, &runtime));
                     c.arg("--import")
                         .arg(dir.join("loader.mjs"))
@@ -3784,7 +3798,7 @@ impl Inner {
                         .arg(&child.handler)
                         .arg(run_id.to_string())
                         .arg(&evt_text)
-                        .env("PANEL_RUN_TOKEN", tok)
+                        .env("PANEL_RUN_TOKEN", &tok_env)
                         .env("PANEL_RUN_ID", run_id.to_string())
                         .env("PANEL_PLUGIN", &child.plugin)
                         .env(
@@ -3800,7 +3814,15 @@ impl Inner {
                         .arg(&child.plugin)
                         .arg(&child.handler)
                         .arg(run_id.to_string())
-                        .arg(&evt_text);
+                        .arg(&evt_text)
+                        .env("PANEL_RUN_TOKEN", &tok_env)
+                        .env("PANEL_RUN_ID", run_id.to_string())
+                        .env("PANEL_PLUGIN", &child.plugin)
+                        .env(
+                            "PANEL_HOST_URL",
+                            std::env::var("PANEL_HOST_URL")
+                                .unwrap_or_else(|_| "http://127.0.0.1:8787".to_string()),
+                        );
                     c
                 }
             };

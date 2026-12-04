@@ -172,25 +172,19 @@ pub async fn job(
     let op = body.get("op").and_then(Value::as_str).unwrap_or("");
     let name = body.get("name").and_then(Value::as_str).unwrap_or("").to_string();
     let value = body.get("value").cloned().unwrap_or(Value::Null);
-    let job = match op {
-        "paused" => crate::scheduler::JobOp::Paused(value.as_bool().unwrap_or(false)),
-        "summary" => crate::scheduler::JobOp::SummaryAwait(value.as_str().unwrap_or("").to_string()),
-        "blockers" => crate::scheduler::JobOp::BlockersAwait(
-            value
-                .as_array()
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-                .unwrap_or_default(),
-        ),
-        "schedule" => crate::scheduler::JobOp::Schedule {
-            expr: value.get("expr").and_then(Value::as_str).map(str::to_string),
-            lead_ms: value.get("lead_ms").and_then(Value::as_u64),
-        },
-        other => return Err(ApiError::new(axum::http::StatusCode::BAD_REQUEST, "bad_request", format!("不认识的 job op: {other}"))),
+    let Some(job) = job_op_of(op, &value) else {
+        return Err(ApiError::new(
+            axum::http::StatusCode::BAD_REQUEST,
+            "bad_request",
+            format!("不认识的 job op: {op}"),
+        ));
     };
     st.sched
         .set_job_state(&ctx.plugin, &name, job)
         .await
         .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_REQUEST, "bad_request", e))?;
+    // SummaryAwait / BlockersAwait 本来等「插件装好」才落库；面板不再加载插件，这里主动刷。
+    let _ = st.sched.flush_jobs(&ctx.plugin).await;
     Ok(ok(Value::Null))
 }
 
@@ -437,4 +431,30 @@ pub async fn ws_close(
         .await
         .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "ws_error", e))?;
     Ok(ok(Value::Null))
+}
+
+/// 把 (op, value) 变成调度器的 JobOp —— `_runner/job` 端点与声明期回放共用。
+pub fn job_op_of(op: &str, value: &Value) -> Option<crate::scheduler::JobOp> {
+    Some(match op {
+        "paused" => crate::scheduler::JobOp::Paused(value.as_bool().unwrap_or(false)),
+        "summary" => {
+            let s = value.as_str().unwrap_or("");
+            if s.trim().is_empty() {
+                crate::scheduler::JobOp::Summary(None)
+            } else {
+                crate::scheduler::JobOp::SummaryAwait(s.trim().to_string())
+            }
+        }
+        "blockers" => crate::scheduler::JobOp::BlockersAwait(
+            value
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .unwrap_or_default(),
+        ),
+        "schedule" => crate::scheduler::JobOp::Schedule {
+            expr: value.get("expr").and_then(Value::as_str).map(str::to_string),
+            lead_ms: value.get("lead_ms").and_then(Value::as_u64),
+        },
+        _ => return None,
+    })
 }

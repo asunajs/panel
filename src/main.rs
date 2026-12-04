@@ -573,6 +573,26 @@ async fn load_all(
                             Level::Info,
                             format!("插件 {name} 已声明（{n} 条注册，运行时 {runtime}）"),
                         );
+                        // 声明期插件写的 set_job_*（摘要 / 条件 / 暂停 / 计划）：
+                        // 那时面板还没起来，子进程攒着带回来，这里统一应用。
+                        for j in v.get("jobs").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+                            let op = j.get("op").and_then(|x| x.as_str()).unwrap_or("");
+                            let tname = j.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                            let value = j.get("value").cloned().unwrap_or(serde_json::Value::Null);
+                            if let Some(job_op) = crate::runner::job_op_of(op, &value) {
+                                if let Err(e) = sched.set_job_state(&name, tname, job_op).await {
+                                    log.emit(
+                                        "panel",
+                                        None,
+                                        Level::Debug,
+                                        format!("插件 {name} 的 {op}({tname}) 没应用上: {e}"),
+                                    );
+                                }
+                            }
+                        }
+                        // SummaryAwait / BlockersAwait 等「插件装好」才落库 —— 面板不再加载插件，
+                        // 声明期带回来的这些要主动刷一次。
+                        let _ = sched.flush_jobs(&name).await;
                     }
                     Err(e) => {
                         if let Ok(mut g) = errors.lock() {

@@ -57,9 +57,9 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
         db: db.clone(),
         reg,
         config,
-        // 子进程没有调度器：插件要是调 set_job_*，会得到「脚本里没有任务表」以外的
-        // 明确报错（见 hostapi::sched_of）。
+        // 子进程没有调度器：set_job_* 走 HTTP 回面板（见 hostapi::job_fallback）。
         sched: None,
+        jobs: None,
         data_dir: data_dir.clone(),
         plugin_root: root.clone(),
     };
@@ -207,6 +207,7 @@ pub async fn web(args: &[String]) -> Result<i32, String> {
         reg,
         config,
         sched: None,
+        jobs: None,
         data_dir: data_dir.clone(),
         plugin_root: root.clone(),
     };
@@ -258,6 +259,15 @@ pub async fn declare(args: &[String]) -> Result<i32, String> {
         }
         out
     });
+    // set_job_* 在声明期没有调度器：先攒着，父进程声明完统一应用。
+    let (jobs_tx, mut jobs_rx) = tokio::sync::mpsc::unbounded_channel();
+    let jobs_collector = tokio::spawn(async move {
+        let mut out: Vec<Json> = Vec::new();
+        while let Some(j) = jobs_rx.recv().await {
+            out.push(j);
+        }
+        out
+    });
 
     let (source, root) = crate::pluginfs::read_source(&plugins_dir, &plugin)?;
     let handle = crate::hostapi::HostHandle {
@@ -268,6 +278,7 @@ pub async fn declare(args: &[String]) -> Result<i32, String> {
         reg,
         config,
         sched: None,
+        jobs: Some(jobs_tx),
         data_dir: data_dir.clone(),
         plugin_root: root.clone(),
     };
@@ -275,6 +286,7 @@ pub async fn declare(args: &[String]) -> Result<i32, String> {
     let loaded = crate::engine::Plugin::load_in_dir(&source, root, handle).await;
     drop(loaded);
     let regs = collector.await.map_err(|e| e.to_string())?;
+    let jobs = jobs_collector.await.map_err(|e| e.to_string())?;
 
     let mut crons = Vec::new();
     let mut handlers = Vec::new();
@@ -317,6 +329,7 @@ pub async fn declare(args: &[String]) -> Result<i32, String> {
         "handlers": handlers,
         "web": web,
         "sidebar": sidebar,
+        "jobs": jobs,
     });
     println!("{out}");
     Ok(0)

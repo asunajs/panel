@@ -82,6 +82,9 @@ pub struct HostHandle {
     /// 调度器句柄（只有插件加载时给）。脚本没有任务表，所以是 None ——
     /// `set_job_*` 在脚本里会直接报错，而不是静默无事发生。
     pub sched: Option<crate::scheduler::Scheduler>,
+    /// 声明期（panel __declare）收集 set_job_*：面板这时还没起来，只能先攒着，
+    /// 声明完由父进程统一应用。运行期是 None —— 那时走 HTTP 回面板。
+    pub jobs: Option<tokio::sync::mpsc::UnboundedSender<Json>>,
     /// 数据目录：插件自己的配置在 `<data_dir>/plugin-data/<name>/config.json`。
     pub data_dir: std::path::PathBuf,
     /// 目录式插件自己的目录（`plugins/<name>/`）；单文件插件是 `None`。
@@ -823,20 +826,51 @@ fn job_target(h: &HostHandle, name: &str) -> std::result::Result<(String, String
     }
 }
 
-/// 调度器句柄：脚本里没有任务表，所以这里要给出明确错误而不是静默无事发生。
-fn sched_of(ctx: &Ctx<'_>, h: &HostHandle) -> Result<crate::scheduler::Scheduler> {
-    h.sched.clone().ok_or_else(|| {
-        err(
+
+/// 子进程里没有调度器：把 set_job_* 交给面板。
+///
+/// 两条路：声明期攒进内存通道（父进程声明完统一应用）；运行期直接 POST
+/// /api/_runner/job（和 node 侧 host.mjs 走同一个端点、同一份令牌）。
+fn job_fallback(ctx: &Ctx, h: &HostHandle, op: &str, name: &str, value: Json) -> Result<()> {
+    if let Some(tx) = &h.jobs {
+        let _ = tx.send(serde_json::json!({ "op": op, "name": name, "value": value }));
+        return Ok(());
+    }
+    let base = std::env::var("PANEL_HOST_URL").unwrap_or_default();
+    let token = std::env::var("PANEL_RUN_TOKEN").unwrap_or_default();
+    if base.is_empty() || token.is_empty() {
+        return Err(err(
             ctx,
             "脚本里没有任务表：set_job_* 只能在插件里用（脚本请用「计划」字段排程）".to_string(),
-        )
-    })
+        ));
+    }
+    let body = serde_json::json!({ "op": op, "name": name, "value": value }).to_string();
+    let opts = serde_json::json!({
+        "method": "POST",
+        "headers": { "content-type": "application/json", "x-runner-token": token },
+        "body": body,
+    });
+    let url = format!("{base}/api/_runner/job");
+    crate::sync_bridge::run_on(
+        tokio::runtime::Handle::current(),
+        // 目标是**面板自己**（回环）：这不是插件可控的出站流量，
+        // 走 SSRF 门只会把自己挡掉（node 侧 host.mjs 用的也是原生 fetch）。
+        async move {
+            crate::outbound::fetch_json_with(url, &opts, None, true)
+                .await
+                .map(|_| ())
+        },
+        std::time::Duration::from_secs(10),
+    )
+    .map_err(|e| err(ctx, e))
 }
-
 async fn op_set_job_paused(ctx: Ctx<'_>, name: String, paused: bool) -> Result<()> {
     let h = host(&ctx)?;
-    let sched = sched_of(&ctx, &h)?;
     let (p, t) = job_target(&h, &name).map_err(|e| err(&ctx, e))?;
+    // 子进程里没有调度器：交给面板（声明期攒着 / 运行期 POST）。
+    let Some(sched) = h.sched.clone() else {
+        return job_fallback(&ctx, &h, "paused", &t, serde_json::json!(paused));
+    };
     sched
         .set_job_state(&p, &t, crate::scheduler::JobOp::Paused(paused))
         .await
@@ -845,8 +879,11 @@ async fn op_set_job_paused(ctx: Ctx<'_>, name: String, paused: bool) -> Result<(
 
 async fn op_set_job_summary(ctx: Ctx<'_>, name: String, text: String) -> Result<()> {
     let h = host(&ctx)?;
-    let sched = sched_of(&ctx, &h)?;
     let (p, t) = job_target(&h, &name).map_err(|e| err(&ctx, e))?;
+    // 子进程里没有调度器：交给面板（声明期攒着 / 运行期 POST）。
+    let Some(sched) = h.sched.clone() else {
+        return job_fallback(&ctx, &h, "summary", &t, serde_json::json!(text.trim()));
+    };
     let s = if text.trim().is_empty() {
         None
     } else {
@@ -869,7 +906,6 @@ async fn op_set_job_summary(ctx: Ctx<'_>, name: String, text: String) -> Result<
 
 async fn op_set_job_blockers(ctx: Ctx<'_>, name: String, blockers: String) -> Result<()> {
     let h = host(&ctx)?;
-    let sched = sched_of(&ctx, &h)?;
     let (p, t) = job_target(&h, &name).map_err(|e| err(&ctx, e))?;
     let v: Json = serde_json::from_str(&blockers).unwrap_or(Json::Null);
     let list: Vec<String> = match v {
@@ -879,6 +915,10 @@ async fn op_set_job_blockers(ctx: Ctx<'_>, name: String, blockers: String) -> Re
             .collect(),
         Json::String(s) => vec![s],
         _ => Vec::new(),
+    };
+    // 子进程里没有调度器：交给面板（声明期攒着 / 运行期 POST）。
+    let Some(sched) = h.sched.clone() else {
+        return job_fallback(&ctx, &h, "blockers", &t, serde_json::json!(list));
     };
     sched
         .set_job_state(&p, &t, crate::scheduler::JobOp::BlockersAwait(list))
@@ -909,7 +949,6 @@ fn only_keys(o: &Json, allowed: &[&str], what: &str) -> std::result::Result<(), 
 }
 async fn op_set_job_schedule(ctx: Ctx<'_>, name: String, opts: String) -> Result<()> {
     let h = host(&ctx)?;
-    let sched = sched_of(&ctx, &h)?;
     let (p, t) = job_target(&h, &name).map_err(|e| err(&ctx, e))?;
     let o: Json =
         serde_json::from_str(&opts).map_err(|e| err(&ctx, format!("参数不是合法 JSON: {e}")))?;
@@ -919,6 +958,10 @@ async fn op_set_job_schedule(ctx: Ctx<'_>, name: String, opts: String) -> Result
         .and_then(Json::as_str)
         .map(|s| s.trim().to_string());
     let lead = o.get("lead_ms").and_then(Json::as_u64);
+    // 子进程里没有调度器：交给面板（声明期攒着 / 运行期 POST）。
+    let Some(sched) = h.sched.clone() else {
+        return job_fallback(&ctx, &h, "schedule", &t, serde_json::json!({ "expr": expr, "lead_ms": lead }));
+    };
     sched
         .set_job_state(
             &p,
