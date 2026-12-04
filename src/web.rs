@@ -1435,12 +1435,18 @@ async fn readyz(State(st): State<AppState>) -> Response {
             .await
             .unwrap_or(0);
         let p = installed.saturating_sub(disabled as usize);
+        // 任务数**从库里数**：`sched.tasks()` 是给界面用的视图，把「建议」也算成了行，
+        // 拿它当任务数会虚高（实测 19 vs 库里 9），监控看到了会以为任务重复了。
         let t = st
-            .sched
-            .tasks()
+            .db
+            .call(|c| {
+                c.query_row("SELECT count(*) FROM tasks WHERE deleted_at IS NULL", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .map_err(|e| e.to_string())
+            })
             .await
-            .map(|v| v.iter().filter(|x| !x.deleted).count())
-            .unwrap_or(0);
+            .unwrap_or(0) as usize;
         (p, t)
     })
     .await
