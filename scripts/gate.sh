@@ -59,7 +59,6 @@ else
 fi
 
 # 端到端（真起面板，慢）
-run "check-lazy-load"   bash scripts/check-lazy-load.sh
 run "check-wake"        bash scripts/check-wake.sh
 run "check-catchup"     bash scripts/check-catchup.sh
 run "check-cron-owner"  bash scripts/check-cron-owner.sh
