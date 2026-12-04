@@ -26,6 +26,9 @@ patch 只修 bug。
 - readyz 的 plugins 改成「装了几个」，另加 loaded（真正有 runtime 的个数）。
 - **删掉 `host.run_once`**：并发与拆分交回插件（Node 里 `Promise.all`，llrt 里顺序循环）。
   它原来是「避免占住唯一执行位」的手段，一条任务一个进程之后这个理由不成立了；`oneoff` 表一并 DROP。
+- **`set_job_*` 在声明期和运行期都能用了**：面板不再加载插件之后，子进程里没有调度器，
+  这两个时机调 `set_job_summary/blockers/paused/schedule` 会报「没有任务表」。现在声明期攒着
+  随声明带回、运行期直接 POST 回面板。
 - **node 插件的 WebUI 声明补全**：`register_web` 与 `host.sidebar` 之前没映射到调度器，
   侧栏入口和「这个插件有没有界面」的判定都会丢（shop 声明时报「0 条注册」）。
 
