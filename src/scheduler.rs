@@ -1443,26 +1443,38 @@ pub async fn push_oneoff(
 }
 
 /// 捡一条到点的请求并**立刻认领**（同一行不会被两个 tick 各起一个进程）。
-async fn take_oneoff(db: &Db) -> Result<Option<(i64, String, String, Option<Json>, u64)>, String> {
+/// 捡一条待跑的一次性调用。
+///
+/// `busy` 里的插件**跳过**（同插件串行，见 plugin_busy）：它们留在队列里，下一拍再捡。
+async fn take_oneoff_excluding(
+    db: &Db,
+    busy: &[String],
+) -> Result<Option<(i64, String, String, Option<Json>, u64)>, String> {
+    let busy = busy.to_vec();
     let now = Local::now().timestamp_millis();
     db.call(move |c| {
-        let row = {
+        // 取一小批候选再在 Rust 里过滤：忙的插件可能排在最前面，SQL 里拼 NOT IN 反而难读。
+        let mut row: Option<(i64, String, String, Option<String>, i64)> = None;
+        {
             let mut st = c
-                .prepare("SELECT id,plugin,handler,params,budget_ms FROM oneoff WHERE picked_at IS NULL AND (at IS NULL OR at <= ?1) ORDER BY id LIMIT 1")
+                .prepare("SELECT id,plugin,handler,params,budget_ms FROM oneoff WHERE picked_at IS NULL AND (at IS NULL OR at <= ?1) ORDER BY id LIMIT 32")
                 .map_err(|e| e.to_string())?;
             let mut rows = st.query([now]).map_err(|e| e.to_string())?;
-            match rows.next().map_err(|e| e.to_string())? {
-                Some(r) => {
-                    let id: i64 = r.get(0).map_err(|e| e.to_string())?;
-                    let plugin: String = r.get(1).map_err(|e| e.to_string())?;
-                    let handler: String = r.get(2).map_err(|e| e.to_string())?;
-                    let params: Option<String> = r.get(3).map_err(|e| e.to_string())?;
-                    let budget: i64 = r.get(4).map_err(|e| e.to_string())?;
-                    Some((id, plugin, handler, params, budget))
+            while let Some(r) = rows.next().map_err(|e| e.to_string())? {
+                let plugin: String = r.get(1).map_err(|e| e.to_string())?;
+                if busy.iter().any(|b| b == &plugin) {
+                    continue;
                 }
-                None => None,
+                row = Some((
+                    r.get(0).map_err(|e| e.to_string())?,
+                    plugin,
+                    r.get(2).map_err(|e| e.to_string())?,
+                    r.get(3).map_err(|e| e.to_string())?,
+                    r.get(4).map_err(|e| e.to_string())?,
+                ));
+                break;
             }
-        };
+        }
         let Some((id, plugin, handler, params, budget)) = row else {
             return Ok(None);
         };
@@ -1940,6 +1952,7 @@ impl Inner {
                 || !t.enabled
                 || t.in_flight
                 || t.schedule.is_none()
+                || self.plugin_busy(&t.plugin)
             {
                 continue;
             }
@@ -4028,6 +4041,10 @@ impl Inner {
             .map(|(i, _)| i)
             .collect();
         for i in due {
+            // 同一插件串行：它还有进程在跑就等下一拍（任务仍是「到期」状态，不会丢拍）。
+            if self.plugin_busy(&self.tasks[i].plugin) {
+                continue;
+            }
             // 先记「中间漏了几拍」：进程被挂起 / 机器休眠过才会有。补跑只补这一次，
             // 但少了几拍必须说出来（下面是「按现在的节拍继续」，不是「重放」）。
             if let Some(schedule) = self.tasks[i].schedule.clone() {
@@ -4171,9 +4188,21 @@ impl Inner {
     /// 由两处驱动：每秒的空闲拍（`Cmd::IdleTick`）与到点派发之后。
     /// 只靠 fire_due 的话，`run_once` 最坏要等 60 秒才被捡起来 —— 插件的
     /// 「后续步骤」等不起那么久。
+    /// 这个插件现在有没有子进程在跑。
+    ///
+    /// **同一个插件同一时间只跑一个**：这是插件侧的硬假设 —— 它们把状态写成
+    /// \`plugin-data/<名字>/state.json\` 这类文件，两个进程同时写就会互相踩
+    /// （2026-12-04 现场：yangshipin 两个一次性调用同毫秒起进程，rename 的 tmp 文件被
+    /// 对方先搬走 → ENOENT）。并发放在**插件之间**，插件内部保持串行。
+    fn plugin_busy(&self, plugin: &str) -> bool {
+        self.children.values().any(|c| c.plugin == plugin)
+    }
+
     async fn pump_oneoff(&mut self) {
         while self.children.len() < crate::config::max_concurrent() {
-            match take_oneoff(&self.db).await {
+            // 只挑「这个插件现在没在跑」的请求：忙的留在队列里，下一拍再捡。
+            let busy: Vec<String> = self.children.values().map(|c| c.plugin.clone()).collect();
+            match take_oneoff_excluding(&self.db, &busy).await {
                 Ok(Some((id, plugin, handler, params, budget))) => {
                     self.log.emit(
                         &plugin,
@@ -4244,6 +4273,12 @@ impl Inner {
             return;
         }
 
+        self.log.emit(
+            &plugin,
+            Some(run_id),
+            Level::Debug,
+            format!("选运行时 {runtime}（任务 {task}）"),
+        );
         let node_dir = if runtime == "llrt" {
             None
         } else {
