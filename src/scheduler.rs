@@ -1926,6 +1926,12 @@ async fn load_saved(db: &Db) -> HashMap<(String, String), SavedTask> {
 }
 
 impl Inner {
+    /// 下一觉睡多久。
+    ///
+    /// ⚠ 这里**不能**再看「插件在不在内存」：一条任务一个进程之后，插件在不在面板里
+    /// 与「到点要不要跑」无关。以前带着 `plugins.contains_key` 这个条件，node 运行时下
+    /// 一个插件都不会加载 ⇒ 所有任务被跳过 ⇒ 退化成 60 秒才看一次 ⇒ 每一拍都晚几十秒，
+    /// 靠 catch_swallowed_beat 补跑（2026-12-04 实测）。
     fn sleep_hint(&self, now: DateTime<Local>) -> Duration {
         let mut best: Option<DateTime<Local>> = None;
         for t in &self.tasks {
@@ -1934,7 +1940,6 @@ impl Inner {
                 || !t.enabled
                 || t.in_flight
                 || t.schedule.is_none()
-                || !self.plugins.contains_key(&t.plugin)
             {
                 continue;
             }
@@ -3944,8 +3949,6 @@ impl Inner {
         if self.draining {
             return; // 不推进 next_fire：重启后欠下的那一拍还会补
         }
-        // 兜底：刚过去的那一拍如果没跑过，现在补上（不信任 next_fire）。
-        self.catch_swallowed_beat(now).await;
         // 对账：谁的「下一拍」比 cron 算出来的远了一小时以上，就说明中间有一拍被吞了。
         self.audit_beats(now);
         // 先把快到点的、已卸载的插件装回来。提前 3 分钟，够它读文件 + 跑顶层代码。
@@ -4067,6 +4070,11 @@ impl Inner {
             self.persist_task(i);
             self.spawn_child(i, false, None).await;
         }
+        // 兜底：**在正常派发之后**再查「刚才那一拍是不是真的没跑」。
+        //
+        // 放在前面的话，同一次 tick 里正常路径刚派发完、还没置 last_beat_fired，
+        // 兜底会把它当成「漏了」再报一次（实测：准点跑的任务也留一条「现在补跑」）。
+        self.catch_swallowed_beat(now).await;
         self.pump_oneoff().await;
     }
 
