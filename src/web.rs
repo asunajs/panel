@@ -1420,7 +1420,7 @@ async fn readyz(State(st): State<AppState>) -> Response {
     // 现在最多等 2 秒，超时就明确回 503「调度器在忙」，语义是「现在别把流量发过来」。
     let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mark = busy.clone();
-    let (plugins, loaded, tasks) = match tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    let (plugins, tasks) = match tokio::time::timeout(std::time::Duration::from_secs(2), async {
         // `plugins` 是「**装了几个**」（磁盘上有几个插件，减去停用的），不是「加载了几个」。
         // 一条任务一个进程之后，插件平时根本不在面板里（node 运行时尤其如此），
         // 拿「已加载」当插件数会让部署脚本以为还没加载完、界面显示少几个。
@@ -1434,21 +1434,20 @@ async fn readyz(State(st): State<AppState>) -> Response {
             .await
             .unwrap_or(0);
         let p = installed.saturating_sub(disabled as usize);
-        let loaded = st.sched.plugins().await.map(|v| v.len()).unwrap_or(0);
         let t = st
             .sched
             .tasks()
             .await
             .map(|v| v.iter().filter(|x| !x.deleted).count())
             .unwrap_or(0);
-        (p, loaded, t)
+        (p, t)
     })
     .await
     {
         Ok(v) => v,
         Err(_) => {
             mark.store(true, std::sync::atomic::Ordering::Relaxed);
-            (0, 0, 0)
+            (0, 0)
         }
     };
     let sched_busy = busy.load(std::sync::atomic::Ordering::Relaxed);
@@ -1468,8 +1467,6 @@ async fn readyz(State(st): State<AppState>) -> Response {
     let body = json!({
         "ok": ok,
         "plugins": plugins,
-        // 面板进程里真正装着 runtime 的插件数（node 运行时下通常是 0，正常）。
-        "loaded": loaded,
         "tasks": tasks,
         "failed_plugins": failed_plugins,
         "outbox_failed": outbox_failed,

@@ -231,3 +231,93 @@ fn emit_err(log: &crate::log::LogHub, plugin: &str, e: String) -> Result<i32, St
     // 非 0 只留给「连 JSON 都没吐出来」的崩溃。
     Ok(0)
 }
+
+
+/// `panel __declare <插件>`：跑一遍插件顶层，把它注册了什么打到 stdout（一行 JSON）。
+///
+/// 这是面板**唯一**获取 llrt 插件声明的方式 —— 面板进程自己不再加载插件。
+/// 输出形状和 node 侧 declare.mjs 完全一致（`runner::regs_of` 两边共用）。
+pub async fn declare(args: &[String]) -> Result<i32, String> {
+    let plugin = args
+        .first()
+        .cloned()
+        .ok_or_else(|| "用法：panel __declare <插件>".to_string())?;
+    let data_dir = crate::resolve_dir("PANEL_DATA_DIR", "data");
+    let plugins_dir = crate::resolve_dir("PANEL_PLUGINS_DIR", "plugins");
+    let db = crate::db::Db::open(&data_dir.join("panel.db"))?;
+    let log = crate::log::LogHub::new(db.clone());
+    let cfg = crate::config::load(&data_dir).unwrap_or(Json::Null);
+    let config = crate::config_store::ConfigStore::new(&cfg);
+
+    let inv = std::sync::Arc::new(crate::engine::Invocation::default());
+    let (reg, mut reg_rx) = tokio::sync::mpsc::unbounded_channel();
+    let collector = tokio::spawn(async move {
+        let mut out: Vec<crate::hostapi::Registration> = Vec::new();
+        while let Some(r) = reg_rx.recv().await {
+            out.push(r);
+        }
+        out
+    });
+
+    let (source, root) = crate::pluginfs::read_source(&plugins_dir, &plugin)?;
+    let handle = crate::hostapi::HostHandle {
+        plugin: plugin.clone(),
+        inv,
+        log: log.clone(),
+        db: db.clone(),
+        reg,
+        config,
+        sched: None,
+        data_dir: data_dir.clone(),
+        plugin_root: root.clone(),
+    };
+    // 只要顶层跑完：注册全在通道里。drop 掉 runtime 让 handle 释放，通道关闭。
+    let loaded = crate::engine::Plugin::load_in_dir(&source, root, handle).await;
+    drop(loaded);
+    let regs = collector.await.map_err(|e| e.to_string())?;
+
+    let mut crons = Vec::new();
+    let mut handlers = Vec::new();
+    let mut web = Vec::new();
+    let mut sidebar: Option<Json> = None;
+    for r in regs {
+        match r {
+            crate::hostapi::Registration::Cron {
+                name,
+                cron,
+                budget_ms,
+                params,
+                lead_ms,
+                ..
+            } => crons.push(serde_json::json!({
+                "name": name,
+                "cron": cron,
+                "budget_ms": budget_ms,
+                "opts": { "params": params, "lead_ms": lead_ms },
+            })),
+            crate::hostapi::Registration::Handler {
+                name,
+                budget_ms,
+                paused,
+                hidden,
+                ..
+            } => handlers.push(serde_json::json!({
+                "name": name,
+                "budget_ms": budget_ms,
+                "opts": { "paused": paused, "hidden": hidden },
+            })),
+            crate::hostapi::Registration::Web { .. } => web.push(Json::Null),
+            crate::hostapi::Registration::Sidebar { title, order, .. } => {
+                sidebar = Some(serde_json::json!({ "title": title, "order": order }));
+            }
+        }
+    }
+    let out = serde_json::json!({
+        "crons": crons,
+        "handlers": handlers,
+        "web": web,
+        "sidebar": sidebar,
+    });
+    println!("{out}");
+    Ok(0)
+}

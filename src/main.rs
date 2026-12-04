@@ -144,6 +144,11 @@ async fn main() -> Result<(), String> {
             let code = childrun::web(&args[1..]).await?;
             std::process::exit(code);
         }
+        // 声明：面板进程不加载插件，靠这个子命令拿「注册了什么」。
+        Some("__declare") => {
+            let code = childrun::declare(&args[1..]).await?;
+            std::process::exit(code);
+        }
         Some("net") => return gh::check_cli().await,
         Some("migrate") => return migrate::run(&args[1..]),
         Some("keygen") => return backup::keygen(),
@@ -507,36 +512,8 @@ async fn load_all(
     // 界面上禁用过的插件不再加载（持久状态，不是这次进程的临时决定）。
     // （懒加载的判据在下面每个插件加载前现算，见 lazy_on / surfaces）
     let disabled = db::plugin_disabled_names(db).await;
-    let suspended = db::plugin_suspended_names(db).await;
-    // 按需加载：启动时能不装的就不装。
-    //
-    // 判据只有一条能成立才省：**这个插件没有界面**（上次加载时没 register_web / sidebar），
-    // 且它库里那些任务下一次到点都还在窗口之外。有界面的必须装 —— 用户可能正打开着它。
-    // 从没加载过的插件（库里没有 surface 记录）也照装一次，否则永远发现不了它的任务。
-    let lazy_on = {
-        let cfg_text = cfg.snapshot();
-        let v: serde_json::Value =
-            serde_json::from_str(&cfg_text).unwrap_or(serde_json::Value::Null);
-        v.get("plugins")
-            .and_then(|p| p.get("lazy_load"))
-            .and_then(|x| x.as_bool())
-            .unwrap_or(true)
-    };
-    // 「这个插件装过没有」永远要查：安装（第一次见到它）时要采纳它的 cron 建议。
-    // 懒加载的判据也用它，但即便 lazy_load 关着，安装判定仍然需要这份数据。
+    // 「这个插件装过没有」：安装（第一次见到它）时采纳它的 cron 建议。
     let known = db::plugin_surfaces(db).await;
-    let surfaces = if lazy_on {
-        known.clone()
-    } else {
-        std::collections::HashMap::new()
-    };
-    let saved_rows = if lazy_on {
-        db::saved_task_rows(db).await
-    } else {
-        Vec::new()
-    };
-    let mut lazy_tasks: Vec<scheduler::LazyTask> = Vec::new();
-    let mut lazy_names: Vec<String> = Vec::new();
     for name in names {
         if disabled.contains(&name) {
             log.emit(
@@ -571,164 +548,52 @@ async fn load_all(
                 );
             }
         }
-        if lazy_on && !suspended.contains(&name) {
-            if let Some((has_web, has_nav)) = surfaces.get(&name).copied() {
-                if !has_web && !has_nav {
-                    let now_ms = chrono::Local::now().timestamp_millis();
-                    let mine: Vec<&crate::db::SavedTaskRow> =
-                        saved_rows.iter().filter(|r| r.0 == name).collect();
-                    let live_next: Vec<Option<i64>> = mine
-                        .iter()
-                        .filter(|r| r.6.is_none())
-                        .map(|r| r.5)
-                        .collect();
-                    if scheduler::should_start_unloaded(
-                        has_web,
-                        has_nav,
-                        &live_next,
-                        now_ms,
-                        scheduler::IDLE_WAKE_WINDOW_MS,
-                    ) {
-                        for r in mine {
-                            lazy_tasks.push(scheduler::LazyTask {
-                                plugin: r.0.clone(),
-                                name: r.1.clone(),
-                                cron: r.2.clone(),
-                                suggest_cron: r.7.clone(),
-                                budget_ms: r.3,
-                                suggest_budget_ms: r.8,
-                                override_budget_ms: r.9,
-                                enabled: r.4,
-                                next_at: r.5,
-                                deleted_at: r.6,
-                            });
-                        }
-                        lazy_names.push(name.clone());
-                        continue;
-                    }
-                }
-            }
-        }
-        let source = match crate::pluginfs::read_source(dir, &name).map(|(src, _)| src) {
-            Ok(s) => s,
-            Err(e) => {
-                log.emit("panel", None, Level::Error, format!("读 {name} 失败: {e}"));
-                if let Ok(mut g) = errors.lock() {
-                    g.insert(name.clone(), e);
-                }
-                continue;
-            }
-        };
-        // 单个插件的加载也要有上限：插件在加载期跑顶层代码，可能 await 一个没有超时的网络调用。
-        // 没有这一层，一个插件卡住 = 后面的插件永远不加载 + 启动永远不结束（实测）。
-        // 60 秒对「读配置 + 建路由 + 打一次 API」足够宽；超时算加载失败，界面能看到原因。
-        // 第一次见到这个插件 = 装它：这次注册的 cron 建议直接采纳（复制成生效计划）。
-        // 之后重载 / 重启都只更新建议，不动生效计划 —— 生效计划以用户改动为准。
-        // **默认 node**：不把插件装进面板进程，改成「跑一次声明」拿到它注册了什么。
-        //
-        // 这就是运行时分离的最后一步：面板进程里再也没有插件 runtime，
-        // 也就没有 busy / 排队 / 空闲卸载那一整套。声明失败就退回 llrt 加载路径
-        // （老插件、或用了 node 里没有的 API 的插件，不至于直接消失）。
+        // 一律「跑一次声明」：面板进程不加载插件（llrt 也一样，走 panel __declare）。
         let runtime = {
             let text = cfg.snapshot();
-            let v: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            let v: serde_json::Value =
+                serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
             crate::config::runtime_for(&name, &v)
         };
-        if runtime != "llrt" {
-            let adopt = !known.contains_key(&name);
-            let data_dir = crate::resolve_dir("PANEL_DATA_DIR", "data");
-            match crate::runner::declare(&data_dir, dir, &name, &runtime).await {
-                Ok(v) => {
-                    let regs = crate::runner::regs_of(&name, &v);
-                    let n = regs.len();
-                    match sched.declare(&name, regs, adopt).await {
-                        Ok(_) => {
-                            crate::manifest::note_loaded(dir, &name);
-                            if let Ok(mut g) = errors.lock() {
-                                g.remove(&name);
-                            }
-                            log.emit(
-                                "panel",
-                                None,
-                                Level::Info,
-                                format!("插件 {name} 已声明（{n} 条注册，运行时 {runtime}）"),
-                            );
-                            continue;
+        let adopt = !known.contains_key(&name);
+        let data_dir = crate::resolve_dir("PANEL_DATA_DIR", "data");
+        match crate::runner::declare(&data_dir, dir, &name, &runtime).await {
+            Ok(v) => {
+                let regs = crate::runner::regs_of(&name, &v);
+                let n = regs.len();
+                match sched.declare(&name, regs, adopt).await {
+                    Ok(_) => {
+                        crate::manifest::note_loaded(dir, &name);
+                        if let Ok(mut g) = errors.lock() {
+                            g.remove(&name);
                         }
-                        Err(e) => log.emit(
+                        log.emit(
                             "panel",
                             None,
-                            Level::Warn,
-                            format!("插件 {name} 的注册没能进调度器（{e}），改用 llrt 加载"),
-                        ),
+                            Level::Info,
+                            format!("插件 {name} 已声明（{n} 条注册，运行时 {runtime}）"),
+                        );
+                    }
+                    Err(e) => {
+                        if let Ok(mut g) = errors.lock() {
+                            g.insert(name.clone(), e.clone());
+                        }
+                        log.emit(
+                            "panel",
+                            None,
+                            Level::Error,
+                            format!("插件 {name} 的注册没能进调度器: {e}"),
+                        );
                     }
                 }
-                Err(e) => log.emit(
-                    "panel",
-                    None,
-                    Level::Warn,
-                    format!("插件 {name} 声明失败（{e}），改用 llrt 加载"),
-                ),
-            }
-        }
-        let adopt = !known.contains_key(&name);
-        let loaded = tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            sched.load_adopt(&name, source, adopt),
-        )
-        .await;
-        let loaded = match loaded {
-            Ok(r) => r,
-            Err(_) => {
-                log.emit(
-                    "panel",
-                    None,
-                    Level::Error,
-                    format!("插件 {name} 加载超过 60 秒没结束，已跳过（多半卡在顶层 await 的网络调用上）"),
-                );
-                if let Ok(mut g) = errors.lock() {
-                    g.insert(name.clone(), "加载超时（60s）".to_string());
-                }
-                continue;
-            }
-        };
-        match loaded {
-            Ok(()) => {
-                if let Ok(mut g) = errors.lock() {
-                    g.remove(&name);
-                }
-                // 记下这一刻的文件指纹：下次「扫描目录」才知道哪些文件改过。
-                crate::manifest::note_loaded(dir, &name);
-                log.emit("panel", None, Level::Info, format!("插件 {name} 已加载"));
             }
             Err(e) => {
                 if let Ok(mut g) = errors.lock() {
                     g.insert(name.clone(), e.clone());
                 }
-                log.emit(
-                    "panel",
-                    None,
-                    Level::Error,
-                    format!("插件 {name} 加载失败: {e}"),
-                );
+                log.emit("panel", None, Level::Error, format!("插件 {name} 声明失败: {e}"));
             }
         }
-    }
-
-    // 按需加载：没加载的插件的任务行照样进任务表 —— 用户能在任务页看到计划、
-    // 暂停、改计划，只是不能立刻执行（没有运行时）。到点前三分钟会自动装回来。
-    if !lazy_tasks.is_empty() {
-        let n = sched.seed_lazy(lazy_tasks, lazy_names.clone()).await;
-        log.emit(
-            "panel",
-            None,
-            Level::Info,
-            format!(
-                "按需加载：{} 个插件这次启动没有加载（{} 条任务照常列出）；到点前 3 分钟、手动执行、打开它的界面都会自动装回来",
-                lazy_names.len(),
-                n
-            ),
-        );
     }
 }
 

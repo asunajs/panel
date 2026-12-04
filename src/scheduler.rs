@@ -345,67 +345,7 @@ fn skipped_beats(
     n
 }
 
-/// 按库里的行造一个「按需加载」的占位任务。
-///
-/// 与真注册只差两件事：`lazy = true`（没有 JS 运行时，派发不了），以及
-/// **`base_cron` 来自插件建议**（`tasks.suggest_cron`）。
-///
-/// ⚠ 为什么 base 不能沿用 `with_opts` 给的那个：它等于库里**生效**的 cron，已经含了
-/// 用户的覆盖。拿它当 base 的话 `cron == base_cron` ⇒ 面板判定「没有覆盖」：
-///   · 界面不显示「恢复默认」，用户退不回去
-///   · 真点「恢复默认」也只是把覆盖再抄一遍
-/// 2026-11-16 实测就是这个：改计划 → 重启（mcloud 那三条是按需加载的）→ 覆盖值成了新默认。
-fn lazy_placeholder(row: &LazyTask) -> Result<Task, String> {
-    let budget = (row.budget_ms.max(1) as u64).clamp(1, max_budget_ms());
-    // 建议值单独带过来：它是「恢复插件建议」要回到的那个数。
-    // 用生效值当建议的话，点一下「恢复」只是把覆盖再抄一遍（cron 上踩过同一个坑）。
-    let suggest = row
-        .suggest_budget_ms
-        .map(|v| (v.max(0) as u64).clamp(1, max_budget_ms()))
-        .unwrap_or(0);
-    let over = row
-        .override_budget_ms
-        .map(|v| (v.max(1) as u64).clamp(1, max_budget_ms()));
-    let mut t = if row.cron.is_empty() {
-        // 库里那行记得上次的预算（插件注册时声明的），占位也按它来，
-        // 别回退成默认 30 秒 —— 真注册晚到之前这段是「按这个列」的形状。
-        Task::manual(row.plugin.clone(), row.name.clone(), budget)
-    } else {
-        Task::with_opts(row.plugin.clone(), row.name.clone(), row.cron.clone(), budget, None, 0)?
-    };
-    t.lazy = true;
-    t.base_cron = row.suggest_cron.clone().unwrap_or_default();
-    t.suggest_budget_ms = suggest;
-    t.override_budget = over;
-    t.enabled = row.enabled;
-    t.deleted_at = row.deleted_at;
-    if let Some(ms) = row.next_at {
-        if let Some(dt) = chrono::DateTime::from_timestamp_millis(ms) {
-            t.next_fire = dt.with_timezone(&Local);
-        }
-    }
-    Ok(t)
-}
 
-/// 向后兼容旧库或手改数据中的非法 cron：解析失败时转成手动任务，不再自动执行。
-/// 插件、名称、预算、启用/删除状态照旧保留，`suggest_cron` 仍写入 `base_cron` 供恢复。
-fn lazy_placeholder_fallback(row: &LazyTask) -> Task {
-    let budget = (row.budget_ms.max(1) as u64).clamp(1, max_budget_ms());
-    let mut t = Task::manual(row.plugin.clone(), row.name.clone(), budget);
-    t.lazy = true;
-    t.base_cron = row.suggest_cron.clone().unwrap_or_default();
-    // 建议与覆盖照带：这条虽然排不了期（cron 坏了），用户仍然能在界面上改预算、看建议
-    t.suggest_budget_ms = row
-        .suggest_budget_ms
-        .map(|v| (v.max(0) as u64).clamp(1, max_budget_ms()))
-        .unwrap_or(0);
-    t.override_budget = row
-        .override_budget_ms
-        .map(|v| (v.max(1) as u64).clamp(1, max_budget_ms()));
-    t.enabled = row.enabled;
-    t.deleted_at = row.deleted_at;
-    t
-}
 
 impl Task {
     #[cfg(test)]
@@ -671,25 +611,6 @@ pub struct TaskView {
 /// 懒加载的起步数据：库里的任务行，插件这次启动不加载。
 ///
 /// 有了它，任务表在「插件没装进内存」时也能列出正确的计划、下次运行时间，
-/// 用户照样能暂停/改计划 —— 只是不能立刻执行（没有 JS 运行时）。
-#[derive(Debug, Clone)]
-pub struct LazyTask {
-    pub plugin: String,
-    pub name: String,
-    /// **生效**的调度（含用户覆盖）。占位任务照它排、界面上也显示它。
-    pub cron: String,
-    /// 插件注册时给的那条（`tasks.suggest_cron`）：用来判断「有没有覆盖」和「恢复默认」。
-    pub suggest_cron: Option<String>,
-    /// 生效预算（`tasks.budget_ms`）。
-    pub budget_ms: i64,
-    /// 插件注册时给的建议预算（`tasks.suggest_budget_ms`）：占位任务的 `base` 用它。
-    pub suggest_budget_ms: Option<i64>,
-    /// 人改过的预算（`tasks.override_budget_ms`，NULL = 跟着插件建议走）。
-    pub override_budget_ms: Option<i64>,
-    pub enabled: bool,
-    pub next_at: Option<i64>,
-    pub deleted_at: Option<i64>,
-}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PluginView {
@@ -765,8 +686,6 @@ pub enum Cmd {
     SetPluginsDir {
         dir: std::path::PathBuf,
     },
-    /// 空闲卸载的一拍：看一圈谁闲着，把它的 JS 运行时收掉。
-    IdleTick { reply: oneshot::Sender<usize> },
     /// 插件级「暂停 / 恢复」：不卸载，只是不再触发它的定时任务。
     /// 落库（plugins.suspended），所以重启后仍记得。
     SetSuspended {
@@ -877,13 +796,6 @@ pub enum Cmd {
         enabled: bool,
         reply: oneshot::Sender<Result<(), String>>,
     },
-    /// 启动时按需加载：把没加载的插件的任务行塞进任务表。
-    SeedLazy {
-        tasks: Vec<LazyTask>,
-        /// 连任务行都没有的插件（只有 handler）：也要列在界面里，否则会「凭空消失」
-        names: Vec<String>,
-        reply: oneshot::Sender<usize>,
-    },
     /// 用户删任务：打墓碑，不抹库。
     DeleteTask {
         plugin: String,
@@ -972,16 +884,6 @@ impl Scheduler {
     /// 告诉调度器插件目录（空闲卸载后要从这里把源码读回来）。
     pub fn set_plugins_dir(&self, dir: std::path::PathBuf) {
         let _ = self.tx.send(Cmd::SetPluginsDir { dir });
-    }
-
-    /// 跑一拍空闲检查，返回这一拍卸掉几个（后台每 30s 调一次）。
-    #[allow(dead_code)] // 暂留：review A3（cron/空闲卸载那条线还没接上）
-    pub async fn idle_tick(&self) -> usize {
-        let (tx, rx) = oneshot::channel();
-        if self.tx.send(Cmd::IdleTick { reply: tx }).is_err() {
-            return 0;
-        }
-        rx.await.unwrap_or(0)
     }
 
     /// 安装 / 重装：这次加载要**采纳**插件给的 cron 建议。
@@ -1163,25 +1065,6 @@ impl Scheduler {
     }
 
 
-    /// 启动时按需加载：把「这次没加载」的插件的任务行交给调度器。
-    ///
-    /// 返回塞进去多少条。插件本体不加载，等下次到点前三分钟或用户点「加载」。
-    pub async fn seed_lazy(&self, tasks: Vec<LazyTask>, names: Vec<String>) -> usize {
-        let (tx, rx) = oneshot::channel();
-        if self
-            .tx
-            .send(Cmd::SeedLazy {
-                tasks,
-                names,
-                reply: tx,
-            })
-            .is_err()
-        {
-            return 0;
-        }
-        rx.await.unwrap_or(0)
-    }
-
     /// 删掉一条任务（打墓碑，不抹库）。见 Task::deleted_at。
     pub async fn delete_task(&self, plugin: &str, task: &str) -> Result<(), String> {
         let (plugin, task) = (plugin.to_string(), task.to_string());
@@ -1266,33 +1149,6 @@ impl Scheduler {
 /// 空闲卸载的判定。**纯函数**，因为这里错了的代价很大：
 /// 卸掉一个马上要跑定时任务的插件 = 那次任务直接漏跑。
 ///
-/// 规则：
-///   · idle_secs <= 0 → 关掉（默认就是关的）
-///   · 忙（有在途 invocation）→ 不卸
-///   · 距上次活动不到 idle_secs → 不卸
-///   · 有任何任务在 wake_window 内要到点 → 不卸（留给下一轮）
-pub fn should_idle_unload(
-    now: i64,
-    last_active: i64,
-    idle_secs: i64,
-    busy: bool,
-    next_due: Option<i64>,
-    wake_window_ms: i64,
-) -> bool {
-    if idle_secs <= 0 || busy {
-        return false;
-    }
-    if now.saturating_sub(last_active) < idle_secs.saturating_mul(1000) {
-        return false;
-    }
-    if let Some(due) = next_due {
-        if due <= now.saturating_add(wake_window_ms) {
-            return false;
-        }
-    }
-    true
-}
-
 /// 提前唤醒窗口：任务在这个窗口内要到点，就把已卸载的插件先装回来。
 ///
 /// ⚠ **这只是延迟优化，不是「能不能跑」的前提**（用户 2026-11-17 的原话：
@@ -1301,13 +1157,6 @@ pub fn should_idle_unload(
 ///
 /// 装回来要读文件 + 跑顶层代码，通常几十到几百毫秒；`@every 1s` 这种卡秒的任务如果等到
 /// 触发那一刻才装，就慢了一拍。抢兑类任务另有一个按任务配置的 `lead_ms`（也是提前量）。
-/// 窗口错过/醒晚了不影响跑：`fire_due` 到点发现插件不在就 `request_load`，装完由
-/// `run_overdue_of` 立刻把这一拍派发出去。
-pub const IDLE_WAKE_WINDOW_MS: i64 = 180_000;
-
-/// 空闲多久卸载 JS 运行时（默认 30 分钟；配置写 0 就是永不卸载）。
-pub const IDLE_UNLOAD_DEFAULT_SECS: i64 = 1800;
-
 /// 按需加载的插件「补跑」窗口：库里记着的那一拍**已经过去**，但只要没过这么久，
 /// 装回来后照样补跑一次（而不是顺延到下一拍）。
 ///
@@ -1320,12 +1169,6 @@ pub const IDLE_UNLOAD_DEFAULT_SECS: i64 = 1800;
 ///
 /// 上限存在的理由只有一个：别让一个几周没装过的插件在被人打开界面时突然跑起来。
 pub const CATCH_UP_MAX_MS: i64 = 7 * 24 * 3_600_000;
-
-/// 「正在装」这件事卡了多久就不再等：装载任务没有超时保护（插件顶层 await 可能永不返回），
-/// 卡住时 waking 里的名字永远不删，这个插件从此再也不会被唤醒 —— 静默丢拍。
-/// 到点过去这么久还卡着，就当它没在装，重来一次（两条 Loaded 都到的话，后到的替换先到的）。
-pub const STUCK_WAKE_MS: i64 = 5 * 60_000;
-
 
 /// 把库里记着的那一拍（`next_at`）放回任务上。
 ///
@@ -1622,24 +1465,6 @@ pub fn start(
         config,
         persist: persist_tx,
     };
-    // 调度心跳：**每秒**看一眼有没有到点的拍。
-    //
-    // 以前是 30 秒（空闲卸载用它），到点精度最多差 30 秒；现在这一拍只做纯计算
-    // （比对 next_fire），没有 IO，1 秒一次的空转代价可以忽略，换来的是准点。
-    {
-        let itx = tx.clone();
-        tokio::spawn(async move {
-            let mut iv = tokio::time::interval(std::time::Duration::from_secs(1));
-            loop {
-                iv.tick().await;
-                let (t, _r) = oneshot::channel();
-                if itx.send(Cmd::IdleTick { reply: t }).is_err() {
-                    break;
-                }
-            }
-        });
-    }
-
     // 串行落库：一条一条来，顺序就是调用顺序（见 `Inner::persist` 的注释）。
     let pdb = inner.db.clone();
     tokio::spawn(async move {
@@ -1747,27 +1572,6 @@ impl Task {
 /// 启动时能不能省掉这次加载（「按需加载」）。
 ///
 /// 判据两条，缺一不可：
-///   ① 这个插件**没有界面**（上次加载时既没 register_web 也没 sidebar）——
-///      有界面的不能省：用户可能正打开着它，省了就是一点就报错。
-///   ② 它名下每条**没删**的任务，下次到点都还在唤醒窗口之外。
-///      next_at 缺失（从没跑过/算不出来）也算「不能省」—— 宁可按老样子装上。
-///
-/// 没有任何任务也算能省：只注册 handler、又没有界面的插件，谁也碰不到它。
-pub fn should_start_unloaded(
-    has_web: bool,
-    has_nav: bool,
-    next_ats: &[Option<i64>],
-    now_ms: i64,
-    window_ms: i64,
-) -> bool {
-    if has_web || has_nav {
-        return false;
-    }
-    next_ats
-        .iter()
-        .all(|v| v.map(|ms| ms > now_ms + window_ms).unwrap_or(false))
-}
-
 /// 库里记着的任务状态。读失败就当没有 —— 不能让一条坏行拦住启动。
 #[derive(Debug, Clone, Default)]
 struct SavedTask {
@@ -1906,67 +1710,6 @@ impl Inner {
             }
             Cmd::SetPluginsDir { dir } => {
                 self.plugins_dir = Some(dir);
-            }
-            Cmd::IdleTick { reply } => {
-                if self.draining {
-                    let _ = reply.send(0);
-                    return;
-                }
-                let n = self.idle_tick();
-                // 一次性调用的请求也在这里捡（这条拍 1 秒一次），
-                let _ = reply.send(n);
-            }
-            Cmd::SeedLazy { tasks, names, reply } => {
-                let mut n = 0;
-                let mut names: Vec<String> = names;
-                for row in tasks {
-                    if self.find(&row.plugin, &row.name).is_some() {
-                        continue; // 插件已经注册过同名任务：真家伙优先
-                    }
-                    let t = match lazy_placeholder(&row) {
-                        Ok(t) => t,
-                        Err(e) => {
-                            self.log.emit(
-                                &row.plugin,
-                                None,
-                                Level::Warn,
-                                format!("库里的任务 {} 调度不合法（{e}），按手动任务列出", row.name),
-                            );
-                            lazy_placeholder_fallback(&row)
-                        }
-                    };
-                    // 占位的下一拍记一条 debug：排查「今天怎么没跑」时，这是唯一能回答
-                    // 「启动那一刻它以为下一拍是什么时候」的记录。
-                    // 真的对不上账由 audit_beats 每小时喊一次（这里不重复喊）。
-                    self.log.emit(
-                        &row.plugin,
-                        None,
-                        Level::Debug,
-                        format!(
-                            "按需加载的任务 {} 下一拍 {}",
-                            row.name,
-                            t.next_fire.format("%m-%d %H:%M")
-                        ),
-                    );
-                    self.tasks.push(t);
-                    n += 1;
-                    if !names.contains(&row.plugin) {
-                        names.push(row.plugin.clone());
-                    }
-                }
-                // 这些插件也要进 unloaded：到点前三分钟由 wake_unloaded 装回来
-                let now = Local::now().timestamp_millis();
-                for name in names {
-                    self.unloaded.insert(name.clone(), now);
-                    self.lazy.insert(name.clone());
-                    self.log.emit(
-                        &name,
-                        None,
-                        Level::Info,
-                        format!("插件 {name} 按需加载：这次启动没有加载它（下次到点前会自动装回来）"),
-                    );
-                }
-                let _ = reply.send(n);
             }
             Cmd::Loaded {
                 name,
@@ -2734,7 +2477,9 @@ impl Inner {
         loop {
             let now_ms = Local::now().timestamp_millis();
             self.drop_stale(plugin, now_ms);
-            if self.plugins.get(plugin).map(|l| l.busy).unwrap_or(true) {
+            // 忙的判据是「这个插件有子进程在跑」：面板不加载插件，
+            // 用 plugins.get().busy 的话 node/llrt 插件永远「忙」，排队的手动运行就永远轮不到。
+            if self.plugin_busy(plugin) {
                 return;
             }
             let Some(q) = self.pending.get_mut(plugin) else {
@@ -3567,80 +3312,6 @@ impl Inner {
     /// 之前默认 0（关）：那时界面插件本来就不在卸载范围内，开着也只是
     /// 卸掉不带界面的，收益小、风险大。现在「用到就装」补齐了（ensure_loaded），
     /// 卸掉谁都能自动回来，所以默认改 30 分钟 —— 内存是面板最贵的资源，
-    /// 一个每天跑两次的插件没有理由 24 小时占着 JS 运行时。
-    fn idle_unload_secs(&self) -> i64 {
-        let text = self.config.snapshot();
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
-        v.get("plugins")
-            .and_then(|p| p.get("idle_unload_secs"))
-            .and_then(|x| x.as_i64())
-            .unwrap_or(IDLE_UNLOAD_DEFAULT_SECS)
-    }
-
-    /// 一拍空闲检查。返回这一拍卸掉了几个。
-    fn idle_tick(&mut self) -> usize {
-        let idle = self.idle_unload_secs();
-        if idle <= 0 {
-            return 0;
-        }
-        let now = Local::now().timestamp_millis();
-        let names: Vec<String> = self.plugins.keys().cloned().collect();
-        let mut n = 0;
-        for name in names {
-            // **有界面的插件也卸**。以前这里跳过 web/sidebar ——
-            // 结果「闲时卸载」只对不带界面的插件生效，而占内存的恰恰是带界面的那几个。
-            // 现在界面打开、接口调用都会走 ensure_loaded 自动装回来（静态文件照常从磁盘发，
-            // 首屏不受影响），所以卸掉是安全的。
-            //
-            // 暂停的**也卸**。原来说「暂停 = 随时要用界面，只是别跑定时」，
-            // 那是 ensure_loaded 之前的顾虑 —— 现在界面一调用就自动装回来，暂停不需要
-            // 豁免（3030 上 shop 就是被这个例外钉在内存里的）。
-            // 暂停插件的任务本来就不跑，它的 next_due 不该算进来（见下面的过滤）。
-            let (busy, last) = match self.plugins.get(&name) {
-                Some(l) => (l.busy, l.last_active),
-                None => continue,
-            };
-            let suspended = self.suspended.contains(&name);
-            let next_due = self
-                .tasks
-                .iter()
-                .filter(|t| {
-                    t.plugin == name
-                        && t.enabled
-                        && !t.pending_adopt
-                        && t.schedule.is_some()
-                        && t.deleted_at.is_none()
-                        // 暂停的插件不会跑这些任务，别为它留着运行时
-                        && !suspended
-                })
-                .map(|t| t.next_fire.timestamp_millis())
-                .min();
-            if !should_idle_unload(now, last, idle, busy, next_due, IDLE_WAKE_WINDOW_MS) {
-                continue;
-            }
-            if let Some(l) = self.plugins.get(&name) {
-                l.plugin.invocation().stop();
-            }
-            self.plugins.remove(&name);
-            self.unloaded.insert(name.clone(), now);
-            n += 1;
-            // debug：用户看到的就是「同一句话一天刷好几遍」，而它回答的是
-            // 「为什么现在没装」—— 排查时要点开 debug 才看，平时别占 info 的地。
-            self.log.emit(
-                &name,
-                None,
-                Level::Debug,
-                format!("插件 {name} 空闲已卸载（省内存；到点前会自动装回来）"),
-            );
-        }
-        n
-    }
-
-    /// 装上之后，把攒着的 job 状态写进去（见 `JobOp::SummaryAwait`）。
-    ///
-    /// 只在目标插件刚装好这一刻有意义：别的插件的挂起项保持不动。
-    /// 目标任务已经不存在（插件改了任务名/删了任务）就丢掉 —— 一条过期的摘要没有价值，
-    /// 留在队列里只会越攒越多。
     fn flush_await_job(&mut self, plugin: &str) {
         if self.await_job.is_empty() {
             return;
@@ -3783,85 +3454,6 @@ impl Inner {
         }
     }
 
-    /// 把快到点的、已卸载的插件提前装回来（唤醒窗口 IDLE_WAKE_WINDOW_MS）。
-    fn wake_unloaded(&mut self, now: DateTime<Local>) {
-        if self.unloaded.is_empty() {
-            return;
-        }
-        if self.plugins_dir.is_none() {
-            return;
-        }
-        let now_ms = now.timestamp_millis();
-        let names: Vec<String> = self.unloaded.keys().cloned().collect();
-        for name in names {
-            // 暂停的插件不会到点跑任务，别白装一次（界面调用会走 ensure_loaded）
-            if self.suspended.contains(&name) {
-                continue;
-            }
-            let next = self
-                .tasks
-                .iter()
-                .filter(|t| {
-                    t.plugin == name
-                        && t.enabled
-                        && !t.pending_adopt
-                        && t.schedule.is_some()
-                        && t.deleted_at.is_none()
-                })
-                .map(|t| t.next_fire.timestamp_millis())
-                .min();
-            let Some(next) = next else { continue };
-            if self.waking.contains(&name) {
-                // 装到一半：正常情况下 Loaded 一到就清掉。但装载没有超时保护
-                // （插件顶层 await 可能永不返回），卡住时这个名字永远不删 ——
-                // 这个插件从此再也不会被唤醒，任务静默丢拍。
-                // 到点已经过去 STUCK_WAKE_MS 还卡着，就当它没在装，重来一次。
-                if next <= now_ms && now_ms - next > STUCK_WAKE_MS {
-                    self.waking.remove(&name);
-                    self.log.emit(
-                        &name,
-                        None,
-                        Level::Warn,
-                        format!(
-                            "插件 {name} 到点了还没装回来（唤醒卡了 {} 分钟），重新唤醒一次",
-                            (now_ms - next) / 60_000
-                        ),
-                    );
-                } else {
-                    continue;
-                }
-            }
-            if next > now_ms + IDLE_WAKE_WINDOW_MS {
-                continue;
-            }
-            // 读盘在加载任务里做（actor 不碰文件 IO）。失败会走
-            // Loaded 的 Err 分支，那里的错误日志和下面这个接收端都会喊。
-                    self.waking.insert(name.clone());
-            // 唤醒装载用的 reply 以前是**没人收**的（let (tx, _rx)）：装失败时
-                    // 错误连日志都不会留 —— 线上表现为「这一拍没跑，而日志里一个字都没有」
-                    // （2026-11-17 早上 mcloud-daily 就是这样）。这里挂个接收端，失败要喊。
-                    let (tx, rx) = oneshot::channel();
-            self.spawn_load(name.clone(), None, false, tx);
-                    let log = self.log.clone();
-                    let n = name.clone();
-                    tokio::spawn(async move {
-                        if let Err(e) = rx.await.unwrap_or(Ok(())) {
-                            log.emit(
-                                &n,
-                                None,
-                                Level::Error,
-                                format!("插件 {n} 唤醒失败（{e}）：这一拍的定时任务没法跑"),
-                            );
-                        }
-                    });
-                    self.log.emit(
-                        &name,
-                        None,
-                        Level::Info,
-                        format!("插件 {name} 空转结束：下次到点前提前唤醒"),
-                    );
-                }
-    }
 
     async fn fire_due(&mut self, now: DateTime<Local>) {
         if self.draining {
@@ -3870,7 +3462,6 @@ impl Inner {
         // 对账：谁的「下一拍」比 cron 算出来的远了一小时以上，就说明中间有一拍被吞了。
         self.audit_beats(now);
         // 先把快到点的、已卸载的插件装回来。提前 3 分钟，够它读文件 + 跑顶层代码。
-        self.wake_unloaded(now);
         // 按需加载的任务：到点了插件还是没装回来 —— **必须说出来**。
         // 正常情况 wake_unloaded 已经在窗口里把它装回来了；走到这里说明装失败/卡住了。
         // 以前这种任务是静默的：不跑、不记、next 顺延，用户只看到「今天怎么没跑」。
