@@ -21,7 +21,6 @@
 //! 20 分钟的任务不能占着调度循环，所以 `tokio::spawn` 出去，完成后回一条
 //! [`Cmd::Finished`]。同一插件同时只允许一个在途 invocation —— 第二个派发根本
 //! 拿不到 Runtime 锁，排队只会让停止命令看起来「串台」。
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -181,17 +180,6 @@ fn cancel_text(by_hand: bool) -> String {
     }
 }
 
-/// 「落后」告警要不要现在说：第一次一定说，之后每个任务最多 60 秒一次。
-///
-/// 为什么要节流：调度循环每秒都在看，一个被拖住的任务会连续几十圈都「已过点但跑不了」，
-/// 不节流就变成刷屏，反而没人看。60 秒一行、行里带累计次数，够定位问题。
-fn should_note_behind(noted: Option<DateTime<Local>>, now: DateTime<Local>) -> bool {
-    match noted {
-        None => true,
-        Some(t) => (now - t).num_seconds() >= 60,
-    }
-}
-
 /// 实际触发时刻 = 计划时刻 - 提前量（lead_ms）。0 就是准点。
 fn trigger_at(t: &Task) -> DateTime<Local> {
     t.next_fire - ChronoDuration::milliseconds(t.lead_ms.min(LEAD_MAX_MS) as i64)
@@ -240,8 +228,6 @@ struct Task {
     /// 按需加载的**占位**任务：插件这次启动没加载，任务行是从库里搬来的。
     ///
     /// 它照样出现在任务表里（用户能看见、能暂停、能改计划），但不派发 —— 没有 JS 运行时，
-    /// 派发只会炸。插件被唤醒/手动加载后，真正的 register_cron 会按同名替换掉它（lazy 归 false）。
-    lazy: bool,
     /// 内部任务：注册了、能按名字跑（`/api/tasks/…/run` 带 params），但**不在任务页露面**。
     /// 为什么有它：插件拿一次性调用当内部实现时，不该在任务页多出一行看不懂的东西。
     hidden: bool,
@@ -293,8 +279,6 @@ struct Task {
     /// 以前这些拍是**静默**丢掉的：12 个 `@every 5s` 的任务挤 8 个 JS 名额时，
     /// 实测有 4 个只跑了 3 次（本该 5 次），日志里一条 warn 都没有 —— 用户只会看到
     /// 「有的整点任务没跑」。这两个字段负责把它说出来（按任务 60 秒节流，见 `note_behind`）。
-    /// 上一次「落后」告警的时间（用来节流，别每个调度循环都刷一行）。
-    behind_noted: Option<DateTime<Local>>,
     runs: u64,
     last_run: Option<i64>,
     last_error: Option<String>,
@@ -390,7 +374,6 @@ impl Task {
             schedule: Some(schedule),
             budget_ms: budget_ms.clamp(1, max_budget_ms()),
             enabled: true,
-            lazy: false,
             deleted_at: None,
             base_fire: base,
             next_fire: next,
@@ -402,7 +385,6 @@ impl Task {
             manual_in_flight: false,
             run_started: None,
             last_took_ms: None,
-            behind_noted: None,
             runs: 0,
             last_run: None,
             last_error: None,
@@ -433,7 +415,6 @@ impl Task {
             schedule: None,
             budget_ms: budget_ms.max(1),
             enabled: true,
-            lazy: false,
             deleted_at: None,
             base_fire: far,
             next_fire: far,
@@ -445,7 +426,6 @@ impl Task {
             manual_in_flight: false,
             run_started: None,
             last_took_ms: None,
-            behind_noted: None,
             runs: 0,
             last_run: None,
             last_error: None,
@@ -590,8 +570,6 @@ pub struct TaskView {
     pub enabled: bool,
     /// 用户删过（墓碑）。界面默认不显示，带 deleted=1 才列出来。
     pub deleted: bool,
-    /// 插件这次没加载，任务行是从库里搬来的（按需加载）。界面上标「待加载」。
-    pub lazy: bool,
     pub next_at: i64,
     pub tripped: bool,
     pub trips: u32,
@@ -611,7 +589,6 @@ pub struct TaskView {
 /// 懒加载的起步数据：库里的任务行，插件这次启动不加载。
 ///
 /// 有了它，任务表在「插件没装进内存」时也能列出正确的计划、下次运行时间，
-
 #[derive(Debug, Clone, Serialize)]
 pub struct PluginView {
     pub name: String,
@@ -627,10 +604,6 @@ pub struct PluginView {
     pub has_web: bool,
     /// 侧栏入口（`host.sidebar({title, order})`）。`None` = 这个插件不要在侧栏出现。
     pub nav: Option<NavEntry>,
-    /// 因为空闲被卸载了：任务还在、界面还能开，但 JS 运行时不在内存里。
-    pub unloaded: bool,
-    /// 启动时就没加载（「按需加载」）：下次到点前三分钟、或用户点「加载」时才装。
-    pub lazy: bool,
 }
 
 /// 侧栏入口：面板左侧栏里的一格。
@@ -1365,11 +1338,6 @@ struct Inner {
     cfg: TripConfig,
     plugins: HashMap<String, Loaded>,
     /// 因为**空闲**被卸载的插件：名字 → 卸载时刻。
-    /// 与「接口坏了的卸载」不同：这里的任务、侧栏、web 路由都留着，随时能装回来。
-    unloaded: HashMap<String, i64>,
-    /// 启动时**没加载**的插件（「按需加载」）。它们也在 unloaded 里，
-    /// 这里单独记一份是为了让界面能区分「闲下来被卸了」和「一开始就没装」。
-    lazy: std::collections::HashSet<String>,
     /// 插件目录：空闲卸载后要能从磁盘把源码读回来。
     plugins_dir: Option<std::path::PathBuf>,
     /// 正在异步唤醒的插件（避免同一拍发两次 load）。
@@ -1460,8 +1428,6 @@ pub fn start(
         log,
         cfg: TripConfig::default(),
         plugins: HashMap::new(),
-        unloaded: HashMap::new(),
-        lazy: std::collections::HashSet::new(),
         plugins_dir: None,
         waking: std::collections::HashSet::new(),
         beat_audit: std::collections::HashMap::new(),
@@ -1744,16 +1710,13 @@ impl Inner {
                         ) {
                             old.plugin.invocation().stop();
                         }
-                        self.unloaded.remove(&name);
                         self.waking.remove(&name);
-                        self.lazy.remove(&name);
                         // 等这个插件的调用方（手动执行 / 界面接口）现在可以继续了
                         for w in self.waiters.remove(&name).unwrap_or_default() {
                             let _ = w.send(Ok(()));
                         }
                         // 占位任务里没有被真正 register_cron 顶掉的，说明插件已经不注册它了
                         // （改了名字、删了任务）：留着会让任务表显示不存在的东西。
-                        self.tasks.retain(|t| !(t.plugin == name && t.lazy));
                         // 等这个插件装好的 job 状态（摘要/blockers）补写。
                         //
                         // 不能只在这里写一次：本插件**自己的**任务这时还没注册完（注册消息和
@@ -1916,32 +1879,13 @@ impl Inner {
                             .count(),
                         has_web: self.web.contains(name),
                         nav: self.sidebar.get(name).cloned(),
-                        unloaded: false,
-                        lazy: false,
                     })
                     .collect();
-                // 空闲卸载的也要列出来：不然界面上「插件没了」，其实只是省内存。
-                for name in self.unloaded.keys() {
-                    v.push(PluginView {
-                        name: name.clone(),
-                        group: crate::plugin_group(name),
-                        busy: false,
-                        tasks: self
-                            .tasks
-                            .iter()
-                            .filter(|t| &t.plugin == name && t.deleted_at.is_none())
-                            .count(),
-                        has_web: self.web.contains(name),
-                        nav: self.sidebar.get(name).cloned(),
-                        unloaded: true,
-                        lazy: self.lazy.contains(name),
-                    });
-                }
                 v.sort_by(|a, b| a.name.cmp(&b.name));
                 // 声明过但**没加载**的（node 运行时是常态）：也要列，否则界面上侧栏入口消失、
                 // 「这个插件有没有界面」也判不出来。
                 for name in &self.declared {
-                    if self.plugins.contains_key(name) || self.unloaded.contains_key(name) {
+                    if self.plugins.contains_key(name) {
                         continue;
                     }
                     v.push(PluginView {
@@ -1955,8 +1899,6 @@ impl Inner {
                             .count(),
                         has_web: self.web.contains(name),
                         nav: self.sidebar.get(name).cloned(),
-                        unloaded: false,
-                        lazy: false,
                     });
                 }
                 let _ = reply.send(v);
@@ -2506,7 +2448,7 @@ impl Inner {
             let idx = match run.source {
                 // 手动执行：跑**原来那条任务**（运行记录的名字、预算、参数都该是它的）
                 RunSource::Manual => match self.find(&run.plugin, &run.name) {
-                    Some(i) if !self.tasks[i].lazy && self.tasks[i].deleted_at.is_none() => Some(i),
+                    Some(i) if self.tasks[i].deleted_at.is_none() => Some(i),
                     _ => {
                         self.log.emit(
                             plugin,
@@ -2608,7 +2550,6 @@ impl Inner {
                 budget_ms: t.budget_ms,
                 enabled: t.enabled,
                 deleted: t.deleted_at.is_some(),
-                lazy: t.lazy,
                 // 暂停的任务不报「下次运行」：界面上「已暂停」旁边挂一个未来时间只会让人以为它要跑。
                 // 待采纳的任务不报「下次运行」：它还没被采纳，压根不会跑
                 next_at: if t.enabled && t.deleted_at.is_none() && !t.pending_adopt {
@@ -2961,7 +2902,6 @@ impl Inner {
                     && t.enabled
                     && !t.pending_adopt
                     && !t.in_flight
-                    && !t.lazy
                     && t.deleted_at.is_none()
                     && t.schedule.is_some()
                     && trigger_at(t) <= now
@@ -2984,33 +2924,6 @@ impl Inner {
     /// 到点了但插件不在内存里：现在就装回来（不等「到点前 N 分钟」那个窗口）。
     ///
     /// 窗口只是提前量；错过了窗口也照样得跑。所以到点这一拍发现插件不在，直接发一次装载，
-    /// 装完由 `run_overdue_of` 把这一拍派发出去。
-    fn request_load(&mut self, name: &str) {
-        if self.plugins.contains_key(name) || self.waking.contains(name) {
-            return;
-        }
-        if self.plugins_dir.is_none() {
-            return;
-        }
-        // 读盘交给加载任务（读不到会走 Loaded 的 Err 分支）——actor 只发命令，
-        // 别为了一个文件的 read 让整个调度循环停摆（性能 review）。
-                self.waking.insert(name.to_string());
-                let (tx, rx) = oneshot::channel();
-        self.spawn_load(name.to_string(), None, false, tx);
-                let log = self.log.clone();
-                let n = name.to_string();
-                tokio::spawn(async move {
-                    if let Err(e) = rx.await.unwrap_or(Ok(())) {
-                        log.emit(
-                            &n,
-                            None,
-                            Level::Error,
-                            format!("插件 {n} 装载失败（{e}）：到点这一拍没法跑"),
-                        );
-                    }
-                });
-            }
-
     fn register(&mut self, r: Registration) {
         // 记下「这个插件声明过」：node 运行时不加载进内存，但侧栏/界面判定要它。
         let who = match &r {
@@ -3085,14 +2998,6 @@ impl Inner {
                         // next_fire 保持不动（下面不重算），但 base_fire 要跟着挪到同一刻 ——
                         // advance 是从 base_fire 往前推的，不挪的话跑完这一次会从未来的 base
                         // 再推，白白跳掉下一拍。
-                        if self.tasks[i].lazy && self.tasks[i].next_fire < Local::now() {
-                            self.tasks[i].base_fire = self.tasks[i].next_fire;
-                        }
-                        // 真家伙来了：占位标记必须清掉，否则 Loaded 会把这条当「没被注册的
-                        // 占位任务」删掉，任务就凭空消失了（实测：唤醒后任务不见）。
-                        // 注意这里**不重算 next_fire**：库里的下一次到点是准的，
-                        // @every 这种按间隔算的表达式重算会把它推到下一个周期（漏跑一次）。
-                        self.tasks[i].lazy = false;
                         // 「手动任务」的占位（同名的 register_handler 在同一次加载里先到，
                         // 或者占位任务被 Loaded 清掉后 handler 重建了一个）没有调度，
                         // next_fire 是指向 365 天后的假值 —— 这种必须由这条注册把调度装上，
@@ -3473,57 +3378,6 @@ impl Inner {
         }
         // 对账：谁的「下一拍」比 cron 算出来的远了一小时以上，就说明中间有一拍被吞了。
         self.audit_beats(now);
-        // 先把快到点的、已卸载的插件装回来。提前 3 分钟，够它读文件 + 跑顶层代码。
-        // 按需加载的任务：到点了插件还是没装回来 —— **必须说出来**。
-        // 正常情况 wake_unloaded 已经在窗口里把它装回来了；走到这里说明装失败/卡住了。
-        // 以前这种任务是静默的：不跑、不记、next 顺延，用户只看到「今天怎么没跑」。
-        for i in 0..self.tasks.len() {
-            // 先把要用的东西取出来（下面要 &mut self 去发装载，不能再借着 t）
-            let (lazy, plugin, name, at) = {
-                let t = &self.tasks[i];
-                (t.lazy, t.plugin.clone(), t.name.clone(), trigger_at(t))
-            };
-            let skip = {
-                let t = &self.tasks[i];
-                !lazy
-                    || !t.enabled
-                    || t.pending_adopt
-                    || t.deleted_at.is_some()
-                    || t.schedule.is_none()
-                    || self.plugins.contains_key(&plugin)
-            };
-            if skip {
-                continue;
-            }
-            if at > now {
-                continue; // 还没到点：正常等唤醒
-            }
-            // 记账：这一拍「该跑没跑」。**无条件记**（哪怕只晚了 1 秒）——
-            // 装回来后由 apply_missed 把它排回队首补跑一次，不依赖库里那份 next_at
-            // 快照（注册与 Loaded 谁先到会改变结果，实测同一场景一次补跑成功、一次被吃掉）。
-            self.missed.insert((plugin.clone(), name), at.timestamp_millis());
-            // 到点了就装回来跑：不等「到点前 N 分钟」那个窗口（窗口只是提前量）。
-            self.request_load(&plugin);
-            // 喊不喊另说：正好在装、或者刚落点不到 1 分钟，给它装的时间，别制造噪音。
-            if self.waking.contains(&plugin) || now - at < ChronoDuration::minutes(1) {
-                continue;
-            }
-            if !should_note_behind(self.tasks[i].behind_noted, now) {
-                continue;
-            }
-            self.tasks[i].behind_noted = Some(now);
-            let (p, n, m) = (
-                self.tasks[i].plugin.clone(),
-                self.tasks[i].name.clone(),
-                (now - trigger_at(&self.tasks[i])).num_minutes(),
-            );
-            self.log.emit(
-                &p,
-                None,
-                Level::Warn,
-                format!("任务 {n} 到点 {m} 分钟了，插件 {p} 还没装回来（按需加载没成功）；装回来后会补跑这一拍"),
-            );
-        }
         // 插件被暂停：到点也不跑，而且**不攒落后**（否则暂停一小时会攒出几十条「该跑没跑」）。
         // 直接把计划对齐到下一拍 —— 恢复后从下一拍开始，不补跑。
         if !self.suspended.is_empty() {

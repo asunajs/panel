@@ -983,23 +983,10 @@ function renderPlugins() {
       pl.title = '已停用：不加载（重启也不加载），任务全部不跑。源码和数据都在，点「启用」恢复。';
       head.append(pl);
     } else {
-      // 按需加载的插件没装进内存，说「空闲」会让人以为它随时能跑 —— 干脆不挂这个 pill
-      if (!p.lazy) head.append(pill(p.busy ? 'pill-accent' : 'pill-ok', p.busy ? '运行中' : '空闲'));
+      // 面板不常驻插件（运行与界面都是子进程），所以只有「运行中 / 空闲」两种。
+      head.append(pill(p.busy ? 'pill-accent' : 'pill-ok', p.busy ? '运行中' : '空闲'));
       // 暂停 ≠ 停用：插件在、任务也在，只是定时不触发。不标出来会被当成「定时坏了」。
       if ((state.suspended || []).includes(p.name)) head.append(pill('pill-warn', '已暂停定时'));
-      // 按需加载：启动时就没装，任务照常列着，到点前自动装 / 也可以手动装
-      if (p.lazy) {
-        const pl = pill('pill', '按需加载');
-        pl.title = '启动时没有装进内存（任务都还没到点）。到点前 3 分钟、手动执行、'
-          + '打开它的界面时会自动装回来 —— 不需要在这里点「加载」。';
-        head.append(pl);
-      } else if (p.unloaded) {
-        // 空闲卸载：不是没了，是 JS 运行时被收掉了。
-        // 「用到就装」：执行任务 / 打开界面都会自动装回来。
-        const pl = pill('pill', '空闲已卸载');
-        pl.title = '闲着太久，JS 运行时被收掉了。下次执行任务或打开界面时会自动装回来。';
-        head.append(pl);
-      }
     }
     cardEl.append(head);
     const meta = el('div', 'plugin-meta');
