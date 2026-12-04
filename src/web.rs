@@ -3107,30 +3107,16 @@ pub(crate) async fn sched_ready(st: &AppState, plugin: &str) -> Result<(), ApiEr
             format!("插件 {plugin} 已停用，不会自动加载（点「启用」恢复）"),
         ));
     }
-    match st.sched.ensure_loaded(plugin).await {
-        Ok(()) => Ok(()),
-        // 真实加载失败（语法错 / 启动报错）：照实返回，别再从磁盘装第二遍 ——
-        // 那既掩盖不了错误，又会让每个失败请求多一次重载。
-        Err(e) if !e.contains("插件目录未知") => {
-            Err(bad(format!("装不回插件 {plugin}：{e}")))
-        }
-        Err(e) => {
-            // 退一步：调度器可能还不知道插件目录（被单独构造出来的场景，比如测试）。
-            // 用 pluginfs 读，目录式插件才不会误报「<name>.js 不存在」。
-            let dir = st.plugins_dir.clone();
-            let n = plugin.to_string();
-            let src = tokio::task::spawn_blocking(move || {
-                crate::pluginfs::read_source(&dir, &n).map(|(src, _)| src)
-            })
-            .await
-            .map_err(|e| bad(format!("装不回插件 {plugin}：{e}")))?
-            .map_err(|e2| bad(format!("装不回插件 {plugin}：{e}；也读不到源码（{e2}）")))?;
-            st.sched
-                .load(plugin, src)
-                .await
-                .map_err(|e2| bad(format!("装不回插件 {plugin}：{e2}")))
-        }
-    }
+    // 只确认「插件在磁盘上、没停用」—— 不再把插件装进面板进程：
+    // 一条任务一个进程之后，运行/界面都是子进程里加载插件，面板装一份既没用又浪费内存。
+    // （2026-12-04 现场：跑一次日常，日志里先出现「插件 mcloud-daily 不在内存里，按需装回来」。）
+    let dir = st.plugins_dir.clone();
+    let n = plugin.to_string();
+    tokio::task::spawn_blocking(move || crate::pluginfs::read_source(&dir, &n).map(|(src, _)| src))
+        .await
+        .map_err(|e| bad(format!("读不到插件 {plugin}：{e}")))?
+        .map_err(|e| bad(format!("读不到插件 {plugin}：{e}")))?;
+    Ok(())
 }
 
 async fn task_run(

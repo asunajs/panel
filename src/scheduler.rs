@@ -758,11 +758,6 @@ pub enum Cmd {
     /// 确保插件在内存里：不在就装回来，正在装的排队等它装完。
     ///
     /// 这是「用到就装」的唯一入口：手动执行任务、插件界面的接口调用都先走它，
-    /// 所以用户不再需要先去插件卡片上点「加载」。
-    EnsureLoaded {
-        name: String,
-        reply: oneshot::Sender<Result<(), String>>,
-    },
     Unload {
         name: String,
     },
@@ -1033,18 +1028,6 @@ impl Scheduler {
     ///
     /// 手动执行任务、插件界面的接口调用都先走它 —— 用户不该为了点一下界面
     /// 先去插件卡片上按「加载」。
-    pub async fn ensure_loaded(&self, name: &str) -> Result<(), String> {
-        let (tx, rx) = oneshot::channel();
-        self.tx
-            .send(Cmd::EnsureLoaded {
-                name: name.to_string(),
-                reply: tx,
-            })
-            .map_err(|e| e.to_string())?;
-        rx.await.map_err(|e| e.to_string())?
-    }
-
-    /// 清掉一条任务的熔断状态，并把下一拍对齐到现在（立刻可以再跑）。
     pub async fn reset_trip(&self, plugin: &str, task: &str) -> Result<(), String> {
         let (plugin, task) = (plugin.to_string(), task.to_string());
         self.call(|reply| Cmd::ResetTrip {
@@ -1921,39 +1904,6 @@ impl Inner {
                 }
                 self.spawn_load(name, Some(source), adopt, reply);
             }
-            Cmd::EnsureLoaded { name, reply } => {
-                if self.draining {
-                    let _ = reply.send(Err("面板正在更新，暂不加载插件".to_string()));
-                    return;
-                }
-                if let Some(l) = self.plugins.get_mut(&name) {
-                    // 刚被"用到"：刷新活跃时间，避免 ensure_loaded 返回 Ok 后紧接着
-                    // 被 idle_tick 当成"闲着"卸掉。
-                    l.last_active = Local::now().timestamp_millis();
-                    let _ = reply.send(Ok(()));
-                } else if self.plugins_dir.is_some() {
-                    // 已经开始装的（wake_unloaded 先动手了）就**只排队**等它：
-                    // 再发一次会 spawn 第二份，两个 Loaded 互相覆盖。
-                    if !self.waking.contains(&name) {
-                        // 读盘交给加载任务（见 spawn_load 的注释），这里只发命令。
-                        // 读不到 / 装失败都会走 Loaded 的 Err 分支：清 waking、放行 waiters。
-                                self.waking.insert(name.clone());
-                                let (tx, _rx) = oneshot::channel();
-                        self.spawn_load(name.clone(), None, false, tx);
-                                // 同上：这是「空闲已卸载」的另一半，成对出现，一进一出一条太吵。
-                                self.log.emit(
-                                    &name,
-                                    None,
-                                    Level::Debug,
-                                    format!("插件 {name} 不在内存里，按需装回来"),
-                                );
-                    }
-                    // 装好之后放行（Loaded 成功或失败都会放）
-                    self.waiters.entry(name).or_default().push(reply);
-                } else {
-                    let _ = reply.send(Err(format!("插件目录未知，装不回 {name}")));
-                }
-            }
             Cmd::SetPluginsDir { dir } => {
                 self.plugins_dir = Some(dir);
             }
@@ -2579,18 +2529,12 @@ impl Inner {
                 Some(_) if self.draining => {
                     let _ = reply.send(Err("面板正在更新，暂不接收新任务".to_string()));
                 }
-                // 走到这里说明调用方没先 ensure_loaded（或者刚装回来又失败了）。
-                // 正常情况下 web 层会先装再跑，用户看不到这条。
-                Some(i) if self.tasks[i].lazy => {
-                    let (p0, n0) = (self.tasks[i].plugin.clone(), self.tasks[i].name.clone());
-                    let _ = reply.send(Err(format!(
-                        "插件 {p0} 还没装进内存，{n0} 暂时不能执行：装回失败，看日志里的加载错误"
-                    )));
-                }
                 Some(i) => {
                     // 执行位被占 → **排队**。以前这里直接 409「本次跳过」，
                     // 用户点了没反应；现在排上队，位置回给界面。
-                    if self.plugins.get(&plugin).map(|l| l.busy).unwrap_or(true) {
+                    // 忙的判据是「这个插件有子进程在跑」，不是「面板里的 runtime 忙」——
+                    // 后者在 node 运行时下永远是「没加载」，会把每次手动运行都排进队列。
+                    if self.plugin_busy(&plugin) {
                         let now = Local::now().timestamp_millis();
                         let run = PendingRun {
                             plugin: plugin.clone(),
@@ -4099,6 +4043,8 @@ impl Inner {
         // 记账：这一拍是 ok 还是失败，只影响统计与熔断，不影响计划线（已经走过了）。
         if let Some(i) = self.find(&plugin, &task) {
             self.tasks[i].runs += 1;
+            self.tasks[i].in_flight = false;
+            self.tasks[i].run_started = None;
             self.tasks[i].last_run = Some(now.timestamp_millis());
             self.tasks[i].last_error = err.clone();
             self.tasks[i].last_took_ms = Some(now.timestamp_millis() - child.started);
@@ -4128,7 +4074,7 @@ impl Inner {
     ///
     /// 定时任务与手动运行共用这一条路：先写 runs(pending) → 再 spawn → 记账。写库失败就只喊一声、不动计划线
     /// （下一拍 \(catch_swallowed_beat\) 会再来一次）。
-    async fn spawn_child(&mut self, idx: usize, manual: bool, params: Option<Json>) {
+    async fn spawn_child(&mut self, idx: usize, manual: bool, params: Option<Json>) -> Option<i64> {
         let t = &self.tasks[idx];
         let (plugin, task, handler, budget, lead) = (
             t.plugin.clone(),
@@ -4138,7 +4084,7 @@ impl Inner {
             t.lead_ms,
         );
         self.spawn_child_run(plugin, task, handler, budget, manual, params, lead)
-            .await;
+            .await
     }
 
     /// 这个插件现在有没有子进程在跑。
@@ -4148,7 +4094,9 @@ impl Inner {
     /// （2026-12-04 现场：yangshipin 两个运行同毫秒起进程，rename 的 tmp 被对方先搬走 → ENOENT）。
     /// 并发放在**插件之间**，插件内部保持串行。
     fn plugin_busy(&self, plugin: &str) -> bool {
+        // 子进程在跑 = 忙；面板内还留着 runtime 的（llrt 加载路径 / 单测里的手动运行）也算忙。
         self.children.values().any(|c| c.plugin == plugin)
+            || self.plugins.get(plugin).map(|l| l.busy).unwrap_or(false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4161,11 +4109,11 @@ impl Inner {
         manual: bool,
         params: Option<Json>,
         lead_ms: u64,
-    ) {
+    ) -> Option<i64> {
         // 单测里**不起真进程**：`current_exe()` 那时是测试二进制，起出来只会是一堆噪音。
         // 真进程由 scripts/check-child-run.sh 端到端覆盖（那里有真二进制）。
         if cfg!(test) {
-            return;
+            return None;
         }
         let started = Local::now().timestamp_millis();
         let evt = serde_json::json!({
@@ -4181,7 +4129,7 @@ impl Inner {
             Ok(id) => id,
             Err(e) => {
                 self.log.emit(&plugin, None, Level::Error, format!("建运行记录失败（这一拍不派发，下一拍会重来）: {e}"));
-                return;
+                return None;
             }
         };
         // 每个插件可以单独指定运行时（`plugins.runtime_llrt` 名单）：同步 API 在 Node
@@ -4200,7 +4148,7 @@ impl Inner {
                     "插件 {plugin} 配的是 bun 运行时，但 bun 拦不住 `panel:host` 的模块解析（实测 1.3.13）：请改成 node 或 llrt"
                 ),
             );
-            return;
+            return None;
         }
 
         self.log.emit(
@@ -4318,6 +4266,12 @@ impl Inner {
             }
             let _ = tx.send(Cmd::ChildFinished { run_id, exit_code, killed });
         });
+        // 界面要知道「这条在跑」：显示「已跑 mm:ss / 预算 …」，也是第二次执行排队的依据。
+        if let Some(i) = self.find(&plugin, &task) {
+            self.tasks[i].in_flight = true;
+            self.tasks[i].run_started = Some(started);
+        }
+        Some(run_id)
     }
     async fn dispatch(
         &mut self,
@@ -4343,14 +4297,19 @@ impl Inner {
                     .unwrap_or(Json::Null),
             )
         };
-        // 定时派发（reply = None，且不是一次性调用）**不看运行时**：它走一次性子进程，
-        // 插件在不在内存都无所谓。
+        // 生产路径：**所有运行都起子进程**（定时 / 手动 / 从队列放出来的都一样）。
+        // 面板进程里不再加载插件，所以「插件忙 / 未加载」这类拒绝也不存在了。
         //
-        // **定时派发走一次性子进程**，插件在不在内存都无所谓；
-        // 手动派发（人点的、以及从队列里放出来的手动运行）仍在面板进程里跑 ——
-        // 它需要插件已加载，而且用户就盯着那一下的结果。
-        if !manual {
-            self.spawn_child(idx, false, params_override).await;
+        // 单测例外：`spawn_child_run` 在 cfg!(test) 下不起真进程，手动运行要继续在
+        // 测试进程里跑，否则几十条「手动跑一次 → 断言副作用」的用例全废。
+        if !manual || !cfg!(test) {
+            let rid = self.spawn_child(idx, manual, params_override).await;
+            if let Some(r) = reply {
+                let _ = match rid {
+                    Some(id) => r.send(Ok(StartOutcome::Started { run_id: id })),
+                    None => r.send(Err("派发失败（见日志）".to_string())),
+                };
+            }
             return;
         }
         let blocked = match self.plugins.get(&plugin_name) {
