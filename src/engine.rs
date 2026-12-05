@@ -396,7 +396,8 @@ impl Drop for Plugin {
 ///   · llrt 的 CJS 前缀（`__cjs:` / `__cjsm:`）先剥掉再判断 —— 它把 require 的说明符
 ///     包了一层，不剥的话 `require('./x.cjs')` 永远匹配不上（见 llrt_modules/src/lib.rs:79）。
 ///
-/// `root: None`（单文件插件）时整条链照旧，这两个 impl 立刻报错让位。
+/// `root` 是插件根（目录式 = 插件目录；单文件 = plugins 根）：插件的相对 import 都以它为基准。
+/// 单文件插件的入口是 `plugins/<name>.js`，它也 `import './panel-host.mjs'`（同目录）。
 #[derive(Debug, Default)]
 struct PluginResolver {
     root: Option<std::path::PathBuf>,
@@ -495,7 +496,7 @@ impl Plugin {
     /// 这个薄封装留给测试与将来的调用点。
     #[allow(dead_code)]
     pub async fn load(source: &str, handle: HostHandle) -> std::result::Result<Self, String> {
-        Self::load_inner(source, handle, None, None, None, None).await
+        Self::load_inner(source, handle, None, None, None, None, false).await
     }
 
     /// 目录式插件：`root` 是插件自己的目录，`import './x.js'` 以它为根。
@@ -503,6 +504,18 @@ impl Plugin {
         source: &str,
         root: Option<std::path::PathBuf>,
         handle: HostHandle,
+    ) -> std::result::Result<Self, String> {
+        Self::load_in_dir_with(source, root, handle, false).await
+    }
+
+    /// 同上，外加 `allow_loopback`：WebUI 的一次请求（`__web`）传 true ——
+    /// 那时插件的全局 `fetch` 打的是父进程的 `/plugins/<name>/...`（面板自己），
+    /// 过 SSRF 门会被自己挡掉。任务（`__run`）不传，照旧过门。
+    pub async fn load_in_dir_with(
+        source: &str,
+        root: Option<std::path::PathBuf>,
+        handle: HostHandle,
+        allow_loopback: bool,
     ) -> std::result::Result<Self, String> {
         // 入口文件：root 下的 index.js 或 <目录名>.js。
         // 传给 eval 当 base —— 相对 import 从入口文件所在目录算起。
@@ -516,7 +529,7 @@ impl Plugin {
                 .into_iter()
                 .find(|cand| cand.is_file())
         });
-        Self::load_inner(source, handle, None, None, root, entry).await
+        Self::load_inner(source, handle, None, None, root, entry, allow_loopback).await
     }
 
     /// 跑「脚本」用：顶层代码带**墙钟死线**。
@@ -530,11 +543,17 @@ impl Plugin {
         capture: Option<ConsoleCapture>,
         plugin_root: Option<std::path::PathBuf>,
         entry_file: Option<std::path::PathBuf>,
+        allow_loopback: bool,
     ) -> std::result::Result<Self, String> {
         let inv = handle.inv.clone();
         let (module_resolver, module_loader, globals) =
             ModuleBuilder::default().with_module(HostModule).build();
         let mut file_resolver = FileResolver::default();
+        // 单文件插件的 root 是 plugins 根：入口 import './panel-host.mjs' 要从这里解析，
+        // 而不是从面板进程 cwd（那样一装就是「找不到模块」）。
+        if let Some(root) = plugin_root.as_deref() {
+            file_resolver.add_path(root.to_string_lossy().into_owned());
+        }
         file_resolver.add_path(".");
         // 顺序：插件目录内的相对 import → 内置模块（带 SSRF 门的拒绝名单）→ 嵌入模块
         // → 包 → cwd 相对（老行为，留着不动）。单文件插件时前两个是空壳，立刻让位。
@@ -615,7 +634,11 @@ impl Plugin {
                 let _ = ctx.store_userdata(handle);
                 // 裸名 fetch：上面 g.remove 摘掉的是 LLRT 自带那个（直连 HTTP_CLIENT、
                 // 不经门）；这里装回面板的实现，与 host.fetch 同一 WRAP 同一契约。
-                crate::hostapi::install_global_fetch(&ctx)?;
+                //
+                // 放行回环只给 WebUI 请求（__web）：那时插件的浏览器侧请求打的是**父进程**
+                // 的 /plugins/<name>/...，目标就是面板自己（node 侧的全局 fetch 也打它）。
+                // 任务（__run）照旧过 SSRF 门 —— 那条路是插件可控的出站流量。
+                crate::hostapi::install_global_fetch(&ctx, allow_loopback)?;
                 // Web 压缩 API 的原生底座：CompressionStream / DecompressionStream 走它
                 crate::zlibsync::install(&ctx)?;
                 ctx.eval_with_options::<Value, _>(BOOTSTRAP, EvalOptions::default())?;
@@ -667,7 +690,7 @@ impl Plugin {
     pub async fn run_test(source: &str, handle: HostHandle, budget_ms: u64) -> TestOutcome {
         let cap: ConsoleCapture = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let result =
-            Self::load_inner(source, handle, Some(budget_ms), Some(cap.clone()), None, None).await;
+            Self::load_inner(source, handle, Some(budget_ms), Some(cap.clone()), None, None, false).await;
         let lines = cap.lock().map(|g| g.clone()).unwrap_or_default();
         TestOutcome {
             lines,

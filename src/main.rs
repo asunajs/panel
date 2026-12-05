@@ -136,7 +136,7 @@ async fn main() -> Result<(), String> {
         // 一次性进程跑一条任务（见 childrun.rs）。放在**取单实例锁之前**：
         // 它不监听端口、不碰 data/panel.lock，几十个并发起来也不该互相挡。
         Some("__run") => {
-            let code = childrun::run(&args[1..]).await?;
+            let code = childrun::run(&args[1..], false).await?;
             std::process::exit(code);
         }
         // WebUI 的一次请求：同样是一次性进程（见 childrun::web 的注释）。

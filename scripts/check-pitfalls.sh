@@ -220,7 +220,9 @@ echo ''
 # 但 CI 的 Windows 任务从那次提交起每次都红，每红一次就给作者发一封失败邮件。
 # 本地没法给 Windows 标准库做 cargo check（缺 rust-std），所以用静态守卫兜住这一类。
 for f in src/*.rs; do
-  if grep -q 'cfg(windows)' "$f" && grep -q 'unsafe' "$f"; then
+  # 只认真正的 unsafe **代码块**（unsafe { / unsafe fn / unsafe impl），不认字符串里的
+  # 'unsafe-inline' —— CSP 头里就有它，按子串匹配会误报（2026-12-05 web.rs 踩到）。
+  if grep -q 'cfg(windows)' "$f" && grep -Eq '(^|[^a-zA-Z_])unsafe[[:space:]]*(\{|fn |impl |trait )' "$f"; then
     if grep -q 'allow(unsafe_code)' "$f"; then
       ok "cfg(windows) 里的 unsafe 有就地 allow（$(basename "$f")）"
     else

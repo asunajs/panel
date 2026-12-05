@@ -48,11 +48,28 @@ plugins/
 发现规则：**先看 `<name>.js`，没有才看 `<name>/index.js`**（两个都有时以单文件为准，
 日志里不会报错 —— 这是升级期的安全垫）。名字仍然是 `^[a-z0-9][a-z0-9_-]*$`。
 
+### host 从哪来
+
+面板把 host 实现写成一个文件放在**插件自己目录里**：`panel-host.mjs`（每次声明/运行前按面板版本
+校验，旧的就重写）。所以插件写相对路径 import，任何 ESM 运行时都能跑 —— node、bun、llrt 都一样，
+不需要任何 loader 或模块解析钩子。
+
+```js
+// 目录式插件：plugins/<name>/<name>.js → 同目录
+import host from './panel-host.mjs';
+// 嵌套文件（plugins/<name>/lib/entry.js）→ 按层级往上
+import host from '../../panel-host.mjs';
+```
+
+单文件插件（`plugins/x.js`）的 `panel-host.mjs` 在 `plugins/` 根上，也是 `'./panel-host.mjs'`。
+这个文件**不用提交**（`.gitignore` 里有），也别手改 —— 下次运行会被覆盖。
+
 ### 能 import 什么
 
 | 写法 | 结果 |
 |---|---|
-| `import host from 'panel:host'` | ✅ 全部 host API |
+| `import host from './panel-host.mjs'` | ✅ 全部 host API（面板投放的同目录文件） |
+| `import host from 'panel:host'` | ⚠️ 只有 llrt 运行时认（内置模块表）；node/bun 下会报 `Cannot find package` |
 | `import fs from 'node:fs'` / `node:path` / `node:crypto` … | ✅ LLRT 内置模块，静态与 `await import()` 都行 |
 | `import { x } from './lib/x.js'` | ✅ **相对路径以插件目录为根**（现在支持） |
 | `import { d } from './lib/deep'` | ✅ 没写扩展名补 `.js` / `.mjs`；指向目录补 `index.js` |
@@ -78,7 +95,7 @@ rquickjs 只给了 `FileResolver` 却**没有配读文件的 loader**，所以�
 非 JS 资源（模板、词表、证书）得用绝对路径 —— 面板给两个：
 
 ```js
-import host from 'panel:host';
+import host from './panel-host.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -96,7 +113,7 @@ promises`；**没有 `existsSync`**（`typeof fs.existsSync === 'undefined'`）�
 
 ```bash
 mkdir -p /tmp/pf/lib && cd /tmp/pf
-printf "import { g } from './lib/g.js';\nimport host from 'panel:host';\nawait host.info(g);\n" > index.js
+printf "import { g } from './lib/g.js';\nimport host from './panel-host.mjs';\nawait host.info(g);\n" > index.js
 printf "export const g = '多文件 OK';\n" > lib/g.js
 # 丢进实例的 plugins/<name>/ 再启动：日志里会出现「多文件 OK」
 ```
@@ -235,7 +252,7 @@ plugins/
 插件侧：
 
 ```js
-import host from 'panel:host';
+import host from './panel-host.mjs';
 
 await host.register_handler('hello', async (req) => {
   // req = { body, query, path, handler }

@@ -624,3 +624,214 @@ fn which(name: &str) -> bool {
     std::env::split_paths(&path).any(|d| d.join(name).is_file())
 }
 
+
+// ---------------------------------------------------------------- 运行时探测
+//
+// 设置页「插件运行时」那一栏要回答一个问题：**这个运行时能不能用、版本够不够**。
+// 原来只有一个文本框「node 路径」，填错了要到某次运行失败才知道（报错还长得像插件坏了）。
+//
+// 两个约定：
+// - 路径解析**复用 runtime_bin**：界面看到的路径 = 子进程真正会起的那条，
+//   不另写一套查找顺序（两套迟早对不上）。
+// - 版本不够**不拦**（ok=false + note）：面板不知道用户的插件有没有用到新语法，
+//   把门焊死等于替用户做决定；说清楚差在哪，让他自己换。
+
+/// llrt 运行时的「名字」：它不是机器上的命令，是面板自己的二进制（__declare / 跑脚本）。
+pub const RUNTIME_LLRT: &str = "llrt";
+/// 候选运行时的展示顺序。bun 也列出来：虽然现在被拒，但让用户看见「面板暂不支持」比隐藏起来好。
+pub const RUNTIME_CANDIDATES: [&str; 3] = [RUNTIME_LLRT, "node", "bun"];
+
+/// 解析某个运行时真正要跑的可执行文件。
+///
+/// llrt = 面板自己的路径（current_exe），node/bun 走 runtime_bin。
+/// exe 只给测试传：单测里 current_exe 是测试二进制，直接用它起进程只是噪音。
+pub fn runtime_path(cfg: &Value, runtime: &str, exe: Option<std::path::PathBuf>) -> String {
+    if runtime == RUNTIME_LLRT {
+        return match exe.or_else(|| std::env::current_exe().ok()) {
+            Some(p) => p.display().to_string(),
+            None => RUNTIME_LLRT.to_string(),
+        };
+    }
+    runtime_bin(cfg, runtime)
+}
+
+/// 运行时探测结果。字段名就是 GET /api/runtime/probe 给的形状，界面直接渲染。
+#[derive(Debug, Clone)]
+pub struct RuntimeProbe {
+    /// 运行时名：llrt / node / bun
+    pub name: String,
+    /// 实际会起的可执行文件
+    pub bin: String,
+    pub found: bool,
+    /// 探测到的版本号（24.16.0，不带 v）
+    pub version: Option<String>,
+    /// 能不能用（找到 + 版本满足 + 面板支持）
+    pub ok: bool,
+    /// 给人看的一句结论
+    pub note: String,
+}
+
+/// 版本门槛。llrt 特殊：跟面板同主次版本（补丁号不管）。
+pub fn runtime_min_version(name: &str) -> String {
+    match name {
+        "node" => "20.6.0".to_string(),
+        "bun" => "1.1.0".to_string(),
+        RUNTIME_LLRT => {
+            let v = crate::panelversion::current();
+            let mut it = v.split('.');
+            let a = it.next().unwrap_or("0");
+            let b = it.next().unwrap_or("0");
+            format!("{a}.{b}.0")
+        }
+        _ => String::new(),
+    }
+}
+
+/// 从一个版本串里取版本号：取第一处「数字.数字[.数字]」。
+///
+/// 三种输出各不相同 —— v24.16.0、llrt 0.10.0、1.3.13；llrt 当编译器用时前面还可能
+/// 有别的行。取错版本号比取不到更糟，所以只认有版本形状的第一处。
+pub fn version_from_output(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let digit = |i: usize| b.get(i).map(|c| c.is_ascii_digit()).unwrap_or(false);
+    let mut i = 0;
+    while i < b.len() {
+        if !digit(i) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        let mut dots = 0;
+        while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.') {
+            if b[j] == b'.' {
+                // 1..2、结尾的点：不算版本
+                if !digit(j + 1) || dots >= 2 {
+                    break;
+                }
+                dots += 1;
+            }
+            j += 1;
+        }
+        let tok = &s[i..j];
+        if tok.contains('.') {
+            return Some(tok.trim_end_matches('.').to_string());
+        }
+        i = if j <= i { i + 1 } else { j };
+    }
+    None
+}
+
+/// 版本是否满足门槛（按 semver 比；解析不了就是 None = 不知道）。
+pub fn version_ok(got: &str, min: &str) -> Option<bool> {
+    let ord = crate::panelversion::compare(got, min).ok()?;
+    Some(ord != std::cmp::Ordering::Less)
+}
+
+/// 探查一个运行时：跑 <bin> --version（3 秒超时）。
+///
+/// **同步**：调用方负责挪到阻塞线程池。超时 / 起不来都当「没找到」并写明原因，不挂住请求。
+pub fn probe_runtime(cfg: &Value, name: &str, bin: &str) -> RuntimeProbe {
+    let _ = cfg;
+    let mut p = RuntimeProbe {
+        name: name.to_string(),
+        bin: bin.to_string(),
+        found: false,
+        version: None,
+        ok: false,
+        note: String::new(),
+    };
+
+    // ⚠ llrt 不是机器上的独立命令，是**面板自己的二进制**：给它 `--version` 会当成
+    // 「开始跑服务」—— 它会去抢数据目录的单实例锁、在 8787 上监听，子进程卡在那里（实测
+    // 3 秒超时、父进程随后被它挤到 /api/state 401）。面板的子命令是 `version`（6ms 返回）。
+    // 这条不能并进「统一 --version」：那正是把「探测」变成「起第二个面板」的那一步。
+    let arg: &[&str] = if name == RUNTIME_LLRT { &["version"] } else { &["--version"] };
+    let out = std::process::Command::new(bin)
+        .args(arg)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output_with_timeout(std::time::Duration::from_secs(3));
+    let text = match out {
+        Ok(Some((_code, text))) => text,
+        Ok(None) => {
+            p.note = "3 秒内没回应（超时）".to_string();
+            return p;
+        }
+        Err(e) => {
+            p.note = format!("起不来：{e}");
+            return p;
+        }
+    };
+    p.found = true;
+    p.version = version_from_output(&text);
+
+    let Some(got) = p.version.clone() else {
+        let head: String = text.trim().chars().take(80).collect();
+        p.note = format!("读不出版本号（输出：{head}）");
+        return p;
+    };
+    let min = runtime_min_version(name);
+    match version_ok(&got, &min) {
+        Some(true) => {
+            p.ok = true;
+            p.note = format!("满足 ≥ {min}");
+        }
+        Some(false) => p.note = format!("需要 ≥ {min}（这是 {got}）"),
+        None => p.note = format!("版本号「{got}」不是 semver，无法比较 ≥ {min}"),
+    }
+    p
+}
+
+/// 给 std::process::Command 加超时输出。
+///
+/// 标准库没有 wait_timeout，这里自己轮询 try_wait（20ms 一次，探测只看人眼结果）。
+/// 超时就 kill —— 否则留一个僵住的 node --version，下次探测还得再等。
+trait OutputTimeout {
+    fn output_with_timeout(
+        &mut self,
+        d: std::time::Duration,
+    ) -> std::io::Result<Option<(Option<i32>, String)>>;
+}
+
+impl OutputTimeout for std::process::Command {
+    fn output_with_timeout(
+        &mut self,
+        d: std::time::Duration,
+    ) -> std::io::Result<Option<(Option<i32>, String)>> {
+        use std::io::Read;
+        // 两个读线程：子进程写满管道会卡住，不等它退出就先读完（封顶 64 KB，--version 吐不出更多）。
+        let mut child = self.spawn()?;
+        let take = |r: Option<Box<dyn Read + Send>>| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                if let Some(r) = r {
+                    let _ = r.take(64 * 1024).read_to_end(&mut buf);
+                }
+                buf
+            })
+        };
+        let so = take(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+        let se = take(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+        let start = std::time::Instant::now();
+        loop {
+            match child.try_wait()? {
+                Some(_st) => {
+                    let mut text = String::from_utf8_lossy(&so.join().unwrap_or_default()).into_owned();
+                    let err = String::from_utf8_lossy(&se.join().unwrap_or_default()).into_owned();
+                    if !err.trim().is_empty() {
+                        text.push('\n');
+                        text.push_str(&err);
+                    }
+                    return Ok(Some((_st.code(), text)));
+                }
+                None if start.elapsed() >= d => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok(None);
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+    }
+}

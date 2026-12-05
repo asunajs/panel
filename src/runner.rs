@@ -205,13 +205,15 @@ pub fn global() -> Tokens {
     T.get_or_init(|| Arc::new(RunnerTokens::default())).clone()
 }
 
-// ── Node runner 的三份脚本 ────────────────────────────────────────────────
+// ── Node runner 的脚本 ────────────────────────────────────────────────────
 //
-// 面板是单文件二进制，不能指望用户另装一份 runner。所以把这三个文件**编进二进制**，
+// 面板是单文件二进制，不能指望用户另装一份 runner。所以把这些文件**编进二进制**，
 // 启动时按需写到 <data>/runner/（内容变了才重写）。
+//
+// 插件的 host 导入走**相对路径** `./panel-host.mjs`（见 ensure_host_module）：
+// 不再需要 Node 的模块解析钩子（loader.mjs / --import），llrt 与 node 用同一种写法。
 pub const NODE_RUN: &str = include_str!("../tools/runner/run.mjs");
 pub const NODE_HOST: &str = include_str!("../tools/runner/host.mjs");
-pub const NODE_LOADER: &str = include_str!("../tools/runner/loader.mjs");
 pub const NODE_DECLARE: &str = include_str!("../tools/runner/declare.mjs");
 pub const NODE_SYNC_BRIDGE: &str = include_str!("../tools/runner/sync-bridge.mjs");
 pub const NODE_SYNC_WORKER: &str = include_str!("../tools/runner/sync-worker.mjs");
@@ -223,7 +225,6 @@ pub fn materialize(data_dir: &std::path::Path) -> Result<std::path::PathBuf, Str
     for (name, body) in [
         ("run.mjs", NODE_RUN),
         ("host.mjs", NODE_HOST),
-        ("loader.mjs", NODE_LOADER),
         ("declare.mjs", NODE_DECLARE),
         ("sync-bridge.mjs", NODE_SYNC_BRIDGE),
         ("sync-worker.mjs", NODE_SYNC_WORKER),
@@ -237,6 +238,94 @@ pub fn materialize(data_dir: &std::path::Path) -> Result<std::path::PathBuf, Str
     Ok(dir)
 }
 
+pub const PANEL_HOST_FILE: &str = "panel-host.mjs";
+
+/// llrt 用的那份 `panel-host.mjs`：纯转发到面板注入的模块。
+const LLRT_HOST_SHIM: &str = "\
+// 由面板生成 —— 不要手改（每次声明/派发都会按运行时覆写）。
+//
+// llrt 运行时里 host 是面板注入的模块，这个文件把相对路径接到它上面：
+// 于是任何运行时下插件都写 import host from './panel-host.mjs'。
+export * from 'panel:host';
+export { default } from 'panel:host';
+";
+
+/// 把内置的 host 实现写成 `<plugin_dir>/panel-host.mjs`，让插件用**相对路径**导入宿主 API。
+///
+/// 为什么不用裸说明符 `panel:host`：那要运行时配合 —— llrt 靠面板注入的模块表，
+/// Node 得再 `--import` 一个解析钩子（loader.mjs）。一个相对路径两边都认，少一层。
+///
+/// 与 materialize() 同一套写法：内容一致就不重写（每次声明/派发都会调到这里）。
+/// 文件带“不许手改”的头，免得有人当成插件资源去编辑（下次派发就被覆盖回去）。
+pub fn ensure_host_module(plugin_dir: &std::path::Path, runtime: &str) -> Result<(), String> {
+    std::fs::create_dir_all(plugin_dir)
+        .map_err(|e| format!("建插件目录失败 {}: {e}", plugin_dir.display()))?;
+    let p = plugin_dir.join(PANEL_HOST_FILE);
+    // 两种运行时拿 host 的方式不同，这个文件就分两种写法（换运行时会被覆写）：
+    //   · llrt：host 由 rquickjs 作为模块 `panel:host` 注入 —— 这里只做转发，零开销；
+    //   · 其它（node / bun / …）：host 在 runner 的 host 核心（tools/runner/host.mjs）里，
+    //     通过 /api/_runner/* 回调面板；插件目录与 data 目录通常不在一棵树下，用绝对路径。
+    let body = if runtime == "llrt" {
+        LLRT_HOST_SHIM.to_string()
+    } else {
+        let core = crate::runner::core_host_path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "host.mjs".to_string());
+        format!(
+            "// 由面板生成 —— 不要手改（每次声明/派发都会按运行时覆写）。\n\
+             //\n\
+             // 插件用相对路径导入它：import host from './panel-host.mjs';\n\
+             // 它只是**转发**：日志队列、同步桥、全局 fetch 都在 runner 的 host 核心那里\n\
+             // （一个进程一份；为什么分两半见 tools/runner/host.mjs 与 src/runner.rs）。\n\
+             import {{ createHost }} from {core:?};\n\
+             export * from {core:?};\n\
+             export default createHost();\n"
+        )
+    };
+    let stale = std::fs::read_to_string(&p).map(|s| s != body).unwrap_or(true);
+    if stale {
+        std::fs::write(&p, &body).map_err(|e| format!("写 {} 失败: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
+/// runner 目录里 host 核心的绝对路径（`<data>/runner/host.mjs`）。
+///
+/// 插件根里那份 panel-host.mjs 用它做 import 目标：插件目录与 data 目录一般不在一棵树下，
+/// 相对路径算不准；绝对路径在声明与派发两条路上都是同一个文件。
+pub fn core_host_path() -> Option<std::path::PathBuf> {
+    let data_dir = crate::resolve_dir("PANEL_DATA_DIR", "data");
+    // 顺手确保它真的在：`ensure_host_module` 会把这个路径写进 panel-host.mjs，
+    // 少了这一步，插件 import 到的是一个指向空路径的文件（测试/首次运行时踩过）。
+    if let Err(e) = materialize_core(&data_dir) {
+        eprintln!("投放 host 核心失败: {e}");
+        return None;
+    }
+    Some(data_dir.join("runner").join("host.mjs"))
+}
+
+/// 只落 host 核心那三个文件里最关键的 `host.mjs`（其余由 `materialize` 全量处理）。
+fn materialize_core(data_dir: &std::path::Path) -> Result<(), String> {
+    materialize(data_dir).map(|_| ())
+}
+
+/// 一个插件的根目录（目录式 = 模块根，单文件 = plugins 根）。
+///
+/// 与 LLRT 侧加载插件时的规则是同一条（pluginfs::module_root），
+/// 不另写一份「目录式 / 单文件」的判定。
+pub fn plugin_host_dir(plugins_dir: &std::path::Path, plugin: &str) -> std::path::PathBuf {
+    crate::pluginfs::module_root(plugins_dir, plugin).unwrap_or_else(|| plugins_dir.to_path_buf())
+}
+
+/// `ensure_host_module` 的 `plugin_dir` 那一半：按插件名算出根目录再写。
+pub fn ensure_plugin_host(
+    plugins_dir: &std::path::Path,
+    plugin: &str,
+    runtime: &str,
+) -> Result<(), String> {
+    ensure_host_module(&plugin_host_dir(plugins_dir, plugin), runtime)
+}
+
 /// 跑一次 `__declare`：让插件把「注册了什么」吐出来（不起任何任务）。
 ///
 /// 两种运行时都支持：node 走 declare.mjs，llrt 走面板自己的 `__declare` 子命令。
@@ -247,11 +336,8 @@ pub async fn declare(
     plugin: &str,
     runtime: &str,
 ) -> Result<Value, String> {
-    if runtime == "bun" {
-        return Err(format!(
-            "插件 {plugin} 配的是 bun 运行时，但 bun 目前拦不住 `panel:host` 的模块解析（实测 1.3.13）：请改成 node 或 llrt"
-        ));
-    }
+    // 两种运行时都要先把 host 实现落到插件根：插件的入口就是 import './panel-host.mjs'。
+    ensure_plugin_host(plugins_dir, plugin, runtime)?;
     let mut cmd = if runtime == "llrt" {
         let exe = std::env::current_exe().map_err(|e| format!("找不到自己的可执行文件: {e}"))?;
         let mut c = tokio::process::Command::new(exe);
@@ -261,7 +347,7 @@ pub async fn declare(
         let dir = materialize(data_dir)?;
         let cfg_text = crate::config::load(data_dir).unwrap_or(Value::Null);
         let mut c = tokio::process::Command::new(crate::config::runtime_bin(&cfg_text, runtime));
-        c.arg("--import").arg(dir.join("loader.mjs")).arg(dir.join("declare.mjs")).arg(plugin);
+        c.arg(dir.join("declare.mjs")).arg(plugin);
         c
     };
     cmd.env("PANEL_DATA_DIR", data_dir)

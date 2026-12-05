@@ -704,6 +704,9 @@ pub fn router(st: AppState) -> Router {
         // 删任务（打墓碑）
         .route("/api/tasks/{plugin}/{name}", axum::routing::delete(task_delete))
         .route("/api/tasks/{plugin}/{name}/restore", post(task_restore))
+        .route("/api/runtime/probe", get(api_runtime_probe))
+        .route("/api/fs/list", get(api_fs_list))
+        .route("/api/fs/roots", get(api_fs_roots))
         .route("/api/alerts", get(api_alerts))
         .route("/api/alerts/clear", post(api_alerts_clear))
         .route("/api/export.csv", get(api_export_csv))
@@ -4906,6 +4909,9 @@ async fn plugin_save(
     write_atomic(&path, body.source.as_bytes(), None)
         .await
         .map_err(|e| internal(format!("写 {} 失败: {e}", path.display())))?;
+    // 保存后也补一次：插件可能刚被改名/搬目录，host 实现要跟着落到新的插件根。
+    let rtime = runtime_now(&st);
+    let _ = crate::runner::ensure_plugin_host(&st.plugins_dir, &name, &rtime);
     if let Some(prev) = &old {
         // 备份跟着主文件走：收拢形状下主文件在 `<name>/` 里，备份也放那里
         // （放顶层会变成散件，又把「一个插件一个目录」弄乱）。
@@ -4957,11 +4963,18 @@ struct NewPlugin {
     source: Option<String>,
 }
 
+/// 当前配置的运行时（插件目录里那份 panel-host.mjs 要按它写）。
+fn runtime_now(st: &AppState) -> String {
+    let text = st.config.snapshot();
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    crate::config::runtime_for("", &v)
+}
+
 /// 新建插件的模板。`$` 与反引号都在这里，别让格式串吃掉它们。
 fn plugin_template(name: &str) -> String {
     format!(
         r#"// {name}：新建的空白插件。改完点「保存并重载」。
-import host from 'panel:host';
+import host from './panel-host.mjs';
 
 await host.register_handler('hello', async (evt) => {{
   await host.info(`hello 跑了一次 manual=${{evt.manual}} run=${{evt.run_id}}`);
@@ -4992,6 +5005,10 @@ async fn plugin_create(
     write_atomic(&path, source.as_bytes(), None)
         .await
         .map_err(|e| internal(format!("写 {} 失败: {e}", path.display())))?;
+    // 立刻投放 host 实现：插件的入口是 import './panel-host.mjs'，没有这个文件加载就失败。
+    // （声明/运行前还会再校验一次，这里只是让「刚建好」的状态本身就是完整的。）
+    crate::runner::ensure_plugin_host(&st.plugins_dir, &body.name, &runtime_now(&st))
+        .map_err(|e| internal(format!("投放 panel-host.mjs 失败: {e}")))?;
     // 新建 = 安装：这次注册的 cron 建议直接采纳（复制成生效计划）
     match st.sched.load_adopt(&body.name, source.clone(), true).await {
         Ok(()) => {
@@ -5833,6 +5850,14 @@ async fn call_plugin_web(
         .arg(budget_ms.to_string())
         .env("PANEL_DATA_DIR", &st.data_dir)
         .env("PANEL_PLUGINS_DIR", &st.plugins_dir)
+        // 插件里的全局 fetch 打的是**面板自己**（/plugins/<name>/...）：地址必须和被派发
+        // 的子进程一致（端口可能不是默认 8787），令牌只对这次界面请求有效。
+        .env(
+            "PANEL_HOST_URL",
+            std::env::var("PANEL_HOST_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:8787".to_string()),
+        )
+        .env("PANEL_RUN_TOKEN", crate::runner::global().issue(name, -1))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
@@ -5969,7 +5994,10 @@ async fn plugin_webui_any(
             Err(e)
                 if e.contains("没有这个 handler")
                     || e.contains("插件未加载")
-                    || e.contains("找不到插件") =>
+                    || e.contains("找不到插件")
+                    // 界面进程自己起不来（运行时的加载错误之类）：插件没给出「文件不在」的
+                    // 结论，不能替它说成 404 —— 那句话是给「缺文件」看的，会把排查带偏。
+                    || e.contains("请求失败") =>
             {
                 serde_json::Value::Null
             }
@@ -7015,4 +7043,285 @@ async fn gate_versions(st: &AppState, name: &str) -> Result<(), ApiError> {
         }
         None => Ok(()),
     }
+}
+// ---------------------------------------------------------------- 运行时探测 / 选路径
+//
+// 设置页「插件运行时」：看候选运行时的版本，以及给「运行时路径」挑一个文件。
+// 这里只做**只读**的事：列目录、看可执行位。选路径的弹层是浏览器里的文件浏览器，
+// 它不该有写权限，也不该能打开任意文件 —— 只给名字/类型/大小。
+
+/// probe 结果缓存 30 秒。
+///
+/// 为什么要缓存：每次探测要起 3 个子进程（llrt / node / bun），每个 20–300ms；
+/// 设置页一打开就拉，来回切页签会连敲。30 秒足够短（装了 node 之后最坏半分钟看到），
+/// 又足够长（手点几次不会反复起进程）。
+const PROBE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+type ProbeCache = std::sync::Mutex<Option<(std::time::Instant, Value)>>;
+
+fn probe_cache() -> &'static ProbeCache {
+    static C: std::sync::OnceLock<ProbeCache> = std::sync::OnceLock::new();
+    C.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// 当前配置里 plugins.runtime_bin 的显式值（没填就是 None）。
+fn explicit_runtime_bin(cfg: &Value) -> Option<String> {
+    cfg.get("plugins")
+        .and_then(|p| p.get("runtime_bin"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// 一组要探测的运行时的名字：llrt / node / bun + **当前配置值**（按 bin 去重）。
+///
+/// plugins.runtime_bin 只填了路径，没说是 node 还是 bun。判法：文件名以 bun 开头 → bun，
+/// 否则 node（填绝对路径的人 99% 是 node；判错也只是门槛数字不同，不影响能不能跑）。
+pub fn runtime_targets(cfg: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for name in crate::config::RUNTIME_CANDIDATES {
+        let bin = crate::config::runtime_path(cfg, name, None);
+        out.push((name.to_string(), bin));
+    }
+    if let Some(explicit) = explicit_runtime_bin(cfg) {
+        let stem = std::path::Path::new(&explicit)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let name = if stem.contains("bun") { "bun" } else { "node" };
+        out.push((name.to_string(), explicit));
+    }
+    // 同一个 bin 只探一次（PATH 里的 node 与显式填的 node 不该列两行）。
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|(_, bin)| seen.insert(bin.clone()));
+    out
+}
+
+fn probe_value(cfg: &Value) -> Value {
+    let list: Vec<Value> = runtime_targets(cfg)
+        .into_iter()
+        .map(|(name, bin)| {
+            let p = crate::config::probe_runtime(cfg, &name, &bin);
+            json!({
+                "name": p.name,
+                "bin": p.bin,
+                "found": p.found,
+                "version": p.version,
+                "ok": p.ok,
+                // 门槛给界面自己排版（满足时只说「满足 ≥」，不满足时说「需要 ≥」）
+                "min": crate::config::runtime_min_version(&p.name),
+                "note": p.note,
+            })
+        })
+        .collect();
+    json!({
+        "runtimes": list,
+        "configured": cfg.get("plugins").and_then(|p| p.get("runtime")).and_then(Value::as_str),
+        "configured_bin": explicit_runtime_bin(cfg),
+        "panel": crate::panelversion::current(),
+    })
+}
+
+/// GET /api/runtime/probe：候选运行时 + 版本（30 秒缓存）。
+async fn api_runtime_probe(State(st): State<AppState>) -> Result<Json<Value>, ApiError> {
+    if let Ok(g) = probe_cache().lock() {
+        if let Some((at, v)) = g.as_ref() {
+            if at.elapsed() < PROBE_TTL {
+                return Ok(Json(json!({ "ok": true, "cached": true, "data": v })));
+            }
+        }
+    }
+    let cfg: Value = serde_json::from_str(&st.config.snapshot()).unwrap_or(Value::Null);
+    let v = tokio::task::spawn_blocking(move || probe_value(&cfg))
+        .await
+        .map_err(|e| internal(format!("探测运行时失败: {e}")))?;
+    if let Ok(mut g) = probe_cache().lock() {
+        *g = Some((std::time::Instant::now(), v.clone()));
+    }
+    Ok(Json(json!({ "ok": true, "cached": false, "data": v })))
+}
+
+/// 文件列项里一项：名字、绝对路径、目录还是文件、能不能执行、大小。
+#[derive(Debug, Clone)]
+pub struct FsEntry {
+    pub name: String,
+    pub path: String,
+    pub kind: &'static str,
+    pub exec: bool,
+    pub size: u64,
+}
+
+impl FsEntry {
+    fn to_json(&self) -> Value {
+        json!({ "name": self.name, "path": self.path, "kind": self.kind, "exec": self.exec, "size": self.size })
+    }
+}
+
+/// 这个文件能不能当可执行文件跑（按平台判）。
+///
+/// Unix 看 mode & 0o111；Windows 看扩展名 —— Windows 没有可执行位，
+/// metadata.permissions() 只表达只读，拿它判会全是 false。
+pub fn is_executable(path: &std::path::Path, md: &std::fs::Metadata) -> bool {
+    if md.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = path;
+        md.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(windows)]
+    {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| matches!(e.to_ascii_lowercase().as_str(), "exe" | "cmd" | "bat" | "com"))
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// 列一层目录：目录在前，同级按名字不区分大小写排（再按原名兜底，免得大小写变体互换顺序）。
+///
+/// 隐藏文件（. 开头）默认不列：.nvm / .volta 这类目录满地都是，列出来只会把用户要找的
+/// node 挤下去；真要找 `.?` 开头的可执行文件，`hidden=1` 能看。
+pub fn list_dir(dir: &std::path::Path, hidden: bool) -> Result<Vec<FsEntry>, String> {
+    let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut out = Vec::new();
+    for ent in rd {
+        let Ok(ent) = ent else { continue };
+        let name = ent.file_name().to_string_lossy().into_owned();
+        if !hidden && name.starts_with('.') {
+            continue;
+        }
+        // 符号链接按**跟随之后**的形态算：/usr/bin 里的 node 常是 volta/nvm 的软链，
+        // 不跟随的话它会变成「普通文件」、还判不出可执行位。
+        let path = ent.path();
+        let Ok(md) = std::fs::metadata(&path) else { continue };
+        let is_dir = md.is_dir();
+        out.push(FsEntry {
+            exec: is_executable(&path, &md),
+            kind: if is_dir { "dir" } else { "file" },
+            size: if is_dir { 0 } else { md.len() },
+            name,
+            path: path.display().to_string(),
+        });
+    }
+    out.sort_by(|a, b| {
+        let da = a.kind == "dir";
+        let db = b.kind == "dir";
+        db.cmp(&da)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(out)
+}
+
+/// 没给 path 时的起始目录：平台默认目录（HOME）。
+fn default_browse_dir() -> std::path::PathBuf {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from);
+    match home {
+        Some(h) if h.is_dir() => h,
+        _ => std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/")),
+    }
+}
+
+/// 列一层 + 算 parent。抽出来给单测直接用（不经过 HTTP）。
+pub fn fs_list(dir: &std::path::Path, hidden: bool) -> Result<Value, String> {
+    let dir = if dir.as_os_str().is_empty() { default_browse_dir() } else { dir.to_path_buf() };
+    if !dir.exists() {
+        return Err(format!("路径不存在：{}", dir.display()));
+    }
+    if !dir.is_dir() {
+        return Err(format!("不是目录：{}", dir.display()));
+    }
+    // canonicalize 之后再列：`a/../b` 的父链算出来是错的，面包屑会歪。
+    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+    let entries = list_dir(&dir, hidden)?;
+    Ok(json!({
+        "path": dir.display().to_string(),
+        "parent": dir.parent().map(|p| p.display().to_string()),
+        "entries": entries.iter().map(FsEntry::to_json).collect::<Vec<_>>(),
+    }))
+}
+
+/// 平台快捷入口：只返回**存在**的。
+///
+/// Unix 的 / 也列：面包屑要靠它一路点上去（npm 的全局 bin 在 /usr/local/bin 或 homebrew 下）。
+pub fn fs_roots() -> Vec<Value> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    #[cfg(unix)]
+    {
+        let home = std::env::var("HOME").unwrap_or_default();
+        for (label, p) in [
+            ("/", "/".to_string()),
+            ("/usr/bin", "/usr/bin".to_string()),
+            ("/usr/local/bin", "/usr/local/bin".to_string()),
+            ("/opt/homebrew/bin", "/opt/homebrew/bin".to_string()),
+            ("~/.volta/bin", format!("{home}/.volta/bin")),
+            ("~/.bun/bin", format!("{home}/.bun/bin")),
+        ] {
+            if std::path::Path::new(&p).is_dir() {
+                out.push((label.to_string(), p));
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        for c in b'A'..=b'Z' {
+            let p = format!("{}:\\", c as char);
+            if std::path::Path::new(&p).is_dir() {
+                out.push((p.trim_end_matches('\\').to_string(), p));
+            }
+        }
+        let env = |k: &str| std::env::var(k).ok().map(std::path::PathBuf::from);
+        if let Some(pf) = env("ProgramFiles") {
+            let p = pf.join("nodejs");
+            if p.is_dir() {
+                out.push(("%ProgramFiles%\\nodejs".to_string(), p.display().to_string()));
+            }
+        }
+        if let Some(ap) = env("APPDATA") {
+            let p = ap.join("npm");
+            if p.is_dir() {
+                out.push(("%APPDATA%\\npm".to_string(), p.display().to_string()));
+            }
+        }
+        if let Some(la) = env("LOCALAPPDATA") {
+            let p = la.join("Programs");
+            if p.is_dir() {
+                out.push(("%LOCALAPPDATA%\\Programs".to_string(), p.display().to_string()));
+            }
+        }
+    }
+    out.into_iter().map(|(label, path)| json!({ "label": label, "path": path })).collect()
+}
+
+/// GET /api/fs/list?path=&hidden=0：只读列一层。
+///
+/// 不传 path = 平台默认目录（HOME）。不存在 / 权限错误都给 **400 + 原因**：
+/// 这是用户在弹层里点出来的目录，不是服务端坏了 —— 他要看到「为什么进不去」。
+async fn api_fs_list(
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let path = q.get("path").cloned().unwrap_or_default();
+    let hidden = matches!(q.get("hidden").map(String::as_str), Some("1") | Some("true"));
+    let dir = std::path::PathBuf::from(&path);
+    let v = tokio::task::spawn_blocking(move || fs_list(&dir, hidden))
+        .await
+        .map_err(|e| internal(format!("列目录失败: {e}")))?
+        .map_err(|e| bad(format!("读不了这个目录：{e}")))?;
+    Ok(Json(json!({ "ok": true, "list": v })))
+}
+
+/// GET /api/fs/roots：平台快捷入口（只给存在的）。
+async fn api_fs_roots() -> Json<Value> {
+    Json(json!({ "ok": true, "roots": fs_roots() }))
 }

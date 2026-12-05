@@ -3594,19 +3594,6 @@ impl Inner {
         let cfg_text = self.config.snapshot();
         let cfg_json: Json = serde_json::from_str(&cfg_text).unwrap_or(Json::Null);
         let runtime = crate::config::runtime_for(&plugin, &cfg_json);
-        // bun 先拒掉：它的模块解析钩子拦不住 `panel:host`（实测 1.3.13），
-        // 与其让子进程报「Cannot find package 'panel:host'」，不如这里说清楚。
-        if runtime == "bun" {
-            self.log.emit(
-                &plugin,
-                Some(run_id),
-                Level::Error,
-                format!(
-                    "插件 {plugin} 配的是 bun 运行时，但 bun 拦不住 `panel:host` 的模块解析（实测 1.3.13）：请改成 node 或 llrt"
-                ),
-            );
-            return None;
-        }
 
         self.log.emit(
             &plugin,
@@ -3625,6 +3612,21 @@ impl Inner {
                 }
             }
         };
+        // 插件的入口 import 的是 './panel-host.mjs'（转发到 runner 的 host 核心），
+        // 两种运行时都要先把它落到插件根。落不下去就是「一跑就找不到模块」，
+        // 比在这里直接失败更难查，所以这里就拒。
+        if runtime != "llrt" {
+            if let Err(e) = crate::runner::materialize(&self.data_dir) {
+                self.log.emit(&plugin, Some(run_id), Level::Error, format!("准备 node runner 失败（这一拍不派发）: {e}"));
+                return None;
+            }
+        }
+        if let Some(pdir) = self.plugins_dir.as_ref() {
+            if let Err(e) = crate::runner::ensure_plugin_host(pdir, &plugin, &runtime) {
+                self.log.emit(&plugin, Some(run_id), Level::Error, format!("写不了插件的 panel-host.mjs（这一拍不派发）: {e}"));
+                return None;
+            }
+        }
         // 令牌两种运行时都要发：llrt 子进程也用它回面板（set_job_* / 日志）。
         let token = Some(crate::runner::global().issue(&plugin, run_id));
         let child = ChildRun {
@@ -3645,9 +3647,7 @@ impl Inner {
             let mut cmd = match (&node_dir, &token) {
                 (Some(dir), Some(_tok)) => {
                     let mut c = tokio::process::Command::new(crate::config::runtime_bin(&cfg_json, &runtime));
-                    c.arg("--import")
-                        .arg(dir.join("loader.mjs"))
-                        .arg(dir.join("run.mjs"))
+                    c.arg(dir.join("run.mjs"))
                         .arg(&child.plugin)
                         .arg(&child.handler)
                         .arg(run_id.to_string())

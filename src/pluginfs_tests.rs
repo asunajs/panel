@@ -27,7 +27,8 @@ fn single_file_wins_over_directory() {
     std::fs::write(d.join("a/index.js"), "export const x = 2;").unwrap();
     let (src, root) = read_source(&d, "a").unwrap();
     assert!(src.contains("x = 1"), "有 <name>.js 时以它为准");
-    assert!(root.is_none(), "单文件插件没有模块根目录");
+    // 单文件插件的根就是 plugins/ 本身：它 import 的 './panel-host.mjs' 落在那里。
+    assert_eq!(root, Some(d.clone()), "单文件插件的模块根是 plugins/");
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -145,7 +146,8 @@ fn a_single_file_named_index_is_not_a_dir_plugin() {
     std::fs::write(d.join("index.js"), "export const x = 1;").unwrap();
     assert!(!is_dir_plugin(&d, "index"));
     let (_, root) = read_source(&d, "index").unwrap();
-    assert!(root.is_none(), "单文件 index.js 没有插件目录");
+    // 根是 plugins/（不是 index/）：单文件插件的 './panel-host.mjs' 就落在 plugins/ 根。
+    assert_eq!(root, Some(d.clone()), "单文件插件的模块根是 plugins/");
     let _ = std::fs::remove_dir_all(&d);
 }
 

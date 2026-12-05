@@ -22,9 +22,12 @@ Rust 侧 `Ctx::spawn` 挂到 tokio，返回 Promise。**没有 RPC，没有序�
 
 第一版只做这些，其余子系统后续逐个移植：
 
+> 插件里这样拿 host：`import host from './panel-host.mjs'`（面板投放的同目录文件）。
+> 旧的 `panel:host` 只有 llrt 运行时认；node / bun 下会报 `Cannot find package`。
+
 | 组 | op |
 |---|---|
-| 日志 | `log` / `debug` / `info` / `warn` / `error`（debug 0.8.2 起：记「正常但没人想逐条看」的内部流程；照常落库，界面/查询单独 debug 档） |
+| 日志 | `debug` / `info` / `warn` / `error`（debug 0.8.2 起：记「正常但没人想逐条看」的内部流程；照常落库，界面/查询单独 debug 档） |
 | DB | `sqlite_query` / `sqlite_exec` |
 | 网络 | `fetch` |
 | 时间 | `sleep` |
@@ -156,7 +159,8 @@ register_cron('兑换', '0 10 * * *', 600_000, {
 #### 面板版本：panel.version() / panel.atLeast()
 
 ```js
-import { panel } from 'panel:host';
+import host from './panel-host.mjs';
+const panel = host;
 
 panel.version();          // "0.4.0" —— 正在跑的面板版本
 panel.atLeast('0.3.0');   // true / false —— 够不够这个版本
@@ -447,7 +451,8 @@ brotli / zstd 特性）：
 #### 发邮件：smtp_send(opts)
 
 ```js
-import { smtp_send } from 'panel:host';
+import host from './panel-host.mjs';
+const { smtp_send } = host;
 
 smtp_send({
   host: 'smtp.example.com',

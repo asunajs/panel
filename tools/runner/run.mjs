@@ -1,28 +1,20 @@
 // `panel __run` 的 **Node 版**：跑一个插件的 handler，然后退出。
 //
 // 用法（由面板起，不给人手敲）：
-//   node --import <loader.mjs> run.mjs <插件> <handler> <run_id> [事件 JSON]
+//   node <data>/runner/run.mjs <插件> <handler> <run_id> [事件 JSON]
 //
-// 契约和 LLRT 那条完全一样：退出码 0 = 成功；日志经 host.log 进面板的 logs 表；
+// 契约和 LLRT 那条完全一样：退出码 0 = 成功；日志经 host.info/warn/error 进面板的 logs 表；
 // 运行记录由面板先建（pending），这里只负责让它能收尾。
 
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
-import host, { installFetch, initSyncBridge } from 'panel:host';
-import { createSyncBridge } from './sync-bridge.mjs';
-
-// 同步 API 的桥：worker + Atomics.wait（插件调 host.http_fetch 时才会用到）。
-initSyncBridge(
-  createSyncBridge({
-    base: process.env.PANEL_HOST_URL || 'http://127.0.0.1:8787',
-    token: process.env.PANEL_RUN_TOKEN || '',
-  }),
-);
-
-// 全局 fetch 换成走面板的那一份（代理 / 出站规则 / 重定向上限与 LLRT 一致）
-installFetch();
-
+// 相对路径：面板把 host 核心写到 <data>/runner/host.mjs，把实例写到每个插件的根目录
+// （插件侧 import 的是 './panel-host.mjs'）。一个相对路径 llrt 与 node 都认，不再要解析钩子。
+import { load } from './host.mjs';
+// host 核心：桥与 installFetch 都在 load() 里建好。**顺序有讲究** —— 必须在 import
+// 插件入口之前，因为插件那份 './panel-host.mjs' 是另一个模块实例，要用这里的桥和原生 fetch。
+const host = await load();
 const [plugin, handler, runIdText, evtText] = process.argv.slice(2);
 const runId = Number(runIdText || '-1');
 const evt = evtText ? JSON.parse(evtText) : null;
@@ -67,6 +59,7 @@ try {
     host.error('任务失败: ' + msg);
   } catch {}
 } finally {
+  // 日志在 host 核心的队列里排队（一个进程一份）：由这里统一 flush。
   try {
     await host.__flush();
   } catch {}

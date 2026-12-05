@@ -24,3 +24,6 @@ perf-run/logs/
 
 # 界面包产物（`node tools/ui-pack.mjs` 打出来的 zip）：随 Release 走，不入库
 /dist/
+
+# 面板投放给插件的 host 实现（每次 declare/run 前按版本重写，不进库）
+panel-host.mjs

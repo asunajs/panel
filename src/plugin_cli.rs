@@ -45,35 +45,32 @@ pub async fn run(args: &[String]) -> Result<(), String> {
 fn template_js(name: &str) -> String {
     format!(
         r#"// {name} —— 面板插件。保存后点「重载」即可生效（不需要重启面板）。
-import host from 'panel:host';
+//
+// host 是面板投放的同目录文件（不是 npm 包）：插件跑在外部运行时里，靠相对路径找到它。
+import host from './panel-host.mjs';
 
-// 面板给每个插件一张私有 state 表（key/value），不用自己建库。
-const KEY = '{name}.state';
-
-async function loadState() {{
-  return (await host.state.get(KEY)) || {{ runs: 0 }};
+// 插件自己的配置：<data>/plugin-data/{name}/config.json（界面上由清单 config.fields 生成表单）
+async function cfg() {{
+  return (await host.self_config()) || {{}};
 }}
 
-async function saveState(s) {{
-  await host.state.set(KEY, s);
-}}
+// 跑一次。预算 60 秒 —— 长链路任务要在第三个参数里说清楚，别用默认 30 秒。
+await host.register_handler('tick', async (evt) => {{
+  const c = await cfg();
+  await host.info('跑了一次：manual=' + evt.manual + ' 配置项=' + Object.keys(c).length);
+  return {{ ok: true }};
+}}, 60000);
 
-// 定时任务：cron 表达式 + 预算（毫秒）。失败按面板的重试/熔断策略走。
-await host.register_cron('tick', '@every 1h', 60000, {{
-  run: async (ctx) => {{
-    const s = await loadState();
-    s.runs += 1;
-    await saveState(s);
-    ctx.log('第 ' + s.runs + ' 次跑完');
-    return s.runs;
-  }},
+// 定时：cron 表达式 + 预算（毫秒）+ 选项。不写这行就是纯手动任务。
+await host.register_cron('tick', '@every 1h', 60000);
+
+// 插件自己的接口：前端 fetch('/plugins/{name}/api/hello')
+await host.register_web(async (evt) => {{
+  return {{ ok: true, path: evt.path, method: evt.method }};
 }});
 
-// 给插件界面用的 handler：前端 fetch('/plugins/{name}/api/hello')
-await host.register_handler('hello', async () => {{
-  const s = await loadState();
-  return {{ ok: true, runs: s.runs }};
-}});
+// 侧栏入口（有界面的插件才需要）
+await host.sidebar({{ title: '{name}', order: 100 }});
 "#
     )
 }
@@ -400,7 +397,7 @@ mod tests {
         let good = [
             "if (panel.atLeast('0.4.1')) { fresh(); }",
             "// 0.3 时代这里是另一套写法，现在没有了",
-            "import host from 'panel:host';",
+            "import host from './panel-host.mjs';",
         ];
         for src in good {
             assert!(compat_smells(src).is_empty(), "不该报：{src}");

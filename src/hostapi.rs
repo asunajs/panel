@@ -123,7 +123,7 @@ pub struct HostModule;
 const WRAP: &str = r#"(raw) => {
   const j = (v) => (v === undefined ? undefined : JSON.stringify(v));
   return {
-    log: raw.log, debug: raw.debug, info: raw.info, warn: raw.warn, error: raw.error,
+    debug: raw.debug, info: raw.info, warn: raw.warn, error: raw.error,
     // 通知：标题/正文都是纯文本，别走 JSON.stringify（那会多一对引号）。
     notify: async (title, body, opts) => raw.notify(String(title), body === undefined ? undefined : String(body),
       opts == null ? undefined : JSON.stringify(opts)),
@@ -164,8 +164,7 @@ const WRAP: &str = r#"(raw) => {
   };
 }"#;
 
-pub(crate) const OP_NAMES: [&str; 32] = [
-    "log",
+pub(crate) const OP_NAMES: [&str; 31] = [
     "debug",
     "info",
     "warn",
@@ -281,9 +280,17 @@ const GLOBAL_FETCH_SETUP: &str = r#"
 
 /// 把 Web 版 fetch 装到全局：构建 host 对象（WRAP）→ 把 setup 闭包接上去。
 /// Response 类取自全局（LLRT 自带的那个，纯数据类不受摘除影响）。
-pub fn install_global_fetch(ctx: &Ctx<'_>) -> Result<()> {
+///
+/// `allow_loopback`：全局 fetch 打回环（面板自己）时要不要过 SSRF 门。只有 WebUI 请求
+/// 这条一次性进程该传 true —— 它的请求对象是父进程的 `/plugins/<name>/...`。
+pub fn install_global_fetch(ctx: &Ctx<'_>, allow_loopback: bool) -> Result<()> {
     let raw = Object::new(ctx.clone())?;
     for (name, f) in ops(ctx)? {
+        // 只有这一份 raw 的 fetch 换掉；插件自己调 host.fetch 的行为不受影响。
+        if allow_loopback && name == "fetch" {
+            raw.set(name, Func::from(Async(op_fetch_loopback)).into_js(ctx)?)?;
+            continue;
+        }
         raw.set(name, f)?;
     }
     let wrap: Function<'_> = ctx.eval(WRAP)?;
@@ -321,7 +328,7 @@ impl ModuleDef for HostModule {
 
 fn ops<'js>(ctx: &Ctx<'js>) -> Result<Vec<(&'static str, Value<'js>)>> {
     Ok(vec![
-        ("log", Func::from(Async(op_info)).into_js(ctx)?),
+        // info：日志正文入口（原 `log` 已删，实测 0 使用）
         ("info", Func::from(Async(op_info)).into_js(ctx)?),
         ("warn", Func::from(Async(op_warn)).into_js(ctx)?),
         ("error", Func::from(Async(op_error)).into_js(ctx)?),
@@ -652,6 +659,22 @@ async fn op_fetch(ctx: Ctx<'_>, url: String, opts: Undefined<String>) -> Result<
         None => Json::Null,
     };
     let out = crate::outbound::fetch_json(url, &o, Some(inv))
+        .await
+        .map_err(|e| err(&ctx, e))?;
+    Ok(out.to_string())
+}
+
+/// 全局 fetch 的「WebUI 请求」那一份：放行回环（目标是父进程 / 面板自己）。
+/// 与 `op_fetch` 同一实现，只把 SSRF 门前的那一个开关打开。
+async fn op_fetch_loopback(ctx: Ctx<'_>, url: String, opts: Undefined<String>) -> Result<String> {
+    let inv = invocation(&ctx)?;
+    let o: Json = match opts.0 {
+        Some(text) => {
+            serde_json::from_str(&text).map_err(|e| err(&ctx, format!("opts 不是合法 JSON: {e}")))?
+        }
+        None => Json::Null,
+    };
+    let out = crate::outbound::fetch_json_with(url, &o, Some(inv), true)
         .await
         .map_err(|e| err(&ctx, e))?;
     Ok(out.to_string())

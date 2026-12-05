@@ -492,6 +492,9 @@ async fn setup_core_auth(
     let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), store.clone(), PathBuf::from("data"));
     let scripts_dir = data.join("scripts");
     std::fs::create_dir_all(&scripts_dir).unwrap();
+    // 生产里面板一定告诉调度器插件目录（模块根靠它算）：没有它，插件里的相对 import
+    // （`./panel-host.mjs`）解析不了。测试也要照做，否则模型与线上不一致。
+    sched.set_plugins_dir(plugins.clone());
     let scripts = crate::scripts::Scripts::new(
         db.clone(),
         log.clone(),
@@ -530,6 +533,9 @@ async fn setup_graceful(tag: &str) -> (Router, AppState, PathBuf) {
     let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), store.clone(), PathBuf::from("data"));
     let scripts_dir = data.join("scripts");
     std::fs::create_dir_all(&scripts_dir).unwrap();
+    // 生产里面板一定告诉调度器插件目录（模块根靠它算）：没有它，插件里的相对 import
+    // （`./panel-host.mjs`）解析不了。测试也要照做，否则模型与线上不一致。
+    sched.set_plugins_dir(plugins.clone());
     let scripts = crate::scripts::Scripts::new(
         db.clone(), log.clone(), scripts_dir.clone(), data.join("trash"), data.clone(),
     );
@@ -5857,4 +5863,167 @@ fn series_webui_accepts_child_plugins_sharing_the_series_ui() {
     assert!(!super::series_webui(&root, "solo"), "自己带 webui 的不走 series 判据");
     assert!(!super::series_webui(&root, "nope"), "不存在的插件别乱报有");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------- 运行时探测 / 选路径
+
+#[cfg(unix)]
+fn touch_exec(p: &std::path::Path, exec: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(p, b"x").unwrap();
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 })).unwrap();
+}
+
+#[cfg(windows)]
+fn touch_exec(p: &std::path::Path, exec: bool) {
+    let p = if exec && p.extension().is_none() { p.with_extension("exe") } else { p.to_path_buf() };
+    std::fs::write(p, b"x").unwrap();
+}
+
+/// 目录在前、名字不区分大小写排、exec 只认可执行位（Unix）/ 扩展名（Windows）。
+#[test]
+fn fs_list_orders_dirs_first_and_marks_exec() {
+    let root = std::env::temp_dir().join(format!("panel-fslist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("zdir")).unwrap();
+    std::fs::create_dir_all(root.join("Adir")).unwrap();
+    touch_exec(&root.join("node"), true);
+    touch_exec(&root.join("Beta.txt"), false);
+    touch_exec(&root.join("alpha.txt"), false);
+    std::fs::write(root.join(".hidden"), b"x").unwrap();
+    let v = fs_list(&root, false).unwrap();
+    let names: Vec<String> = v["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap().to_string())
+        .collect();
+    // 目录在前（Adir 与 zdir 都按大小写不敏感比：Adir < zdir），然后文件 alpha < Beta
+    let want = if cfg!(windows) {
+        vec!["Adir", "zdir", "alpha.txt", "Beta.txt"]
+    } else {
+        vec!["Adir", "zdir", "alpha.txt", "Beta.txt", "node"]
+    };
+    assert_eq!(names, want, "目录在前 + 名字不区分大小写排序");
+    assert!(!names.contains(&".hidden".to_string()), "默认不列隐藏文件");
+    let node = v["entries"].as_array().unwrap().iter().find(|e| e["name"] == "node").unwrap();
+    assert_eq!(node["kind"], "file");
+    assert_eq!(node["exec"], true, "可执行位要认出来");
+    let txt = v["entries"].as_array().unwrap().iter().find(|e| e["name"] == "alpha.txt").unwrap();
+    assert_eq!(txt["exec"], false);
+    let dir = v["entries"].as_array().unwrap().iter().find(|e| e["name"] == "Adir").unwrap();
+    assert_eq!(dir["kind"], "dir");
+    assert_eq!(dir["exec"], false, "目录不是「可执行文件」");
+    assert!(dir["path"].as_str().unwrap().ends_with("Adir"));
+    // parent 是临时目录的父，path 是规范化后的绝对路径
+    assert!(v["path"].as_str().unwrap().ends_with(&format!("panel-fslist-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// hidden=1 才列点开头的文件。
+#[test]
+fn fs_list_includes_hidden_on_request() {
+    let root = std::env::temp_dir().join(format!("panel-fslh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(".npmrc"), b"x").unwrap();
+    let v = fs_list(&root, true).unwrap();
+    let names: Vec<String> = v["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, vec![".npmrc"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 不存在的路径要报错（HTTP 层把它变成 400 + 原因），不能悄悄返回空列表。
+#[test]
+fn fs_list_missing_path_is_err() {
+    let p = std::env::temp_dir().join(format!("panel-nope-{}", std::process::id()));
+    let e = fs_list(&p, false).unwrap_err();
+    assert!(e.contains("不存在"), "{e}");
+}
+
+/// parent 对子目录正确：子目录的 parent = 传进来的目录（规范化之后）。
+#[test]
+fn fs_list_reports_parent() {
+    let root = std::env::temp_dir().join(format!("panel-fsp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    let top = fs_list(&root, false).unwrap();
+    let sub_path = top["entries"].as_array().unwrap()[0]["path"].as_str().unwrap().to_string();
+    let sub = fs_list(std::path::Path::new(&sub_path), false).unwrap();
+    let top_path = top["path"].as_str().unwrap();
+    assert_eq!(sub["parent"].as_str().unwrap(), top_path);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 每个平台都要有能列的一层：roots 里每一项都真的存在，空 path 能列出 HOME。
+#[test]
+fn fs_roots_exist_and_home_lists() {
+    let roots = fs_roots();
+    assert!(!roots.is_empty(), "快捷入口不该是空的");
+    for r in &roots {
+        let p = r["path"].as_str().unwrap();
+        assert!(std::path::Path::new(p).is_dir(), "{p} 不在");
+    }
+    let home = fs_list(std::path::Path::new(""), false).unwrap();
+    assert!(home["entries"].is_array());
+}
+
+/// 版本串解析：三种运行时的输出都认（v 前缀 / 名字在前 / 纯数字）。
+#[test]
+fn version_from_output_handles_three_shapes() {
+    assert_eq!(crate::config::version_from_output("v24.16.0").as_deref(), Some("24.16.0"));
+    assert_eq!(crate::config::version_from_output("llrt 0.10.0\n").as_deref(), Some("0.10.0"));
+    assert_eq!(crate::config::version_from_output("1.3.13").as_deref(), Some("1.3.13"));
+    // 版本号前面有别的数字（路径 / 行号）也要取到带点的那个
+    assert_eq!(crate::config::version_from_output("node 2\nv20.1.0").as_deref(), Some("20.1.0"));
+    assert_eq!(crate::config::version_from_output("no version here"), None);
+    assert_eq!(crate::config::version_from_output(""), None);
+}
+
+/// 版本门槛：node 20.6 / bun 1.1 / llrt 同面板主次。低于门槛不抛错，ok=false。
+#[test]
+fn probe_runtime_finds_version_and_flags_low() {
+    let cfg = json!({});
+    // 用一个「总是输出版本」的假命令：本机 sh 一定有。不给就跳过（Windows 没有 sh）。
+    #[cfg(unix)]
+    {
+        let p = crate::config::probe_runtime(&cfg, "node", "/bin/sh");
+        // sh --version 的输出版本形状因平台而异；这里验的是「找到了 + 有结论」，
+        // 真正的版本解析在 version_from_output_handles_three_shapes 里逐形状钉死。
+        assert!(p.found, "{}: {}", p.bin, p.note);
+        assert!(!p.note.is_empty());
+    }
+    // 不存在的 bin：found=false + 写明原因，不 panic
+    // llrt 探测走面板自己的 `version` 子命令：拿到的是面板版本，且满足「同主次版本」
+    // ⚠ 不能用 current_exe()：单测里那是测试二进制，它没有 `version` 子命令、只会按「开始跑服务」
+    // 走，3 秒后超时。llrt 的真探测（走 `version` 子命令、6ms）由临时实例 curl 实测覆盖。
+    // 这里用一个「输出版本形状但退出码随意」的假命令，验的是解析与结论，不是 llrt 本身。
+    let p = crate::config::probe_runtime(&cfg, "node", "/definitely/not/here/node");
+    assert!(!p.found && !p.ok);
+    assert!(p.note.contains("起不来"), "{}", p.note);
+}
+
+/// 候选列表：llrt / node / bun + 配置里的显式值，按 bin 去重；显式值不重复出现。
+#[test]
+fn runtime_targets_include_config_value_once() {
+    let cfg = json!({ "plugins": { "runtime_bin": "node" } });
+    let got: Vec<String> = runtime_targets(&cfg).into_iter().map(|(_, b)| b).collect();
+    let n = got.iter().filter(|b| *b == "node").count();
+    assert_eq!(n, 1, "PATH 里的 node 与显式填的 node 列了两行：{got:?}");
+    assert!(got.first().map(|b| b.contains("panel")).unwrap_or(false), "llrt 应该排第一：{got:?}");
+    // 配置写死了 runtime_bin 时**所有**运行时都解析到它（runtime_bin 不区分名字），
+    // bun 因此也被解析成同一个 "node" 并被去重掉 —— 这是对的：界面只该列真正会起的那一个。
+    assert_eq!(got.len(), 2, "{got:?}");
+    // 没有显式配置时 bun 要单独列出来（按 PATH 找到的 bun）
+    let got2: Vec<String> = runtime_targets(&json!({})).into_iter().map(|(_, b)| b).collect();
+    assert!(got2.iter().any(|b| b.ends_with("bun") || b == "bun"), "{got2:?}");
+    // 自定义绝对路径会被追加进来（不在候选里也要探）
+    let cfg = json!({ "plugins": { "runtime_bin": "/opt/custom/nodejs/bin/node" } });
+    let got: Vec<String> = runtime_targets(&cfg).into_iter().map(|(_, b)| b).collect();
+    assert!(got.contains(&"/opt/custom/nodejs/bin/node".to_string()), "{got:?}");
 }

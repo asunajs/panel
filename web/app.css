@@ -2584,3 +2584,59 @@ html {
   .head-actions .search input { width: 100%; }
 }
 
+
+/* 设置 → 插件运行时：下拉 + 版本行 + 选文件弹层（见 app.js renderRuntimeFields / openPathPicker）。
+   颜色全走 token：✓ 用 --ok、⚠ 用 --warn、探测中/未探测用 --dim。 */
+
+/* 下拉选项的行尾灰字（版本号 / 未找到）。aria-selected 的 ::after ✓ 有 margin-left:auto，
+   所以 detail 要在它前面自动挤到右端。 */
+.dropdown-item .detail { margin-left: auto; color: var(--dim); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.dropdown-item[aria-selected="true"] .detail { color: inherit; opacity: .8; }
+/* 置灰项：看得见、点不动（未找到的运行时）。不响应 hover 高亮，免得像能点。 */
+.dropdown-item[data-disabled="true"] { color: var(--dim); opacity: .55; cursor: not-allowed; }
+.dropdown-item[data-disabled="true"]:hover, .dropdown-item[data-disabled="true"][data-active="true"] {
+  background: transparent; color: var(--dim);
+}
+
+/* 「运行时」下拉固定宽度上限，别把整行撑到顶。 */
+.cfg-select .dropdown { min-width: 240px; }
+
+/* 「运行时路径」：输入框撑满控件列，右边是「选择…」。 */
+.cfg-path .input { flex: 1; max-width: none; }
+
+/* 探测结论：一行，跟在路径框下面（grid 第二列，和 .cfg-help 对齐）。 */
+.cfg-verdict { grid-column: 2; font-size: 12.5px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.cfg-verdict.ok { color: var(--ok); }
+.cfg-verdict.warn { color: var(--warn); }
+.cfg-verdict.dim { color: var(--dim); }
+
+/* 选文件弹层：高 60vh 的列表，弹窗宽度跟 .modal-card.wide 走。 */
+.fs-roots { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+.fs-roots .chip { cursor: pointer; background: transparent; }
+.fs-roots .chip:hover { color: var(--fg); border-color: var(--dim); }
+.fs-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.fs-hidden { font-size: 12.5px; color: var(--dim); margin-left: auto; }
+.fs-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; flex: 1;
+  font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.fs-crumbs .crumb { padding: 2px 4px; border: 0; background: transparent; color: var(--dim);
+  font: inherit; cursor: pointer; border-radius: 4px; }
+.fs-crumbs .crumb:hover { color: var(--fg); background: var(--surface-2); }
+.fs-crumbs .crumb-here { color: var(--fg); cursor: default; }
+.fs-crumbs .crumb-sep { color: var(--dim); opacity: .6; }
+.fs-list { height: min(52vh, 420px); overflow: auto; border: 1px solid var(--line);
+  border-radius: var(--r-control); background: var(--bg); }
+.fs-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; align-items: center; gap: 10px;
+  width: 100%; padding: 7px 12px; border: 0; border-bottom: 1px solid var(--line);
+  background: transparent; color: var(--fg); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.fs-row:last-child { border-bottom: 0; }
+.fs-row:hover { background: var(--surface-2); }
+.fs-row[aria-selected="true"] { background: var(--surface-2); color: var(--accent); }
+.fs-row .fs-kind { font-size: 11px; color: var(--dim); }
+.fs-row .fs-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.fs-row .fs-size { font-size: 11.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.fs-row.fs-dir .fs-name { font-weight: 600; }
+.fs-row.fs-exec .fs-kind { color: var(--ok); }
+.fs-picked { min-height: 20px; margin-top: 8px; font-size: 12.5px; color: var(--dim);
+  word-break: break-all; font-family: var(--mono); }
+.fs-picked.warn { color: var(--warn); }
+

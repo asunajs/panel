@@ -17,7 +17,11 @@ use std::path::PathBuf;
 use serde_json::Value as Json;
 
 /// 跑一次。返回进程退出码（0 = 成功）。
-pub async fn run(args: &[String]) -> Result<i32, String> {
+///
+/// `is_web`：这是 WebUI 的一次请求（`__web`），不是定时/手动任务。两者共用这条加载路径，
+/// 差别只有一处 —— 引擎把全局 `fetch` 指向面板时，WebUI 请求必须放行回环
+/// （父进程里那条 `/plugins/<name>/...` 是面板自己）；任务里照样过 SSRF 门。
+pub async fn run(args: &[String], is_web: bool) -> Result<i32, String> {
     let (plugin, handler, run_id, evt) = parse(args)?;
     let data_dir = crate::resolve_dir("PANEL_DATA_DIR", "data");
     let plugins_dir = crate::resolve_dir("PANEL_PLUGINS_DIR", "plugins");
@@ -43,9 +47,13 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
     });
 
     // 读不到插件也要写结果：「跑过就有记录」不能因为插件不存在就变成空白。
+    // （WebUI 请求不写 runs —— 它不是一次运行，只把原因交回父进程。）
     let (source, root) = match crate::pluginfs::read_source(&plugins_dir, &plugin) {
         Ok(v) => v,
         Err(e) => {
+            if is_web {
+                return emit_err(&log, &plugin, e);
+            }
             finish(&db, &log, &plugin, run_id, started, Err(e.clone())).await;
             tokio::time::sleep(std::time::Duration::from_millis(60)).await;
             return Ok(report(&log, run_id, Err(e)));
@@ -65,15 +73,31 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
         plugin_root: root.clone(),
     };
 
-    let plugin_rt = match crate::engine::Plugin::load_in_dir(&source, root, handle).await {
+    let plugin_rt = match crate::engine::Plugin::load_in_dir_with(&source, root, handle, is_web).await {
         Ok(p) => p,
         Err(e) => {
+            if is_web {
+                return emit_err(&log, &plugin, e);
+            }
             finish(&db, &log, &plugin, run_id, started, Err(e.clone())).await;
             return Ok(report(&log, run_id, Err(e)));
         }
     };
 
     let budget = budget_ms(&cfg);
+    // WebUI 请求要的是插件**返回的那个值**（web.rs 把它当响应体），任务只要成/败。
+    if is_web {
+        return match crate::engine::catch_panic(plugin_rt.call_json(&handler, &evt, budget)).await {
+            Ok(v) => {
+                let line = serde_json::json!({"ok": true, "value": v.unwrap_or(Json::Null)});
+                // 协议行：管道那头可能已经关了（父进程超时），写失败就当没事，别 panic。
+                let mut out = std::io::stdout();
+                let _ = writeln!(out, "{line}");
+                Ok(0)
+            }
+            Err(e) => emit_err(&log, &plugin, e),
+        };
+    }
     let outcome = crate::engine::catch_panic(plugin_rt.call_json(&handler, &evt, budget))
         .await
         .map(|_| ());
@@ -161,21 +185,26 @@ fn parse(args: &[String]) -> Result<(String, String, i64, Json), String> {
 #[allow(dead_code)]
 fn _unused(_p: PathBuf) {}
 
-/// `panel __web <plugin> <handler> <budget_ms>` —— 为一次 WebUI 请求起一个进程。
+/// `panel __web <plugin> <handler> <budget_ms>` —— 为一次 WebUI 请求起一个**一次性的**插件进程。
 ///
 /// stdin  : 一个 JSON 对象（method / path / rel / query / headers / body）
 /// stdout : 一行 JSON `{"ok":true,"value":<handler 返回值>}` 或 `{"ok":false,"error":"..."}`
 ///
-/// 为什么 WebUI 请求也走进程：插件代码只活一次，面板进程里不再有插件 runtime
-/// （见 docs/plugins.md「运行时分离」）。代价是每次点击约 0.3 秒冷启动 —— WebUI 的请求
-/// 是人点出来的，可以接受；每几秒一次的轮询应该打面板自己的 /api/state、/api/runs。
+/// 与 `__run` 共用同一条加载路径（childrun::run）。WebUI 请求也走进程，是因为插件代码只活
+/// 一次：不必让主进程替某个插件的界面长期占着一份引擎（见 docs/plugins.md「运行时分离」）。
+/// 代价是每次点击约 0.3 秒冷启动 —— 人点出来的请求可以接受；每几秒一次的轮询应该打
+/// 面板自己的 /api/state、/api/runs。
+///
+/// ⚠ 为什么不再在 panel 进程内加载：面板进程里的引擎把全局 `fetch` 指向面板自己，
+/// 而 node 插件的全局 `fetch` 打的是**父进程**的 `/plugins/<name>/...`（同样是面板）。
+/// 两条都是回环：引擎侧走 `_runner/fetch` 时放行（is_web），node 侧走 HTTP 时由 SSRF 门放行
+/// —— 而且 node 只需要一个普通子进程，没有运行时差别，界面行为与 llrt 一致。
 pub async fn web(args: &[String]) -> Result<i32, String> {
     let usage = "用法：panel __web <插件> <handler> <预算毫秒>";
     if args.len() < 3 {
         return Err(usage.to_string());
     }
     let (plugin, handler) = (args[0].clone(), args[1].clone());
-    let budget: u64 = args[2].parse().unwrap_or(30_000);
 
     // 事件从 stdin 读：body 可能是二进制/大 JSON，走参数会撞上限。
     let mut text = String::new();
@@ -185,47 +214,9 @@ pub async fn web(args: &[String]) -> Result<i32, String> {
             .read_to_string(&mut text)
             .map_err(|e| format!("读 stdin 失败: {e}"))?;
     }
-    let evt: Json = serde_json::from_str(&text).unwrap_or(Json::Null);
-
-    let data_dir = crate::resolve_dir("PANEL_DATA_DIR", "data");
-    let plugins_dir = crate::resolve_dir("PANEL_PLUGINS_DIR", "plugins");
-    let db = crate::db::Db::open(&data_dir.join("panel.db"))?;
-    let log = crate::log::LogHub::new(db.clone());
-    let cfg = crate::config::load(&data_dir).unwrap_or(Json::Null);
-    let config = crate::config_store::ConfigStore::new(&cfg);
-    let (reg, mut reg_rx) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move { while reg_rx.recv().await.is_some() {} });
-
-    let (source, root) = match crate::pluginfs::read_source(&plugins_dir, &plugin) {
-        Ok(v) => v,
-        Err(e) => return emit_err(&log, &plugin, e),
-    };
-    let handle = crate::hostapi::HostHandle {
-        plugin: plugin.clone(),
-        inv: std::sync::Arc::new(crate::engine::Invocation::default()),
-        log: log.clone(),
-        db: db.clone(),
-        reg,
-        config,
-        sched: None,
-        jobs: None,
-        data_dir: data_dir.clone(),
-        plugin_root: root.clone(),
-    };
-    let p = match crate::engine::Plugin::load_in_dir(&source, root, handle).await {
-        Ok(p) => p,
-        Err(e) => return emit_err(&log, &plugin, e),
-    };
-    match crate::engine::catch_panic(p.call_json(&handler, &evt, budget)).await {
-        Ok(v) => {
-            let line = serde_json::json!({"ok": true, "value": v.unwrap_or(Json::Null)});
-            // 协议行：管道那头可能已经关了（父进程超时），写失败就当没事，别 panic。
-            let mut out = std::io::stdout();
-            let _ = writeln!(out, "{line}");
-            Ok(0)
-        }
-        Err(e) => emit_err(&log, &plugin, e),
-    }
+    // run_id 用 -1：界面请求不是一次「运行」，runs 表里不该有它。
+    // 预算照旧由 run 那边的 plugins 预算决定（界面请求的人点着等，不需要单独调）。
+    run(&[plugin, handler, "-1".to_string(), text], true).await
 }
 
 fn emit_err(log: &crate::log::LogHub, plugin: &str, e: String) -> Result<i32, String> {

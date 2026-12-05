@@ -4196,16 +4196,19 @@ const CFG_GROUPS = [
       {
         path: 'plugins.runtime',
         label: '运行时',
-        kind: 'text',
+        kind: 'select',
+        // 选项由 /api/runtime/probe 现填（见 renderRuntimeFields）：这里只标「该用下拉」，
+        // 值域是 llrt / node / bun / __custom__。
+        options: [],
         placeholder: 'llrt',
-        help: 'llrt = 编在二进制里的那个（默认，机器上不需要装任何东西）；node = 用机器上的 node 跑插件，冷启动更快（50–80ms vs 230–320ms）。bun 暂不支持：它拦不住 panel:host 的模块解析，填了会明确报错。',
+        help: 'llrt = 编在二进制里的那个（默认，机器上不需要装任何东西）；node = 用机器上的 node 跑插件，冷启动更快（50–80ms vs 230–320ms）。bun 暂不支持：它拦不住 panel:host 的模块解析，选它会明确报错。',
       },
       {
         path: 'plugins.runtime_bin',
-        label: 'node 路径',
-        kind: 'text',
+        label: '运行时路径',
+        kind: 'path',
         placeholder: '留空 = 自动找',
-        help: '留空时按 PATH → /opt/homebrew/bin → /usr/local/bin → ~/.volta/bin → ~/.bun/bin 找。面板由 launchd / systemd 拉起时 PATH 很小，找不到就填绝对路径（例如 /usr/local/bin/node）。',
+        help: '留空时按 PATH → /opt/homebrew/bin → /usr/local/bin → ~/.volta/bin → ~/.bun/bin 找。面板由 launchd / systemd 拉起时 PATH 很小，找不到就点「选择…」挑一个（不用手打路径）。',
       },
     ],
   },
@@ -4299,10 +4302,324 @@ function configObject() {
   }
 }
 
+
+// ---------------------------------------------------------------- 设置：运行时探测
+//
+// 「运行时」下拉的选项与「运行时路径」下面那行结论都来自 GET /api/runtime/probe：
+// 面板按**真实查找顺序**把每个候选跑一遍 `<bin> --version`（服务端缓存 30 秒），界面不做版本判断 ——
+// 门槛（llrt 是「同主次版本」这种特例）、是否满足、给人看的那句话都由面板算好（min / ok / note），
+// 两边各写一套比较迟早对不上。
+//
+// 探测回来之前：下拉只有「自定义…」，版本行写「正在探测…」（不编假结论）。
+let RUNTIME_PROBE = { data: null, loading: false, error: '' };
+/// 「运行时」下拉选「自定义…」时表单里的标记（只是界面状态，不写进 config.json）。
+const RUNTIME_CUSTOM = '__custom__';
+/// 候选里不含自定义写法时，服务端返回的空列表要让用户至少看到这几项。
+const RUNTIME_FALLBACK = ['llrt', 'node', 'bun'];
+
+/// 拉一次探测结果。设置页渲染前调 —— 30 秒缓存，连拉几次也只起一轮子进程。
+async function loadRuntimeProbe() {
+  if (RUNTIME_PROBE.loading) return;
+  RUNTIME_PROBE.loading = true;
+  try {
+    const d = await api('/api/runtime/probe');
+    RUNTIME_PROBE = { data: d.data || null, loading: false, error: '' };
+  } catch (e) {
+    RUNTIME_PROBE = { data: null, loading: false, error: e instanceof Unauthorized ? '需要令牌' : (e.message || '探测失败') };
+  }
+}
+
+/// 门槛去掉尾部 .0：`20.6.0` → `20.6`、`1.1.0` → `1.1`。
+function shortVer(v) {
+  return String(v || '').replace(/(\.0)+$/, '');
+}
+
+/// 版本行那一句：`node v24.16.0 ✓ 满足 ≥ 20.6` / `node v18.0.0 ⚠ 需要 ≥ 20.6` / `未找到`。
+/// 返回 { text, cls }：cls 只决定颜色（ok / warn / dim）。
+function runtimeVerdictLine(rt, bin) {
+  if (!rt) {
+    if (RUNTIME_PROBE.loading) return { text: '正在探测…', cls: 'dim' };
+    if (RUNTIME_PROBE.error) return { text: '探测失败：' + RUNTIME_PROBE.error, cls: 'warn' };
+    if (bin) return { text: '（' + bin + '）还没探测过', cls: 'dim' };
+    return { text: '未找到', cls: 'warn' };
+  }
+  if (!rt.found) return { text: '未找到 · ' + (rt.bin || rt.name) + (rt.note ? '（' + rt.note + '）' : ''), cls: 'warn' };
+  const head = rt.name + ' ' + (rt.version ? 'v' + rt.version : '（版本未知）');
+  // 门槛由后端算（含 llrt 跟面板同主次版本那条），界面只负责排版。
+  const min = shortVer(rt.min);
+  if (rt.ok) return { text: head + ' ✓ 满足' + (min ? ' ≥ ' + min : ''), cls: 'ok' };
+  if (min) return { text: head + ' ⚠ 需要 ≥ ' + min, cls: 'warn' };
+  return { text: head + ' · ' + (rt.note || '不可用'), cls: 'warn' };
+}
+
+/// 按路径去探测结果里找对应的一条：留空 = 自动找，按当前选中的运行时给结论。
+function runtimeByBin(bin) {
+  const list = (RUNTIME_PROBE.data && RUNTIME_PROBE.data.runtimes) || [];
+  const v = String(bin || '').trim();
+  if (!v) {
+    const want = currentRuntimeName();
+    return list.find((r) => r.name === want) || null;
+  }
+  // 服务端探的是解析后的路径，用户手里可能是当前目录里的名字：按**规范化之后**再比一次。
+  const norm = (x) => String(x || '').replace(/\\/g, '/').replace(/\/(\.\/)+/g, '/').replace(/\/+$/, '');
+  return list.find((r) => r.bin === v || norm(r.bin) === norm(v)) || null;
+}
+
+/// 表单里当前选的是哪个运行时（读下拉的隐藏 input；读不到就退到 config.json / 默认 llrt）。
+function currentRuntimeName() {
+  const node = document.querySelector('[data-cfg="plugins.runtime"]');
+  const v = node && node.value;
+  if (v && v !== RUNTIME_CUSTOM) return v;
+  const obj = configObject();
+  const cfg = obj && cfgGet(obj, 'plugins.runtime');
+  return typeof cfg === 'string' && cfg.trim() ? cfg.trim().toLowerCase() : 'llrt';
+}
+
+/// 重画「运行时」下拉 + 「运行时路径」下面的版本行。幂等：表单渲染 / 探测回来 / 路径改完都调它。
+function renderRuntimeFields() {
+  const selBox = document.querySelector('[data-runtime-select]');
+  const verdict = document.querySelector('[data-runtime-verdict]');
+  const pathInput = document.querySelector('[data-cfg="plugins.runtime_bin"]');
+  const list = (RUNTIME_PROBE.data && RUNTIME_PROBE.data.runtimes) || [];
+  if (selBox) {
+    const obj = configObject();
+    const cfgVal = obj ? cfgGet(obj, 'plugins.runtime') : undefined;
+    let cur = typeof cfgVal === 'string' && cfgVal.trim() ? cfgVal.trim().toLowerCase() : 'llrt';
+    const customPath = (pathInput && pathInput.value.trim()) || (RUNTIME_PROBE.data && RUNTIME_PROBE.data.configured_bin) || '';
+    // 配置里写了候选之外的名字（例如 deno）：当自定义显示，别把用户写的东西吃掉。
+    if (!RUNTIME_FALLBACK.includes(cur)) cur = RUNTIME_CUSTOM;
+    const opts = list.map((r) => ({
+      value: r.name,
+      label: r.name,
+      detail: r.found ? 'v' + (r.version || '?') : '未找到',
+      // 未找到的置灰：选了也跑不起来。仍然列出来，是为了让用户看见「面板找过它、没找到」。
+      disabled: !r.found,
+    }));
+    if (!opts.length) {
+      // 探测没回来时至少留一个 llrt，否则下拉是空的、点开什么都没有
+      opts.push({ value: 'llrt', label: 'llrt', detail: RUNTIME_PROBE.loading ? '探测中…' : (RUNTIME_PROBE.error || '') });
+    }
+    opts.push({ value: RUNTIME_CUSTOM, label: '自定义…', detail: cur === RUNTIME_CUSTOM ? customPath : '' });
+    // 下拉没有 <input>：用渲染时插进来的隐藏 input 存值，collectConfigForm 照常按 data-cfg 读。
+    makeDropdown(selBox, opts, cur, (v) => {
+      const input = document.querySelector('[data-cfg="plugins.runtime"]');
+      if (input) {
+        input.value = v;
+        input.dataset.custom = v === RUNTIME_CUSTOM ? '1' : '';
+      }
+      // 选「自定义…」时把光标送到路径框：下一步就是挑/填路径
+      if (v === RUNTIME_CUSTOM && pathInput) pathInput.focus();
+      renderRuntimeFields();
+    });
+  }
+  if (verdict) {
+    const bin = pathInput ? pathInput.value.trim() : '';
+    const line = runtimeVerdictLine(runtimeByBin(bin), bin);
+    verdict.textContent = line.text;
+    verdict.className = 'cfg-verdict ' + line.cls;
+    verdict.hidden = false;
+  }
+}
+
+// ---------------------------------------------------------------- 设置：选文件弹层
+//
+// 「运行时路径」右边那个「选择…」：不要手打路径。弹层只做三件事 —— 点目录进去、点文件选中、
+// 「选定此文件」回填。列目录走 GET /api/fs/list（只读，一次一层），快捷入口走 /api/fs/roots。
+// 为什么不用 <input type=file>：浏览器给的是**上传用**的 File 对象，拿不到真实路径（安全限制），
+// 而且面板要的是「这台机器上的绝对路径」，两者语义不同。
+let FS_PICK = null;
+
+/// 打开选文件弹层。startPath 为空就从平台默认目录（HOME）开始。
+async function openPathPicker(startPath) {
+  const wrap = el('div', 'modal ui-confirm');
+  wrap.setAttribute('role', 'dialog');
+  wrap.setAttribute('aria-modal', 'true');
+  const back = el('div', 'modal-backdrop');
+  const card = el('div', 'modal-card wide');
+  card.append(el('h2', '', '选择运行时'));
+  card.append(el('p', 'muted', '点目录进去，点文件选中（只有可执行的会标 ✓）。选中的是**绝对路径**：面板起子进程时直接用它。'));
+  const rootsBox = el('div', 'fs-roots');
+  const crumbs = el('div', 'fs-crumbs');
+  const upBtn = el('button', 'btn btn-sm', '上一级');
+  upBtn.type = 'button';
+  const hiddenCb = document.createElement('input');
+  hiddenCb.type = 'checkbox';
+  const hiddenLbl = el('label', 'cfg-inline fs-hidden');
+  hiddenLbl.append(hiddenCb, el('span', '', '显示隐藏文件'));
+  const head = el('div', 'fs-head');
+  head.append(upBtn, crumbs, hiddenLbl);
+  const listBox = el('div', 'fs-list');
+  listBox.setAttribute('role', 'listbox');
+  const picked = el('div', 'fs-picked');
+  const acts = el('div', 'actions');
+  const cancel = el('button', 'btn', '取消');
+  cancel.type = 'button';
+  const ok = el('button', 'btn btn-primary', '选定此文件');
+  ok.type = 'button';
+  ok.disabled = true;
+  acts.append(cancel, ok);
+  card.append(rootsBox, head, listBox, picked, acts);
+  wrap.append(back, card);
+  document.body.append(wrap);
+
+  const st = { path: '', parent: null, root: '', file: '' };
+  FS_PICK = st;
+  const close = (v) => {
+    FS_PICK = null;
+    wrap.remove();
+    resolvePick(v || null);
+  };
+  let resolvePick = (v) => { void v; };
+  const done = new Promise((r) => { resolvePick = r; });
+  cancel.addEventListener('click', () => close(null));
+  back.addEventListener('click', () => close(null));
+  ok.addEventListener('click', () => {
+    if (!st.file) return;
+    close(st.file);
+  });
+  const onKey = (ev) => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      close(null);
+    }
+  };
+  document.addEventListener('keydown', onKey);
+  done.then(() => document.removeEventListener('keydown', onKey));
+
+  function setCrumbs(p, rootLabel) {
+    clear(crumbs);
+    if (!p) return;
+    // 面包屑：从起点（快捷入口 / 盘符）到当前目录，逐段可点。Windows 的 `D:\` 与 Unix 的 `/` 都按
+    // 分隔符拆；拆出来拼回去必须是**原路径的前缀**（用 PathBuf 拼过的字符串，不自己加斜杠）。
+    const sep = p.includes('\\') ? '\\' : '/';
+    const rootBase = rootLabel || (sep === '/' ? '/' : (/^[A-Za-z]:/.test(p) ? p.slice(0, 3) : p));
+    let acc = rootBase;
+    const rest = p.slice(rootBase.length).split(sep).filter(Boolean);
+    const addCrumb = (label, target, isLast) => {
+      const b = el('button', 'crumb' + (isLast ? ' crumb-here' : ''), label);
+      b.type = 'button';
+      if (!isLast) b.addEventListener('click', () => load(target, rootBase));
+      else b.setAttribute('aria-current', 'true');
+      crumbs.append(b);
+    };
+    addCrumb(rootBase === '/' ? '/' : rootBase.replace(/\\$/, ''), rootBase, rest.length === 0);
+    for (let i = 0; i < rest.length; i++) {
+      acc = acc.endsWith(sep) ? acc + rest[i] : acc + sep + rest[i];
+      crumbs.append(el('span', 'crumb-sep', sep));
+      addCrumb(rest[i], acc, i === rest.length - 1);
+    }
+  }
+
+  async function load(target, rootBase) {
+    listBox.textContent = '';
+    listBox.append(el('p', 'settings-note', '读取中…'));
+    const qs = '?path=' + encodeURIComponent(target || '') + (hiddenCb.checked ? '&hidden=1' : '');
+    let d;
+    try {
+      d = await api('/api/fs/list' + qs);
+    } catch (e) {
+      listBox.textContent = '';
+      listBox.append(el('p', 'settings-note err-text', (e instanceof Unauthorized ? '需要令牌' : (e.message || '读不了这个目录')) + '（可以点「上一级」退回去）'));
+      return;
+    }
+    // 错误响应也走 ok:false 之外的普通 JSON：服务端返回 400 时 api() 已经抛了，
+    // 所以能走到这里的都是成功。
+    const l = d.list || {};
+    st.path = l.path || '';
+    st.parent = l.parent || null;
+    st.root = rootBase || st.path;
+    setCrumbs(st.path, st.root);
+    upBtn.disabled = !st.parent;
+    clear(listBox);
+    const entries = l.entries || [];
+    // 文件按「能不能执行」排在后面：用户要选的是解释器，混在一堆普通文件里很难找。
+    const rows = entries.slice().sort((a, b) => {
+      const ra = a.kind === 'dir' ? 0 : (a.exec ? 1 : 2);
+      const rb = b.kind === 'dir' ? 0 : (b.exec ? 1 : 2);
+      return ra - rb;
+    });
+    if (!rows.length) listBox.append(el('p', 'settings-note', '空目录'));
+    for (const it of rows) {
+      const row = el('button', 'fs-row' + (it.kind === 'dir' ? ' fs-dir' : '') + (it.exec ? ' fs-exec' : ''));
+      row.type = 'button';
+      row.dataset.name = it.name;
+      row.dataset.kind = it.kind;
+      row.append(el('span', 'fs-kind', it.kind === 'dir' ? '目录' : (it.exec ? '可执行' : '文件')));
+      row.append(el('span', 'fs-name', it.name));
+      row.append(el('span', 'fs-size', it.kind === 'dir' ? '' : humanBytes(it.size || 0)));
+      row.addEventListener('click', () => {
+        if (it.kind === 'dir') {
+          load(it.path, st.root);
+          return;
+        }
+        st.file = it.path;
+        for (const other of listBox.querySelectorAll('.fs-row')) other.setAttribute('aria-selected', String(other === row));
+        row.setAttribute('aria-selected', 'true');
+        picked.textContent = '已选：' + it.path + (it.exec ? '' : '（不可执行 —— 选它多半跑不起来）');
+        picked.className = 'fs-picked' + (it.exec ? '' : ' warn');
+        ok.disabled = false;
+      });
+      row.addEventListener('dblclick', () => {
+        if (it.kind === 'dir') load(it.path, st.root);
+      });
+      listBox.append(row);
+    }
+  }
+
+  upBtn.addEventListener('click', () => st.parent && load(st.parent, st.root));
+  hiddenCb.addEventListener('change', () => load(st.path, st.root));
+  // 快捷入口：只给存在的（服务端已经筛过）。点击 = 以它为根重新开始。
+  try {
+    const r = await api('/api/fs/roots');
+    const roots = (r && r.roots) || [];
+    for (const it of roots) {
+      const chip = el('button', 'chip', it.label);
+      chip.type = 'button';
+      chip.dataset.path = it.path;
+      chip.addEventListener('click', () => load(it.path, it.path));
+      rootsBox.append(chip);
+    }
+  } catch (e) {
+    rootsBox.append(el('span', 'settings-note', '快捷入口读不到（' + (e.message || e) + '）'));
+  }
+  // 起点：传进来的路径（多半是之前保存的值）。可能是文件也可能是目录 ——
+  // 先按目录试；不是目录就退到它的父目录并顺手选中它。空则从平台默认目录开始。
+  const start = String(startPath || '').trim();
+  await load(start, '');
+  if (start && listBox.querySelector('.err-text')) {
+    const sep = start.includes('\\') ? '\\' : '/';
+    const idx = start.lastIndexOf(sep);
+    const dir = idx > 0 ? start.slice(0, idx) : (idx === 0 ? sep : '');
+    await load(dir, '');
+    const base = idx >= 0 ? start.slice(idx + 1) : start;
+    const hit = [...listBox.querySelectorAll('.fs-row')].find((r) => r.dataset.name === base);
+    if (hit) hit.click();
+  }
+  ok.focus();
+  return done;
+}
+/// 「运行时路径」的「选择…」：弹出文件浏览器，选定后回填并刷新版本行。
+async function chooseRuntimePath() {
+  const input = document.querySelector('[data-cfg="plugins.runtime_bin"]');
+  if (!input) return;
+  const picked = await openPathPicker(input.value);
+  if (!picked) return;
+  input.value = picked;
+  await runtimePathChanged();
+  notify('已选 ' + picked);
+}
+
+/// 路径输入框变了（手打 / 选择器回填）：刷新下面那行版本结论。
+async function runtimePathChanged() {
+  renderRuntimeFields();
+}
+
 function renderConfigForm() {
   const box = $('cfg-form');
   if (!box) return;
   const obj = configObject();
+  // 重画前先关掉挂 body 上的下拉菜单：宿主节点马上要被清掉，留着的下拉就成孤儿。
+  closeOpenDropdown();
   box.textContent = '';
   if (!obj) return;
   for (const g of CFG_GROUPS) {
@@ -4318,7 +4635,41 @@ function renderConfigForm() {
       if (f.restart) label.append(pill('pill-warn', '重启生效'));
       row.append(label);
       const cur = cfgGet(obj, f.path);
-      if (f.kind === 'bool') {
+      if (f.kind === 'select') {
+        // 自绘下拉（和任务页筛选同一套）：选项文案 `node v24.16.0`、行尾灰字是版本号。
+        // 值照常落在一个 hidden input 的 data-cfg 上，collectConfigForm 不用分叉。
+        const wrap = el('div', 'cfg-inline cfg-select');
+        const hidden = el('input', 'hidden');
+        hidden.type = 'hidden';
+        hidden.dataset.cfg = f.path;
+        const sel = el('div', 'dropdown');
+        sel.id = 'cfg-' + f.path.replace(/\./g, '-') + '-sel';
+        if (f.path === 'plugins.runtime') sel.dataset.runtimeSelect = '1';
+        // 初始值先按配置写进去；真实选项等探测结果回来由 renderRuntimeFields 重建。
+        hidden.value = typeof cur === 'string' && cur.trim() ? cur.trim() : '';
+        wrap.append(hidden, sel);
+        row.append(wrap);
+      } else if (f.kind === 'path') {
+        // 路径：输入框 + 「选择…」（弹文件浏览器）。手打也行，但不用记绝对路径。
+        const wrap = el('div', 'cfg-inline cfg-path');
+        const inp = el('input', 'input');
+        inp.type = 'text';
+        inp.value = typeof cur === 'string' ? cur : '';
+        inp.placeholder = f.placeholder || '';
+        inp.dataset.cfg = f.path;
+        inp.dataset.kind = 'path';
+        const pick = el('button', 'btn btn-sm', '选择…');
+        pick.type = 'button';
+        pick.dataset.pick = f.path;
+        pick.addEventListener('click', () => chooseRuntimePath());
+        inp.addEventListener('change', () => runtimePathChanged());
+        wrap.append(inp, pick);
+        row.append(wrap);
+        // 探测结论单独一行（在说明文字上面）：`node v24.16.0 ✓ 满足 ≥ 20.6`
+        const verdict = el('div', 'cfg-verdict dim', '正在探测…');
+        verdict.dataset.runtimeVerdict = '1';
+        row.append(verdict);
+      } else if (f.kind === 'bool') {
         const wrap = el('div', 'cfg-inline');
         const cb = document.createElement('input');
         cb.type = 'checkbox';
@@ -4376,6 +4727,9 @@ function renderConfigForm() {
   }
   const chip = $('cfg-form-chip');
   if (chip) chip.textContent = '热生效';
+  // 运行时的两个控件要等探测结果：先按「正在探测」画出来，结果回来再填（见 loadRuntimeProbe）。
+  renderRuntimeFields();
+  loadRuntimeProbe().then(renderRuntimeFields);
 }
 
 /// 读表单 → 写进 config.json 的对象（不动别人的键）。
@@ -4399,6 +4753,12 @@ function collectConfigForm() {
         cfgSet(obj, f.path, Number.isFinite(n) && n > 0 ? Math.round(n * 1024 * 1024) : undefined);
       } else {
         const v = String(node.value || '').trim();
+        // 「运行时」选了「自定义…」：config.json 里存的就是路径（runtime_bin 那一格），
+        // 这里不写 runtime —— 自定义解释器不是一个「已知运行时名」，写进去只会让 runtime_for 认不出来。
+        if (f.kind === 'select' && v === RUNTIME_CUSTOM) {
+          cfgSet(obj, f.path, undefined);
+          continue;
+        }
         cfgSet(obj, f.path, v || undefined);
       }
     }
@@ -7744,9 +8104,18 @@ function makeDropdown(box, opts, current, onPick) {
     li.setAttribute("role", "option");
     li.setAttribute("aria-selected", String(o.value === current));
     li.dataset.value = o.value;
+    // 选项可以带 disabled（置灰、点不动：例如「未找到」的运行时）与 detail（行尾灰字：
+    // 版本号 / 路径）。disabled 的项**不响应点击**，也不进键盘导航的那个位置感 ——
+    // 键盘 Enter 仍会落到它上面，所以 click 里再挡一次，视觉与行为才一致。
+    if (o.disabled) {
+      li.dataset.disabled = "true";
+      li.setAttribute("aria-disabled", "true");
+    }
     li.append(el("span", "", o.label));
+    if (o.detail) li.append(el("span", "detail", o.detail));
     if (o.count !== undefined) li.append(el("span", "count", String(o.count)));
     li.addEventListener("click", () => {
+      if (o.disabled) return;
       onPick(o.value);
       // 单选下拉要**立刻**反映选中项：调用方不一定重画整个表单 ——
       // 计划表单只刷新「短句/预览」那块，不更新触发器就会「选完看着还是旧值」。

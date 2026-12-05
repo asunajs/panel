@@ -76,9 +76,26 @@ pub fn is_newer(candidate: &str) -> Result<bool, String> {
     Ok(want > now)
 }
 
+/// 按 semver 比大小：a 与 b 谁大（运行时版本门槛用）。
+///
+/// 和 at_least 一样：非法版本串是 **Err** —— 「版本号读不出来」不能让调用方
+/// 静默当成「够用」或「不够用」。
+pub fn compare(a: &str, b: &str) -> Result<std::cmp::Ordering, String> {
+    Ok(parse(a)?.cmp(&parse(b)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compare_orders_like_semver() {
+        use std::cmp::Ordering;
+        assert_eq!(compare("20.6.0", "20.6.0").unwrap(), Ordering::Equal);
+        assert_eq!(compare("v24.16.0", "20.6").unwrap(), Ordering::Greater);
+        assert_eq!(compare("20.5.1", "20.6.0").unwrap(), Ordering::Less);
+        assert!(compare("nope", "1.0.0").is_err());
+    }
 
     #[test]
     fn short_forms_and_prereleases() {

@@ -114,7 +114,11 @@ pub fn module_root(dir: &Path, name: &str) -> Option<PathBuf> {
     // 是自己的子目录，与老形态 `mcloud-daily/index.js` 的根 `mcloud-daily/` 语义一致。
     let top = dir.join(format!("{name}.js"));
     if path == top {
-        return None;
+        // 单文件插件（`plugins/<name>.js`）的根是 `plugins/`。
+        // 为什么不是 None：插件要能 `import host from './panel-host.mjs'` —— 面板把这份
+        // host 实例落在**插件能相对 import 到的地方**，单文件插件的同目录就是 plugins/ 根
+        // （目录式插件则是它自己的目录）。见 src/runner.rs::ensure_host_module。
+        return Some(dir.to_path_buf());
     }
     path.parent().map(|p| p.to_path_buf())
 }

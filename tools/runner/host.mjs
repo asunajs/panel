@@ -1,4 +1,11 @@
-// `panel:host` 的 **Node 实现** —— 和 LLRT 那份（src/hostapi.rs 的 WRAP）同一个形状。
+// host API 的 **Node 实现（核心）** —— 和 LLRT 那份（src/hostapi.rs 的 WRAP）同一个形状。
+//
+// 一个进程一份的东西都在这里：日志队列、同步桥、令牌、installFetch 换掉的全局 fetch。
+// 插件侧看到的是它的**实例**：<插件根>/panel-host.mjs = `export default createHost()`，
+// 并且点名 re-export 这里的所有导出。
+// 为什么分两半：插件不能再写裸说明符 `panel:host`，只能 import 自己目录里的相对路径 ——
+// 那是**另一个模块实例**。若它自带队列/桥，runner 的 flush 与 installFetch 都管不到它
+// （实测：日志丢、fetch 自己调自己、同步 API 报「桥没初始化」）。实例只做无状态转发。
 //
 // 每个 op 都映射成对面板的一次 HTTP 调用（面板侧见 src/runner.rs）。为什么走 HTTP 而不是
 // 直连 sqlite/文件：面板已经在这些 op 上做了脱敏、限额、SSRF、镜像、串行落库，插件绕过它
@@ -6,6 +13,8 @@
 //
 // 令牌：父进程起 runner 时给 PANEL_RUN_TOKEN（只对这一次运行有效），
 // 面板校验「令牌 ↔ 插件 ↔ run_id」三者一致。
+//
+// 入口是 load()：runner 脚本最先 import 本文件并 `await load()`（在 import 插件入口之前）。
 
 const BASE = process.env.PANEL_HOST_URL || 'http://127.0.0.1:8787';
 // 原生 fetch 必须先抓住：installFetch() 之后全局 fetch 变成「走面板」的那份，
@@ -17,18 +26,18 @@ const nativeFetch = globalThis.fetch;
 let syncBridge = null;
 function syncCall(op, payload) {
   if (syncBridge === null) {
-    // 动态 import 在这里做不到（要同步返回），所以用一个显式的同步 require 兜底：
-    // ESM 里没有 require，改成在模块顶层就 import 好（见文件底的 import 语句）。
+    // 桥由 load() 建好（worker + Atomics.wait）。没建就叫同步 API 只能是 runner 用错了顺序。
     throw new Error('同步桥没有初始化（runner 内部错误）');
   }
   return syncBridge.call(op, payload);
+}
+export function getSyncBridge() {
+  return syncBridge;
 }
 export function initSyncBridge(bridge) {
   syncBridge = bridge;
 }
 const TOKEN = process.env.PANEL_RUN_TOKEN || '';
-const RUN_ID = Number(process.env.PANEL_RUN_ID || '-1');
-const PLUGIN = process.env.PANEL_PLUGIN || '';
 // declare 模式：只收集声明（cron / handler / 界面），不起任务、不连面板。
 const DECLARE = process.env.PANEL_DECLARE === '1';
 
@@ -50,9 +59,6 @@ async function call(op, payload) {
   }
   return v && Object.prototype.hasOwnProperty.call(v, 'value') ? v.value : v;
 }
-
-const json = (v) => (v === undefined ? undefined : JSON.stringify(v));
-const parse = (s) => (s === undefined || s === null || s === '' ? null : JSON.parse(s));
 
 // 日志：本地排队 + 批量发，避免每条日志一次 HTTP（一次任务可能打几百行）。
 // 进程退出前必须 flush —— run.mjs 的 finally 会 await host.__flush()。
@@ -76,10 +82,10 @@ async function flushLogs() {
 
 const logFn = (level) => (message) => enqueueLog(level, message);
 
-export default {
-  // 注意：`host.log(level, message)` 是两个参数（和 LLRT 那份一致），
-  // 而 debug/info/warn/error 是单参数。写错的话日志正文会变成 'info'。
-  log: (level, message) => enqueueLog(String(level || 'info'), message),
+/// 建一份 host 实例（插件侧那份 `./panel-host.mjs` 就是 `export default createHost()`）。
+/// 实例只放**无状态**的转发；队列 / 桥 / 令牌都是模块级的（一个进程一份）。
+export function createHost() {
+  return {
   debug: logFn('debug'),
   info: logFn('info'),
   warn: logFn('warn'),
@@ -109,9 +115,12 @@ export default {
     }
     return call('register_handler', { name: String(name), budget_ms: budget_ms ?? null, opts: opts ?? null });
   },
-  register_web: (v) => {
+  register_web: async (v) => {
     if (DECLARE) { (globalThis.__declared.web ||= []).push(v ?? null); return null; }
-    return call('register_web', { value: v ?? null });
+    // 和 llrt 那份一致：函数挂固定名字 `__route`，面板按名字派发（见 hostapi::op_register_web）。
+    // 不挂的话，node/bun 下插件自己的接口一律 404「没有这个 handler: __route」。
+    if (typeof v === 'function') globalThis.__handlers.__route = v;
+    return call('register_web', { value: null });
   },
   sidebar: (v) => {
     const val = typeof v === 'string' ? { title: v } : (v ?? {});
@@ -148,12 +157,8 @@ export default {
   ws_send: (id, text) => syncCall('ws_send', { id: Number(id), text: String(text) }),
   ws_recv: (id, ms) => syncCall('ws_recv', { id: Number(id), timeout_ms: ms ?? null }),
   ws_close: (id) => syncCall('ws_close', { id: Number(id) }),
-
-  __run_id: RUN_ID,
-  __plugin: PLUGIN,
-  __parse: parse,
-  __json: json,
-};
+  };
+}
 
 // 把全局 fetch 换成「走面板」的那一份。
 //
@@ -225,4 +230,24 @@ export function installFetch() {
       headers: raw.headers,
     });
   };
+}
+
+/// runner 脚本的入口：把「一个进程一份」的东西建好并挂到全局，返回 host 实例。
+///
+/// 这里**必须最先执行**（import 它 + `await load()`，在 import 插件入口之前）：
+/// 同步桥要先用起来（插件顶层就可能 sqlite_exec_sync），`nativeFetch` 要先抓住原生那个。
+export async function load() {
+  const host = createHost();
+  globalThis.__panelHost = host;
+  if (getSyncBridge() === null) {
+    const { createSyncBridge } = await import('./sync-bridge.mjs');
+    initSyncBridge(
+      createSyncBridge({
+        base: BASE,
+        token: TOKEN,
+      }),
+    );
+  }
+  installFetch();
+  return host;
 }
