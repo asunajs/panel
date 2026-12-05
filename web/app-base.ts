@@ -66,6 +66,8 @@ interface PluginRow {
   nav: { title: string; order: number } | null;
   /** 清单里的标题（列表接口合并过，卡片优先用它）。 */
   title?: string;
+  /** 按需加载：这次启动没装进内存。 */
+  lazy?: boolean;
   /** 清单（`<name>.panel.json`）：标题、版本、声明式页面都在里面。 */
   manifest?: PluginManifest | null;
 }
@@ -252,15 +254,10 @@ interface PanelState {
 declare function pushThemeToFrame(): void;
 declare function refresh(): Promise<void>;
 declare function loadDashboard(): Promise<void>;
-// 下面这些住在 app-panels / app-settings / app-misc，迁过来时逐条删掉。
+// 下面这些住在 app-settings / app-misc（app-panels 已迁完，那几条声明已删）。
 declare function act(path: string, okMsg: string, body?: unknown): Promise<void>;
-declare function showPlugin(name: string): Promise<void>;
-declare function showRun(id: number): Promise<void>;
-declare function searchLogs(reset?: boolean): Promise<void>;
 declare function pluginWebMissing(name: string): boolean;
-declare function openWebui(name: string): void;
 declare function openPluginSource(name: string): Promise<void>;
-declare function openDrawer(title: string, withTabs?: boolean, wide?: boolean): HTMLElement;
 declare function makeDropdown(
   box: HTMLElement,
   opts: { value: string; label: string }[],
@@ -450,7 +447,7 @@ function clear(node: Element): void {
  *  而挂载元素（`getElementsByTagName('*').length`）**零变化**：涨的全是这种
  *  「一换一扔」的文本节点，等 GC 才回落。只改 `nodeValue` 不换节点，
  *  值变了也照样不产生垃圾。 */
-function setText(node: Element | null, value: unknown): void {
+function setText(node: Node | null, value: unknown): void {
   if (!node) return;
   const v = value == null ? '' : String(value);
   const only = node.childNodes.length === 1 ? node.firstChild : null;

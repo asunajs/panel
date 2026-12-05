@@ -1,7 +1,62 @@
 // 面板控制台 · 面板块：日志页、抽屉、声明式插件页。
+// 清单里的声明式界面（`config.fields` / `config.actions` / `views`）。
+//
+// 这几个是**插件作者写的**、面板按文档读一个子集 —— 所以核心字段声明出来
+// （`name`/`type`/`handler` 这些拼错就是真 bug），其余键放开：插件多写几个字段
+// 不该让面板编译不过。取值的地方仍要自己判空（`pvCell` 之类就是这么写的）。
+interface SchemaField {
+  name: string;
+  label?: string;
+  type?: string;
+  help?: string;
+  placeholder?: string;
+  required?: boolean;
+  length?: number;
+  inputmode?: string;
+  value?: unknown;
+  /** 没配置时的默认值（表单初值）。 */
+  default?: unknown;
+  options?: { value: string; label?: string }[];
+  [k: string]: any;
+}
+interface SchemaAction {
+  id?: string;
+  label?: string;
+  handler?: string;
+  kind?: string;
+  hint?: string;
+  danger?: boolean;
+  [k: string]: any;
+}
+interface SchemaView {
+  id?: string;
+  title?: string;
+  handler?: string;
+  kind?: string;
+  /** 列：字符串（键名）或 `{key,label,badge}`。 */
+  columns?: (string | { key?: string; label?: string; badge?: boolean })[];
+  empty?: string;
+  [k: string]: any;
+}
+
+/** 声明式插件页的上下文（一个页面一份，存在 declaredPageCtx）。 */
+interface DeclaredCtx {
+  name: string;
+  /** 插件自己的配置（`/api/plugins/<name>/config` 的 config）。 */
+  cfg: Record<string, unknown>;
+  /** 动作之间传递的袋子（keep）。 */
+  bag: Record<string, unknown>;
+  /** 已挂到页面上的视图：`{ view, body }`（body 是那个视图的容器）。 */
+  views: { view: SchemaView; body: HTMLElement }[];
+  pollStop: boolean;
+  pollSeq: number;
+  /** 参数表单（buildSchemaForm 的产物）。 */
+  form?: SchemaForm;
+}
+
 // ---------------------------------------------------------------- 日志
 
-function logLine(l) {
+function logLine(l: LogRow): HTMLElement {
   const row = el('div', 'log-line');
   // 归位用（见 appendLog）：补发批次晚到时按 ts 插回该在的位置
   row.dataset.ts = String(l.ts);
@@ -15,7 +70,7 @@ function logLine(l) {
   return row;
 }
 
-function logMatches(l) {
+function logMatches(l: LogRow): boolean {
   if (state.logLevel && l.level !== state.logLevel) return false;
   // 「全部」= 常规视图，**不含 debug**：debug 是给排查用的（空闲卸载、建议变更这类
   // 副产品都降到了 debug），默认铺在日志页等于没降级。要看就点 debug。
@@ -40,7 +95,7 @@ function renderLogs() {
 //
 // 默认是「实时流 + 客户端过滤」，只看得见内存里那几百条。一旦有搜索词或等级，
 // 就切成**服务端查询**：查的是全部历史（现在保留 2 万条），并带 id 游标往前翻。
-async function searchLogs(reset) {
+async function searchLogs(reset?: boolean): Promise<void> {
   const q = (state.logQuery || '').trim();
   const lv = state.logLevel || '';
   const src = state.logSource || '';
@@ -64,13 +119,13 @@ async function searchLogs(reset) {
     state.logTotal = d.total || 0;
     if (rows.length) state.logBefore = rows[rows.length - 1].id;
   } catch (e) {
-    notify(e.message || '搜索失败', 'err');
+    notify(e instanceof Error ? e.message : '搜索失败', 'err');
   }
   renderLogs();
 }
 
 /** 服务端搜索结果：按时间正序显示（和实时流一致），底部给「再往前」和总数。 */
-function renderLogSearch(box) {
+function renderLogSearch(box: HTMLElement): void {
   if (!state.logRows.length) {
     emptyState(box, '没有匹配的日志', '换个词试试；搜索的是全部历史，不只是屏幕上这些');
     return;
@@ -92,14 +147,14 @@ function renderLogSearch(box) {
 }
 
 /** 没 id 的实时行：和环里最后几行比一次（补发与广播的重叠窗口最多几行）。 */
-function dupWithoutId(l) {
+function dupWithoutId(l: LogRow): boolean {
   const tail = state.logs.slice(-20);
   return tail.some((x) =>
     x.ts === l.ts && x.plugin === l.plugin && String(x.run_id) === String(l.run_id) &&
     x.level === l.level && x.message === l.message);
 }
 
-function appendLog(l) {
+function appendLog(l: LogRow): void {
   if (l.id != null) {
     if (state.logs.some((x) => x.id === l.id)) return;   // 补发和实时重叠：同一条只留一份
     // 环里可能已经有一条**没 id** 的同一行（重连前收到的实时行）：给它补上 id 就够，
@@ -132,13 +187,13 @@ function appendLog(l) {
   let anchor = null;
   for (let e = box.lastElementChild; e; e = e.previousElementSibling) {
     if (!e.classList || !e.classList.contains('log-line')) continue;
-    if (Number(e.dataset.ts) <= l.ts) { anchor = e; break; }
+    if (Number((e as HTMLElement).dataset.ts) <= l.ts) { anchor = e; break; }
   }
-  if (anchor) box.insertBefore(node, anchor.nextSibling);
+  if (anchor) box.insertBefore(node, anchor.nextSibling as Node | null);
   else box.prepend(node);
   // DOM 侧也要封顶：内存环有上限（LOG_RING），DOM 以前只加不减 ——
   // 日志页开着的那段时间，节点数就完全交给日志速率了（一行 = 9 个节点）。
-  while (box.childElementCount > LOG_RING) box.firstElementChild.remove();
+  while (box.childElementCount > LOG_RING) box.firstElementChild?.remove();
   if (nearBottom) box.scrollTop = box.scrollHeight;
 }
 
@@ -149,13 +204,13 @@ async function backfillLogs() {
     const rows = (data.logs || []).slice().reverse();
     if (!rows.length) return;
     state.logs = rows;
-    const maxId = rows.reduce((m, r) => (r.id && r.id > m ? r.id : m), 0);
+    const maxId = rows.reduce((m: number, r: LogRow) => (r.id && r.id > m ? r.id : m), 0);
     if (maxId) state.logLastId = maxId;
     if (state.view === 'logs') renderLogs();
   } catch (_) { /* 回填失败不影响实时流 */ }
 }
 
-let streamAbort = null;
+let streamAbort: AbortController | null = null;
 
 async function streamLogs() {
   if (streamAbort) streamAbort.abort();
@@ -167,7 +222,7 @@ async function streamLogs() {
     const ac = new AbortController();
     streamAbort = ac;
     try {
-      const headers = {};
+      const headers: Record<string, string> = {};
       if (state.token) headers['x-panel-token'] = state.token;
       // 没有游标（页面刚开、或者环里只有实时行没 id）时先从库里取一个：
       // 不取的话第一次重连没有 since，断线那段就补不回来。
@@ -217,10 +272,10 @@ async function streamLogs() {
   }
 }
 
-function setConn(ok) {
+function setConn(ok: boolean): void {
   const box = $('engine-state');
-  const dot = box.querySelector('.dot');
-  dot.className = 'dot ' + (ok ? 'dot-ok' : 'dot-err');
+  const dot = box.querySelector<HTMLElement>('.dot');
+  if (dot) dot.className = 'dot ' + (ok ? 'dot-ok' : 'dot-err');
   setText($('engine-text'), ok ? '引擎正常' : '日志流断开，重连中…');
   const p = $('health-pill');
   p.className = 'pill ' + (ok ? 'pill-ok' : 'pill-warn');
@@ -243,71 +298,89 @@ function setConn(ok) {
 ///   readFrom  把配置对象里的值填回控件；
 ///   collect   把控件里的值合回配置对象（**只动声明过的字段**，其它键原样保留 ——
 ///             插件自己写进配置里的东西不该被界面吃掉）。
-function buildSchemaForm(fields, cfg) {
+/** 声明式页上的按钮：会挂一个冷却计时器（连点「发验证码」不该发两次）。 */
+type CooldownBtn = HTMLButtonElement & { _coolTimer?: ReturnType<typeof setTimeout> };
+
+/** 表单控件（文本框 / 多行 / 下拉三种）。 */
+type FormControl = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+
+/** `buildSchemaForm` 的产物：节点 + 两个把值搬进搬出的函数。 */
+interface SchemaForm {
+  node: HTMLElement;
+  readFrom(src: Record<string, unknown>): void;
+  collect(base: Record<string, unknown>): Record<string, unknown>;
+}
+
+function buildSchemaForm(fields: SchemaField[], cfg: Record<string, unknown>): SchemaForm {
   const node = el('div', 'schema-form');
-  const readFrom = (src) => {
+  const readFrom = (src: Record<string, unknown>): void => {
     for (const f of fields) {
-      const input = node.querySelector('[data-f="' + f.name + '"]');
+      const input = node.querySelector<FormControl>('[data-f="' + f.name + '"]');
       if (!input) continue;
       const cur = src[f.name] !== undefined ? src[f.name] : (f.default === undefined ? '' : f.default);
       if (f.type === 'bool') {
-        input.checked = cur === true || cur === 'true';
-        if (input._unit) input._unit.textContent = input.checked ? '开' : '关';
+        const cb = input as HTMLInputElement & { _unit?: HTMLElement };
+        cb.checked = cur === true || cur === 'true';
+        if (cb._unit) cb._unit.textContent = cb.checked ? '开' : '关';
       } else input.value = cur === null || cur === undefined ? '' : String(cur);
     }
   };
   for (const f of fields) {
     const line = el('label', 'chan-line' + (f.type === 'textarea' ? ' chan-line-block' : ''));
     line.append(el('span', 'chan-label', f.label || f.name));
-    let input;
-    let control = null; // 真正塞进「控件那一格」的东西（勾选框要包一层）
+    let input: FormControl;
+    let control: HTMLElement | null = null; // 真正塞进「控件那一格」的东西（勾选框要包一层）
     if (f.type === 'bool') {
       // 勾选框**不能**带 .input 类：那个类有 min-height 与 flex 基准，会把 16px 的
       // 方框拉成一整条蓝色大块（那个「蓝色大勾」）。包一层带「开/关」字样的
       // 容器，和设置页的写法一致。
-      input = el('input');
-      input.type = 'checkbox';
+      const cb = el('input');
+      cb.type = 'checkbox';
+      input = cb;
       const wrap = el('div', 'chan-inline');
       const unit = el('span', 'chan-unit', '关');
-      input._unit = unit;
-      input.addEventListener('change', () => { unit.textContent = input.checked ? '开' : '关'; });
+      (cb as HTMLInputElement & { _unit?: HTMLElement })._unit = unit;
+      cb.addEventListener('change', () => { unit.textContent = cb.checked ? '开' : '关'; });
       wrap.append(input, unit);
       control = wrap;
     } else if (f.type === 'textarea') {
       // 用表单自己的多行框：`.editor` 是代码编辑器那套（min-height 340px + 等宽字体），
       // 一个「备注」字段被撑成半屏高，明显不对。
-      input = el('textarea', 'chan-area');
-      input.rows = 3;
+      const ta = el('textarea', 'chan-area');
+      ta.rows = 3;
+      input = ta;
       if (f.placeholder) input.placeholder = f.placeholder;
     } else if (f.type === 'select') {
-      input = el('select', 'input');
+      const sel = el('select', 'input');
+      input = sel;
       for (const o of f.options || []) {
         const op = el('option', '', o.label || o.value);
         op.value = o.value;
-        input.append(op);
+        sel.append(op);
       }
     } else {
-      input = el('input', 'input');
-      input.type = f.type === 'password' ? 'password' : (f.type === 'number' ? 'number' : 'text');
+      const ip = el('input', 'input');
+      ip.type = f.type === 'password' ? 'password' : (f.type === 'number' ? 'number' : 'text');
+      input = ip;
       if (f.placeholder) input.placeholder = f.placeholder;
       // 手机端换键盘 / 验证码长度：只是提示，业务校验在插件里
-      if (f.inputmode) input.inputMode = f.inputmode;
-      if (f.length && Number(f.length) > 0) input.maxLength = Number(f.length);
+      if (f.inputmode) ip.inputMode = f.inputmode;
+      if (f.length && Number(f.length) > 0) ip.maxLength = Number(f.length);
     }
-    input.dataset.f = f.name;
-    if (f.required) input.required = true;
+    (input as HTMLElement).dataset.f = f.name;
+    if (f.required) (input as HTMLInputElement).required = true;
     line.append(control || input);
     if (f.help) line.append(el('span', 'chan-hint', f.help));
     node.append(line);
   }
   readFrom(cfg);
-  function collect(base) {
-    const out = Object.assign({}, base || {});
+  function collect(base: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = Object.assign({}, base || {});
     for (const f of fields) {
-      const input = node.querySelector('[data-f="' + f.name + '"]');
+      const input = node.querySelector<FormControl>('[data-f="' + f.name + '"]');
       if (!input) continue;
       if (f.type === 'bool') {
-        out[f.name] = !!input.checked;
+        out[f.name] = !!(input as HTMLInputElement).checked;
       } else if (f.type === 'number') {
         const v = input.value.trim();
         if (v === '') delete out[f.name];
@@ -330,7 +403,7 @@ function buildSchemaForm(fields, cfg) {
 // 换插件也该沿用，所以不放内存、不跟插件走。'1' = 要重载（默认不要）。
 const RELOAD_KEY = 'panel.cfgReload';
 
-async function openPluginConfig(name) {
+async function openPluginConfig(name: string): Promise<void> {
   state.drawerKind = 'plugin';
   state.drawerPlugin = name;
   setDrawerTab('config');
@@ -342,7 +415,7 @@ async function openPluginConfig(name) {
     data = await api('/api/plugins/' + encodeURIComponent(name) + '/config');
   } catch (e) {
     clear(box);
-    box.append(el('p', 'hint-err', e instanceof Unauthorized ? '需要令牌' : (e.message || '读配置失败')));
+    box.append(el('p', 'hint-err', e instanceof Unauthorized ? '需要令牌' : (e instanceof Error ? e.message : '读配置失败')));
     return;
   }
   clear(box);
@@ -389,13 +462,14 @@ async function openPluginConfig(name) {
     toggle.type = 'button';
     toggle.addEventListener('click', () => {
       // 切到 JSON：先把表单当前值合进 JSON，免得手上填的东西白填
-      if (form.classList.contains('hidden')) {
-        form.classList.remove('hidden');
+      const f = form as HTMLElement; // fields.length 时 built/form 必然有
+      if (f.classList.contains('hidden')) {
+        f.classList.remove('hidden');
         ta.classList.add('hidden');
         toggle.textContent = '按 JSON 编辑';
         try { readFrom(JSON.parse(ta.value || '{}')); } catch (e) { /* JSON 坏了就保持表单原值 */ }
       } else {
-        form.classList.add('hidden');
+        f.classList.add('hidden');
         ta.classList.remove('hidden');
         toggle.textContent = '按表单编辑';
         ta.value = JSON.stringify(collect(), null, 2);
@@ -431,7 +505,7 @@ async function openPluginConfig(name) {
 
   save.addEventListener('click', async () => {
     save.disabled = true;
-    const text = fields.length && !form.classList.contains('hidden')
+    const text = fields.length && !(form as HTMLElement).classList.contains('hidden')
       ? JSON.stringify(collect(), null, 2)
       : ta.value;
     try {
@@ -446,7 +520,7 @@ async function openPluginConfig(name) {
       else notify('配置已保存，插件已重载', 'ok');
       await refresh();
     } catch (e) {
-      notify(e instanceof Unauthorized ? '需要令牌' : (e.message || '保存失败'), 'err');
+      notify(e instanceof Unauthorized ? '需要令牌' : (e instanceof Error ? e.message : '保存失败'), 'err');
     } finally {
       save.disabled = false;
     }
@@ -463,7 +537,7 @@ async function openPluginConfig(name) {
 
 // 当前这一页的上下文：换页 / 重新渲染时把它的轮询停掉 —— 不然它会对着
 // 已经拆掉的 DOM 继续发请求，直到 poll 的 timeout 才罢休（用户看到的是「莫名多了几次请求」）。
-let declaredPageCtx = null;
+let declaredPageCtx: DeclaredCtx | null = null;
 
 function stopDeclaredPage() {
   if (declaredPageCtx) {
@@ -476,18 +550,22 @@ const PV_MAX_ROWS = 200;
 const PV_CELL_MAX = 500;
 
 /// 清单（/api/state 会给每个插件带一份 manifest）。
-function manifestOf(name) {
+function manifestOf(name: string): PluginManifest {
   const p = (state.plugins || []).find((x) => x && x.name === name);
   return (p && p.manifest) || {};
 }
 
-function declaredOf(name) {
+function declaredOf(name: string): { fields: SchemaField[]; actions: SchemaAction[]; views: SchemaView[] } {
   const m = manifestOf(name);
   const cfg = m.config || {};
-  return { fields: cfg.fields || [], actions: cfg.actions || [], views: m.views || [] };
+  return {
+    fields: (cfg.fields || []) as SchemaField[],
+    actions: (cfg.actions || []) as SchemaAction[],
+    views: (m.views || []) as SchemaView[],
+  };
 }
 
-function hasDeclaredUI(name) {
+function hasDeclaredUI(name: string): boolean {
   const d = declaredOf(name);
   return d.actions.length > 0 || d.views.length > 0;
 }
@@ -497,7 +575,7 @@ function hasDeclaredUI(name) {
 /// 三条同时成立才走声明式：① 运行期没注册路由（has_web）② 声明了动作或视图
 /// ③ 磁盘上没有 .webui/ 目录。**有 webui 的插件永远优先用它自己的页面** —— 声明是
 /// 补充，不是覆盖，别把已经写好界面的插件抢过来。
-function useDeclaredPage(name) {
+function useDeclaredPage(name: string): boolean {
   const p = (state.plugins || []).find((x) => x && x.name === name);
   if (p && p.has_web) return false;
   if (!hasDeclaredUI(name)) return false;
@@ -506,7 +584,7 @@ function useDeclaredPage(name) {
 }
 
 /// 调插件的一个具名 handler（面板自己的那条路由，会「用到就装」）。
-async function panelCall(name, handler, body) {
+async function panelCall(name: string, handler: string, body?: unknown): Promise<any> {
   const d = await api(
     '/api/plugins/' + encodeURIComponent(name) + '/call/' + encodeURIComponent(handler),
     { method: 'POST', body: body || {} },
@@ -515,7 +593,7 @@ async function panelCall(name, handler, body) {
 }
 
 /// 单元格文本：null → —，对象/数组 → 截断 JSON，长文本截断（表格不是日志查看器）。
-function pvCell(v) {
+function pvCell(v: unknown): string {
   if (v === null || v === undefined || v === '') return '—';
   let t;
   if (typeof v === 'object') {
@@ -527,26 +605,27 @@ function pvCell(v) {
 }
 
 /// 把 handler 的返回值归一成行数组：数组 / {rows} / {items} 都收，其余当"没有数据"。
-function pvRows(value) {
-  if (Array.isArray(value)) return value;
-  if (value && Array.isArray(value.rows)) return value.rows;
-  if (value && Array.isArray(value.items)) return value.items;
-  return null;
+function pvRows(value: unknown): Record<string, unknown>[] {
+  if (Array.isArray(value)) return value as Record<string, unknown>[];
+  const o = value as { rows?: unknown; items?: unknown } | null;
+  if (o && Array.isArray(o.rows)) return o.rows as Record<string, unknown>[];
+  if (o && Array.isArray(o.items)) return o.items as Record<string, unknown>[];
+  return [];
 }
 
 /// 状态药丸：值必须是 ok / warn / err / accent（面板固定字典），其余当普通文本。
-const PV_TONES = { ok: '正常', warn: '注意', err: '失败', accent: '信息' };
-function pvBadgeText(v) {
+const PV_TONES: Record<string, string> = { ok: '正常', warn: '注意', err: '失败', accent: '信息' };
+function pvBadgeText(v: unknown): string | null {
   const k = String(v);
   return PV_TONES[k] ? PV_TONES[k] : null;
 }
 
-function pvSleep(ms) {
+function pvSleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
 /// 画一页声明式页面：页头 + 表单 + 动作 + 数据块。
-async function renderPluginDeclared(name) {
+async function renderPluginDeclared(name: string): Promise<void> {
   stopDeclaredPage();
   const host = $('plugin-declared');
   if (!host) return;
@@ -557,7 +636,7 @@ async function renderPluginDeclared(name) {
     data = await api('/api/plugins/' + encodeURIComponent(name) + '/config');
   } catch (e) {
     clear(host);
-    host.append(el('p', 'hint-err', e instanceof Unauthorized ? '需要令牌' : (e.message || '读插件声明失败')));
+    host.append(el('p', 'hint-err', e instanceof Unauthorized ? '需要令牌' : (e instanceof Error ? e.message : '读插件声明失败')));
     return;
   }
   clear(host);
@@ -566,10 +645,10 @@ async function renderPluginDeclared(name) {
   // 优先用 /api/state 的 manifest，与侧栏一致；state 未加载或字段为空时，
   // fields/actions/views 逐项改用 config 接口返回的 manifest。
   const d = declaredOf(name);
-  const fields = d.fields.length ? d.fields : ((man.config && man.config.fields) || []);
-  const actions = d.actions.length ? d.actions : ((man.config && man.config.actions) || []);
-  const views = d.views.length ? d.views : (man.views || []);
-  const ctx = { name, cfg: cfgObj, bag: {}, views: [], pollStop: false, pollSeq: 0 };
+  const fields = (d.fields.length ? d.fields : ((man.config && man.config.fields) || [])) as SchemaField[];
+  const actions = (d.actions.length ? d.actions : ((man.config && man.config.actions) || [])) as SchemaAction[];
+  const views = (d.views.length ? d.views : (man.views || [])) as SchemaView[];
+  const ctx: DeclaredCtx = { name, cfg: cfgObj as Record<string, unknown>, bag: {}, views: [], pollStop: false, pollSeq: 0 };
   declaredPageCtx = ctx;
 
   // 页头
@@ -644,7 +723,12 @@ async function renderPluginDeclared(name) {
   for (const item of ctx.views) await loadDeclaredView(ctx, item.view, item.body);
 }
 
-async function loadDeclaredView(ctx, view, body) {
+async function loadDeclaredView(ctx: DeclaredCtx, view: SchemaView, body: HTMLElement): Promise<void> {
+  if (!view.handler) {
+    clear(body);
+    body.append(el('p', 'hint-err', '这个视图没写 handler，取不了数'));
+    return;
+  }
   clear(body);
   body.append(el('div', 'skeleton'));
   let value;
@@ -653,7 +737,7 @@ async function loadDeclaredView(ctx, view, body) {
     value = await panelCall(ctx.name, view.handler, { __panel: { bag: ctx.bag, view: view.id } });
   } catch (e) {
     clear(body);
-    body.append(el('p', 'hint-err', e instanceof Unauthorized ? '需要令牌' : (e.message || '取数失败')));
+    body.append(el('p', 'hint-err', e instanceof Unauthorized ? '需要令牌' : (e instanceof Error ? e.message : '取数失败')));
     return;
   }
   clear(body);
@@ -681,15 +765,26 @@ async function loadDeclaredView(ctx, view, body) {
   }
 }
 
-function viewColumns(view, rows) {
-  if ((view.columns || []).length) return view.columns;
+/** 一列：`key` 为 null 表示「整行当一个值」；`badge` 表示按状态药丸渲染。 */
+interface ViewColumn { key: string | null; label: string; badge: boolean }
+
+function viewColumns(view: SchemaView, rows: Record<string, unknown>[]): ViewColumn[] {
+  const declared = view.columns || [];
+  if (declared.length) {
+    // 清单里两种写法都认：`"name"` 或 `{ key, label, badge }`
+    return declared.map((c) =>
+      typeof c === 'string'
+        ? { key: c, label: c, badge: false }
+        : { key: String(c.key ?? ''), label: String(c.label ?? c.key ?? ''), badge: !!c.badge },
+    );
+  }
   // 没声明列：按第一行的键现推（最多 8 列），让"随手返回一个数组"也能看
   const first = rows[0];
   if (!first || typeof first !== 'object') return [{ key: null, label: '值', badge: false }];
   return Object.keys(first).slice(0, 8).map((k) => ({ key: k, label: k, badge: false }));
 }
 
-function renderTableView(body, rows, view) {
+function renderTableView(body: HTMLElement, rows: Record<string, unknown>[], view: SchemaView): void {
   const cols = viewColumns(view, rows);
   const wrap = el('div', 'table-wrap');
   const table = el('table', 'table');
@@ -720,7 +815,7 @@ function renderTableView(body, rows, view) {
   body.append(wrap);
 }
 
-function renderListView(body, rows, view) {
+function renderListView(body: HTMLElement, rows: Record<string, unknown>[], view: SchemaView): void {
   const tk = view.title_key || '';
   const sk = view.subtitle_key || '';
   const mk = view.meta_key || '';
@@ -739,8 +834,8 @@ function renderListView(body, rows, view) {
   body.append(list);
 }
 
-function renderKvView(body, value, view) {
-  let pairs = [];
+function renderKvView(body: HTMLElement, value: Record<string, unknown>, view: SchemaView): void {
+  let pairs: [string, unknown][] = [];
   if (Array.isArray(value)) {
     pairs = value.map((x) => [
       (x && (x.label || x.key)) || '',
@@ -761,11 +856,11 @@ function renderKvView(body, value, view) {
   body.append(dl);
 }
 
-async function reloadDeclaredViews(ctx) {
+async function reloadDeclaredViews(ctx: DeclaredCtx): Promise<void> {
   for (const item of ctx.views) await loadDeclaredView(ctx, item.view, item.body);
 }
 
-function pvShowImage(box, image) {
+function pvShowImage(box: HTMLElement, image: Record<string, any>): void {
   clear(box);
   const src = image && (image.url || image.data_url);
   if (!src) {
@@ -781,7 +876,7 @@ function pvShowImage(box, image) {
   box.classList.remove('hidden');
 }
 
-async function saveDeclaredConfig(ctx, btn) {
+async function saveDeclaredConfig(ctx: DeclaredCtx, btn: CooldownBtn): Promise<void> {
   btn.disabled = true;
   try {
     const values = ctx.form ? ctx.form.collect(ctx.cfg) : Object.assign({}, ctx.cfg);
@@ -798,14 +893,14 @@ async function saveDeclaredConfig(ctx, btn) {
     }
     ctx.cfg = values;
   } catch (e) {
-    notify(e instanceof Unauthorized ? '需要令牌' : (e.message || '保存失败'), 'err');
+    notify(e instanceof Unauthorized ? '需要令牌' : (e instanceof Error ? e.message : '保存失败'), 'err');
   } finally {
     btn.disabled = false;
   }
 }
 
 /// 跑一个动作，并按插件返回的指令做事（回填 / 出图 / 冷却 / 中间态 / 轮询）。
-async function runDeclaredAction(ctx, action, btn, msgBox, imgBox) {
+async function runDeclaredAction(ctx: DeclaredCtx, action: SchemaAction, btn: CooldownBtn, msgBox: HTMLElement, imgBox: HTMLElement): Promise<void> {
   // 面板禁用系统对话框（pitfalls §100）：确认一律走自绘的 askConfirm。
   if (action.confirm && !(await askConfirm(action.confirm, action.label || '继续'))) return;
   clear(msgBox);
@@ -817,7 +912,7 @@ async function runDeclaredAction(ctx, action, btn, msgBox, imgBox) {
     const body = Object.assign({}, values, {
       __panel: { bag: ctx.bag, action: action.id },
     });
-    const r = await panelCall(ctx.name, action.handler, body);
+    const r = await panelCall(ctx.name, action.handler ?? '', body);
     if (r && r.keep && typeof r.keep === 'object') Object.assign(ctx.bag, r.keep);
     if (r && r.values && typeof r.values === 'object' && ctx.form) {
       ctx.form.readFrom(Object.assign({}, ctx.cfg, r.values));
@@ -835,14 +930,14 @@ async function runDeclaredAction(ctx, action, btn, msgBox, imgBox) {
     }
     await reloadDeclaredViews(ctx);
   } catch (e) {
-    msgBox.append(el('p', 'hint-err', e instanceof Unauthorized ? '需要令牌' : (e.message || '调用失败')));
+    msgBox.append(el('p', 'hint-err', e instanceof Unauthorized ? '需要令牌' : (e instanceof Error ? e.message : '调用失败')));
   } finally {
     if (!btn.dataset.cool) btn.disabled = false;
   }
 }
 
 /// 按钮冷却：`cooldown_s` 期间禁用并显示倒计时（发验证码 60 秒这种）。
-function startCooldown(btn, label, seconds) {
+function startCooldown(btn: CooldownBtn, label: string, seconds: number): void {
   const total = Math.min(3600, Math.max(1, Math.round(seconds)));
   let left = total;
   btn.dataset.cool = '1';
@@ -863,7 +958,7 @@ function startCooldown(btn, label, seconds) {
 }
 
 /// 有界轮询（扫码登录）：切走视图/再点一次就停。
-async function runDeclaredPoll(ctx, poll, msgBox, imgBox) {
+async function runDeclaredPoll(ctx: DeclaredCtx, poll: Record<string, any>, msgBox: HTMLElement, imgBox: HTMLElement): Promise<void> {
   const interval = Math.min(10000, Math.max(500, Number(poll.interval_ms) || 2000));
   const timeout = Math.min(300000, Math.max(2000, Number(poll.timeout_ms) || 60000));
   const deadline = Date.now() + timeout;
@@ -876,7 +971,7 @@ async function runDeclaredPoll(ctx, poll, msgBox, imgBox) {
     try {
       r = await panelCall(ctx.name, poll.handler, { __panel: { bag: ctx.bag, action: 'poll' } });
     } catch (e) {
-      msgBox.append(el('p', 'hint-err', e.message || '轮询失败'));
+      msgBox.append(el('p', 'hint-err', e instanceof Error ? e.message : '轮询失败'));
       return;
     }
     if (r && r.keep && typeof r.keep === 'object') Object.assign(ctx.bag, r.keep);
@@ -895,8 +990,8 @@ async function runDeclaredPoll(ctx, poll, msgBox, imgBox) {
   }
 }
 
-function setDrawerTab(name) {
-  for (const b of document.querySelectorAll('[data-drawer-tab]')) {
+function setDrawerTab(name: string): void {
+  for (const b of document.querySelectorAll<HTMLElement>('[data-drawer-tab]')) {
     b.setAttribute('aria-selected', String(b.dataset.drawerTab === name));
   }
   $('drawer-overview').classList.toggle('hidden', name !== 'overview');
@@ -904,7 +999,7 @@ function setDrawerTab(name) {
   $('drawer-config').classList.toggle('hidden', name !== 'config');
 }
 
-function openDrawer(title, withTabs, wide) {
+function openDrawer(title: string, withTabs?: boolean, wide?: boolean): HTMLElement {
   $('drawer').classList.remove('hidden');
   $('drawer-panel').classList.toggle('wide', !!wide);
   $('drawer-title').textContent = title;
@@ -922,13 +1017,13 @@ function closeDrawer() {
   // 别让它一直挂在隐藏的 DOM 上白白占着节点数。下次打开会重新从磁盘取源码再画。
   const hl = $('src-hl');
   if (hl) clear(hl);
-  const ta = $('src-text');
+  const ta = $('src-text') as HTMLTextAreaElement;
   if (ta) ta.value = '';
   state.drawerPlugin = null;
   state.drawerScript = null;
 }
 
-function kvList(pairs) {
+function kvList(pairs: [string, unknown, boolean?][]): HTMLElement {
   const dl = el('dl', 'kv');
   for (const [k, v, mono] of pairs) {
     dl.append(el('dt', '', k));
@@ -937,7 +1032,7 @@ function kvList(pairs) {
   return dl;
 }
 
-async function showRun(id) {
+async function showRun(id: number): Promise<void> {
   const body = openDrawer('运行 #' + id, false, true);
   try {
     const data = await api('/api/runs/' + id);
@@ -961,7 +1056,7 @@ async function showRun(id) {
     }
   } catch (e) {
     clear(body);
-    body.append(el('p', 'muted', e instanceof Unauthorized ? '需要令牌' : (e.message || '读取失败')));
+    body.append(el('p', 'muted', e instanceof Unauthorized ? '需要令牌' : (e instanceof Error ? e.message : '读取失败')));
   }
 }
 
@@ -970,21 +1065,21 @@ async function showRun(id) {
  *  ⚠ 这里**不再**拼 ?t=：令牌进 URL 会留在浏览器历史、Referer 和代理日志里。
  *  现在靠 HttpOnly 会话 cookie —— 浏览器导航会自动带上，新标签页也认。
  *  宿主仍然接受 /plugins/* 的 ?t=（给脚本和书签留的后路）。 */
-function webuiUrl(name) {
+function webuiUrl(name: string): string {
   return '/plugins/' + encodeURIComponent(name) + '/';
 }
 
-function openWebui(name) {
+function openWebui(name: string): void {
   window.open(webuiUrl(name), '_blank', 'noopener');
 }
 
 /** 打开插件抽屉并直接停在「配置」页签（卡片上的「配置」按钮走这条）。 */
-async function showPluginConfig(name) {
+async function showPluginConfig(name: string): Promise<void> {
   openDrawer('插件 ' + name, true);
   await openPluginConfig(name);
 }
 
-async function showPlugin(name) {
+async function showPlugin(name: string): Promise<void> {
   state.drawerKind = 'plugin';
   state.drawerPlugin = name;
   $('script-bar').classList.add('hidden');
@@ -1005,7 +1100,7 @@ async function showPlugin(name) {
     try {
       const s = await api('/api/plugins/' + encodeURIComponent(name) + '/stats');
       const st = (s && s.stats) || {};
-      const win = (w, label) => {
+      const win = (w: 'day' | 'week' | 'all', label: string): [string, string] => {
         const x = st[w] || { total: 0, failed: 0, avg_ms: null };
         let text = x.total + ' 次';
         if (x.failed) text += '（失败 ' + x.failed + '）';
@@ -1018,7 +1113,7 @@ async function showPlugin(name) {
         body.append(el('p', 'settings-note', '最近一次运行：' + fmtDateTime(st.last_run)));
       }
     } catch (e) {
-      body.append(el('p', 'settings-note', '指标暂时拿不到：' + (e.message || '')));
+      body.append(el('p', 'settings-note', '指标暂时拿不到：' + (e instanceof Error ? e.message : '')));
     }
 
     // 操作分组：动作多时按语义分组，避免堆成一排。
@@ -1027,15 +1122,15 @@ async function showPlugin(name) {
     // 眼睛得一颗颗读才知道哪颗是「只是看看」、哪颗是「删掉它」。
     // 现在按「操作目的」分五行，左边两字标签说明这一行是什么；删除单独一行、上面加分隔线。
     const ops = el('div', 'op-groups');
-    const opRow = (label, btns, cls) => {
+    const opRow = (label: string, btns: (HTMLButtonElement | false | null | undefined)[], cls?: string): HTMLElement => {
       const row = el('div', 'op-row' + (cls ? ' ' + cls : ''));
       row.append(el('span', 'op-row-name', label));
       const box = el('div', 'op-row-btns');
-      box.append(...btns.filter(Boolean));
+      box.append(...(btns.filter(Boolean) as HTMLButtonElement[]));
       row.append(box);
       return row;
     };
-    const mkOp = (label, fn, kind, hint) => {
+    const mkOp = (label: string, fn: () => void, kind?: string, hint?: string): HTMLButtonElement => {
       const cls = kind === 'danger' ? ' btn-danger' : kind === 'primary' ? ' btn-primary' : '';
       const b = el('button', 'btn btn-sm' + cls, label);
       b.type = 'button';
@@ -1124,6 +1219,6 @@ async function showPlugin(name) {
     }
   } catch (e) {
     clear(body);
-    body.append(el('p', 'muted', e instanceof Unauthorized ? '需要令牌' : (e.message || '读取失败')));
+    body.append(el('p', 'muted', e instanceof Unauthorized ? '需要令牌' : (e instanceof Error ? e.message : '读取失败')));
   }
 }
