@@ -1645,22 +1645,29 @@ async function main() {
   await sleep(1100);
   // 插件运行时：下拉里要能看见**每个候选的版本与路径**（名字一行、版本+路径一行），
   // 并且必须列出本机真实装了的 bun —— 只列 llrt/node 就是探测把 bin 串了（2026-12-05）。
-  const rtSel = await js("(()=>{const s=document.querySelector('[data-runtime-select]'); if(!s) return 'no-select'; const b=s.querySelector('.dropdown-btn'); if(!b) return 'no-btn'; b.click(); return 'ok';})()");
+  // 探测是异步的（要起子进程跑 --version）：等结论行出现版本号再点下拉。
+  await waitFor(async () => /v\d/.test(await js("document.querySelector('[data-runtime-verdict]')?.textContent||''")), 15000, '运行时探测结果');  const rtSel = await js("(()=>{const s=document.querySelector('[data-runtime-select]'); if(!s) return 'no-select'; const b=s.querySelector('.dropdown-btn'); if(!b) return 'no-btn'; b.click(); return 'ok';})()");
   await sleep(700);
   const rtMenu = JSON.parse(await js("JSON.stringify((()=>{const m=document.querySelector('.dropdown-menu:not([hidden])'); if(!m) return {err:'no-menu'}; const items=[...m.querySelectorAll('.dropdown-item')]; return {names:items.map(li=>li.querySelector('span')?.textContent||''), subs:items.map(li=>li.querySelector('.sub')?.textContent||''), width:Math.round(m.getBoundingClientRect().width)};})())"));
   check('运行时下拉能打开', rtSel === 'ok' && !rtMenu.err, rtSel + ' ' + JSON.stringify(rtMenu).slice(0, 120));
-  check('下拉列出 llrt / node / bun 三个候选', ['llrt', 'node', 'bun'].every((n) => (rtMenu.names || []).includes(n)), JSON.stringify(rtMenu.names));
+  check('下拉列出 llrt / node / bun 三个候选', (rtMenu.names || []).join('|').includes('llrt') && (rtMenu.names || []).includes('node') && (rtMenu.names || []).includes('bun'), JSON.stringify(rtMenu.names));
   check('选项里带运行时路径（不是只有名字）', (rtMenu.subs || []).some((s) => /^\//.test(s || '')), JSON.stringify(rtMenu.subs));
   check('下拉菜单够宽（路径放得下，不挤出边框）', Number(rtMenu.width) >= 300, String(rtMenu.width));
   // 版本号必须和名字在**同一行**（第二行是路径）。两行 flex 用 align-items:center 时
   // 版本会飘在两行中间，截图里就是「歪的」（2026-12-05 第二次反馈）。
   const rtAlign = JSON.parse(await js("JSON.stringify((()=>{const li=document.querySelector('.dropdown-menu:not([hidden]) .dropdown-item'); if(!li) return {err:'no-item'}; const n=li.querySelector('span'); const d=li.querySelector('.detail'); const sub=li.querySelector('.sub'); if(!n||!d) return {err:'no-spans'}; const rn=n.getBoundingClientRect(), rd=d.getBoundingClientRect(), rs=sub?sub.getBoundingClientRect():null; return {nameTop:Math.round(rn.top), verTop:Math.round(rd.top), subTop:rs?Math.round(rs.top):null, overlap: !!(rs && rd.bottom > rs.top + 2)};})())"));
   check('版本号和名字同一行（不在两行中间飘）', Math.abs(Number(rtAlign.verTop) - Number(rtAlign.nameTop)) <= 4, JSON.stringify(rtAlign));
-  check('路径单独占第二行（不和版本叠在一起）', rtAlign.subTop === null || Number(rtAlign.subTop) >= Number(rtAlign.nameTop) + 10, JSON.stringify(rtAlign));
+  // 内置运行时不该显示 exe 路径（那是面板自己），名字也要说清是「内置」。
+  const llrtSub = (rtMenu.subs || [])[0] || '';
+  check('llrt 的第二行写「随面板」而不是 exe 路径', !/^\//.test(llrtSub) && llrtSub.includes('随面板'), llrtSub);
+  check('llrt 名字写明「内置」', String((rtMenu.names || [])[0] || '').includes('内置'), JSON.stringify(rtMenu.names));  check('路径单独占第二行（不和版本叠在一起）', rtAlign.subTop === null || Number(rtAlign.subTop) >= Number(rtAlign.nameTop) + 10, JSON.stringify(rtAlign));
   // 选一项要**真的生效**：触发器文案变、表单值变（用户 2026-12-05：「选择也无效」）。
   const pickBun = JSON.parse(await js("JSON.stringify((()=>{const m=document.querySelector('.dropdown-menu:not([hidden])'); if(!m) return {err:'no-menu'}; const it=[...m.querySelectorAll('.dropdown-item')].find(li=>li.dataset.value==='bun'); if(!it) return {err:'no-bun'}; it.click(); const box=document.querySelector('[data-runtime-select]'); const label=box?.querySelector('.dropdown-label')?.textContent||''; const hidden=document.querySelector('input[data-cfg=\"plugins.runtime\"]'); return {label, value: hidden?hidden.value:'(missing)'};})())"));
   check('选 bun 后触发器显示 bun', pickBun.label === 'bun', JSON.stringify(pickBun));
   check('选 bun 后表单值 = bun', pickBun.value === 'bun', JSON.stringify(pickBun));
+  // 路径框必须跟着运行时换：切到 bun 还留着 node 的路径，等于拿 node 去跑 bun。
+  const bunPath = await js("document.querySelector('input[data-cfg=\"plugins.runtime_bin\"]')?.value||''");
+  check('切到 bun 后路径框换成 bun 的', /\/bun$/.test(String(bunPath || '')), String(bunPath));
   // 改回去，别把实例的配置带歪
   await js("(()=>{const h=document.querySelector('input[data-cfg=\"plugins.runtime\"]'); if(h){h.value='node'; h.dispatchEvent(new Event('change',{bubbles:true}));}})()");
   await sleep(300);

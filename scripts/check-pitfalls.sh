@@ -110,7 +110,10 @@ fi
 
 # 关联改动：SSE 的 event: lagged 是「广播掉帧」的提示，payload 不是日志行。
 # 以前一律当 data: 塞进 appendLog，日志页会多出空白行且躲过按 id 去重。
-if grep -q "=== 'lagged'" web/app.js; then
+# 引号别写死：ts 源经 oxc 擦类型后会被规范成双引号（2026-12-05 守卫因此误报）。
+# 引号别写死：.ts 源经 oxc 擦类型后会被规范成双引号（2026-12-05 守卫因此误报）。
+# 所以只要求「=== 后面紧跟着某个引号包着的 lagged」，不挑是哪种引号。
+if grep -Eq '===[[:space:]]*.{0,2}lagged.{0,2}' web/app.js; then
   ok 'SSE 的 event: lagged 帧没被当日志行'
 else
   bad 'web/app.js 没识别 event: lagged —— 会往日志页插空白行'

@@ -1124,6 +1124,10 @@ function currentRuntimeName() {
 }
 
 /// 重画「运行时」下拉 + 「运行时路径」下面的版本行。幂等：表单渲染 / 探测回来 / 路径改完都调它。
+/// 每个运行时各自的路径（会话内记着）：切到 bun 填 bun 的，切回 node 恢复 node 的。
+/// 为什么需要：`plugins.runtime_bin` 在配置里是**一个**值（就是当前运行时的路径），
+/// 不记的话切运行时会把上一个运行时的路径当成新的用 —— 拿 node 去跑 bun（2026-12-05）。
+const RUNTIME_PATH_MEMO = Object.create(null);
 function renderRuntimeFields() {
   const selBox = document.querySelector('[data-runtime-select]');
   const verdict = document.querySelector('[data-runtime-verdict]');
@@ -1143,15 +1147,21 @@ function renderRuntimeFields() {
     const customPath = (pathInput && pathInput.value.trim()) || (RUNTIME_PROBE.data && RUNTIME_PROBE.data.configured_bin) || '';
     // 配置里写了候选之外的名字（例如 deno）：当自定义显示，别把用户写的东西吃掉。
     if (!RUNTIME_FALLBACK.includes(cur)) cur = RUNTIME_CUSTOM;
-    const opts = list.map((r) => ({
-      value: r.name,
-      label: r.name,
-      detail: r.found ? 'v' + (r.version || '?') : '未找到',
-      // 第二行：这个运行时到底用的哪个文件。只给裸名字（PATH 里找到的）就没意义。
-      sub: r.bin && r.bin !== r.name ? r.bin : '',
-      // 未找到的置灰：选了也跑不起来。仍然列出来，是为了让用户看见「面板找过它、没找到」。
-      disabled: !r.found,
-    }));
+    const opts = list.map((r) => {
+      // llrt 是**面板内置**的引擎：名字别只写 llrt（跟 exe 名对不上，看着像要单独装个东西），
+      // 第二行也不给 exe 路径（就是面板自己），说「随面板」更清楚（2026-12-05 用户反馈）。
+      const builtin = r.name === 'llrt';
+      return {
+        value: r.name,
+        label: builtin ? '内置（llrt）' : r.name,
+        detail: r.found ? 'v' + (r.version || '?') : '未找到',
+        sub: builtin
+          ? '随面板，不用单独安装'
+          : (r.bin && r.bin !== r.name ? r.bin : ''),
+        // 未找到的置灰：选了也跑不起来。仍然列出来，是为了让用户看见「面板找过它、没找到」。
+        disabled: !r.found,
+      };
+    });
     // 当前值不在选项里（探测还没回来 / 手写了一个名字）：也要当成一项。
     // 否则 makeDropdown 的 `|| opts[0]` 会回落到第一项，触发器显示的就不是用户选的那个。
     if (cur !== RUNTIME_CUSTOM && !opts.some((o) => o.value === cur)) {
@@ -1173,14 +1183,35 @@ function renderRuntimeFields() {
         input.value = v;
         input.dataset.custom = v === RUNTIME_CUSTOM ? '1' : '';
       }
+      // 路径框跟着运行时走：先把它当前的内容记到旧运行时的账上，再换成新运行时的。
+      if (pathInput) {
+        const prev = String(cur === RUNTIME_CUSTOM ? RUNTIME_CUSTOM : cur);
+        RUNTIME_PATH_MEMO[prev] = pathInput.value.trim();
+        const want = RUNTIME_PATH_MEMO[v] !== undefined
+          ? RUNTIME_PATH_MEMO[v]
+          : ((list.find((r) => r.name === v) || {}).bin || '');
+        pathInput.value = v === RUNTIME_CUSTOM ? '' : want;
+        pathInput.disabled = v === 'llrt';
+        pathInput.placeholder = v === 'llrt' ? '内置，不用填' : '留空 = 自动找';
+      }
       // 选「自定义…」时把光标送到路径框：下一步就是挑/填路径
       if (v === RUNTIME_CUSTOM && pathInput) pathInput.focus();
       renderRuntimeFields();
     });
   }
+  if (pathInput) {
+    // llrt 是面板自己的引擎：没有「路径」这回事（runtime_bin 对它不生效）。
+    const curName = currentRuntimeName();
+    const builtin = curName === 'llrt';
+    pathInput.disabled = builtin;
+    pathInput.placeholder = builtin ? '内置，不用填' : '留空 = 自动找';
+    if (!builtin && pathInput.value.trim()) RUNTIME_PATH_MEMO[curName] = pathInput.value.trim();
+  }
   if (verdict) {
     const bin = pathInput ? pathInput.value.trim() : '';
-    const line = runtimeVerdictLine(runtimeByBin(bin), bin);
+    const line = currentRuntimeName() === 'llrt'
+      ? { text: '内置引擎（编在面板二进制里）· v' + (RUNTIME_PROBE.data ? RUNTIME_PROBE.data.panel : ''), cls: 'ok' }
+      : runtimeVerdictLine(runtimeByBin(bin), bin);
     verdict.textContent = line.text;
     verdict.className = 'cfg-verdict ' + line.cls;
     verdict.hidden = false;
