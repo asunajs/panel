@@ -3,7 +3,7 @@
 这一页说清三件事：调度配置的中间层长什么样、短句/预览怎么从它派生、
 以及**为什么系统不欠 cron 的双向转换**。配套代码：
 
-- `web/schedule.js` —— 纯函数（`normalize` / `toSentence` / `nextRuns` / `validate` / `exportCron` / `fromCron`）
+- `web/schedule.ts` —— 纯函数（`normalize` / `toSentence` / `nextRuns` / `validate` / `exportCron` / `fromCron`）
 - `web/app.js` 里的 `renderScheduleForm` —— 表单，值**直接等于** JSON，没有额外转换层
 - `src/plan.rs` —— 同一套语义的 Rust 实现（调度器真正执行的那条路）
 - `scripts/schedule-check.mjs` —— 21 条门禁，覆盖规格里点名的五组用例
@@ -159,10 +159,10 @@
 | 任务 ID | `plugin + "/" + name` | 同（`Schedule::parse_for` 传进去） |
 
 对齐靠 `src/plan.rs` 里那组 `parity_with_js_preview_*` 用例：它们断言的是
-**绝对时刻**（精确到秒），期望值就是 `web/schedule.js` 算出来的那 5 个。
+**绝对时刻**（精确到秒），期望值就是 `web/schedule.ts` 算出来的那 5 个。
 两边任何一侧改坏了，这些用例立刻红。
 
-改任何一条语义都要同时改 `web/schedule.js` 和 `src/plan.rs`，并跑两边的门禁：
+改任何一条语义都要同时改 `web/schedule.ts` 和 `src/plan.rs`，并跑两边的门禁：
 
 ```bash
 node scripts/schedule-check.mjs   # 前端 21 条

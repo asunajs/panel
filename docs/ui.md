@@ -976,3 +976,25 @@ curl -s http://127.0.0.1:<port>/api/plugins/files # 400 = 这个实例的插件�
 
 任务页的那几条口径（状态列只给一个结论、操作弹窗、计划编辑器里的下拉与两列数字）
 单独一篇，免得这篇过长：[ui-tasks.md](ui-tasks.md)。
+
+## 前端 TypeScript：怎么加文件（第 226 轮）
+
+已迁 `schedule.ts` / `highlight.ts`；未迁 `app.js`（8000+ 行）、`ui.js`、`theme-boot.js`（必须阻塞在 head）。
+
+迁一个文件改三处：① `git mv` 成 `.ts` 加类型，**不写 `import`/`export`**（经典脚本靠全局名字
+协作，`ui-check` 直接取 `showPlugin` 这些名字，进模块作用域就全断）；② `build.mjs` 按**基名**
+找文件（`.ts` 优先），不用改列表；③ 被 `src/web.rs` 用 `include_str!` 当资源服务的
+（`schedule.js`/`highlight.js`），`build.mjs` 会从 `.ts` 生成同名 `.js` 产物，要一起提交
+（构建机不装 node），`check-web-build.sh` 逐字节比对。
+
+| 门禁 | 管什么 | 不管什么 |
+|---|---|---|
+| `node build.mjs` | rolldown 自带 oxc **擦类型** | 不做类型检查（错也照过） |
+| `scripts/check-ts.sh`（`tsc --noEmit`, strict） | 类型错、字段名拼错、可选字段没判空 | 不查未迁移的 `.js`（`allowJs:false`） |
+| `scripts/check-web-build.sh` | 产物与源同步（含单文件产物） | 不看语义 |
+
+反向例（验过会红）：`j.timezone` 写成 `j.timeZone` → `TS2551 … Did you mean 'timezone'?`。
+
+类型怎么摆：入口收一次（`normalize(json: unknown): Sched`）、判别联合按 `type` 收窄、可选字段
+照实标可选（`normalize` 不补 `at`/`day`，那是 `validate` 的活）、断言只留边界。
+坑：并行会话会清掉未跟踪文件（两次 `web/*.ts` 消失）→ 迁完立刻提交。

@@ -83,7 +83,12 @@ node tools/bundle/build.mjs                   # 重写 vendor/llrt/bundle/js
 
 页面加载压缩产物 `panel.min.js` / `panel.min.css`（rolldown 打 JS + lightningcss 压 CSS，构建在
 `tools/web`）；源文件 `index.html` + `app.css` + `app.js`（视图渲染与轮询）+ `ui.js`（控件）+
-`schedule.js`（排程表单，可脱离浏览器测）+ `highlight.js`（极简高亮）+ `ui-kit.*`（插件作者样板页）。
+`schedule.ts`（排程表单，纯函数、可脱离浏览器测）+ `highlight.ts`（极简高亮）+
+`ui-kit.*`（插件作者样板页）。
+
+**`.ts` 与 `.js` 并存是刻意的**（第 226 轮起逐步迁移，见 [ui.md](ui.md)「前端 TypeScript」）：
+`schedule.ts` / `highlight.ts` 是源，`schedule.js` / `highlight.js` 是构建产物（浏览器不擦类型，
+`src/web.rs` 用 `include_str!` 服务它们），别手改产物。
 
 ## 门禁（`scripts/`）
 

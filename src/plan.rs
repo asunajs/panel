@@ -2,7 +2,7 @@
 //!
 //! # 为什么需要这个文件
 //!
-//! `web/schedule.js` 把「用户点出来的配置」变成结构化 JSON，并在浏览器里算出
+//! `web/schedule.ts` 把「用户点出来的配置」变成结构化 JSON，并在浏览器里算出
 //! 「接下来 5 次执行」。但**预览对了不等于真会那么跑** —— 真正决定什么时候触发的是
 //! Rust 这边的调度器。如果只有前端认识 JSON，那 window / randomPick / once 这些
 //! 就永远存不进去（cron 表达不了），预览也就成了摆设。
@@ -16,7 +16,7 @@
 //! | 抖动 | `hash mod (2·j+1) − j`，钳在本周期内 | 同 |
 //! | 窗口 | 均分 count 段，每段取一点 | 同 |
 //!
-//! 改这里任何一条都要同时改 `web/schedule.js`，并跑两边的门禁
+//! 改这里任何一条都要同时改 `web/schedule.ts`，并跑两边的门禁
 //! （`scripts/schedule-check.mjs` + `cargo test plan::`）。
 //!
 //! # 存储形态
@@ -690,7 +690,7 @@ fn days_in_month(y: i32, m: u32) -> u32 {
         .unwrap_or(28)
 }
 
-/// FNV-1a 32 位。**必须和 web/schedule.js 的 hash32 完全一致**，
+/// FNV-1a 32 位。**必须和 web/schedule.ts 的 hash32 完全一致**，
 /// 否则预览和实际执行会算出不同的偏移。
 fn hash32(s: &str) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
@@ -781,7 +781,7 @@ mod tests {
         Plan::parse(json, "demo/daily").unwrap()
     }
 
-    /// 这组绝对值是 `web/schedule.js` 对同样输入算出来的（scripts/schedule-check.mjs
+    /// 这组绝对值是 `web/schedule.ts` 对同样输入算出来的（scripts/schedule-check.mjs
     /// 用的是同一批用例）。**两边必须逐毫秒一致**，否则预览就是在骗人。
     fn runs(p: &Plan, n: usize) -> Vec<String> {
         let mut cur = at();
@@ -933,7 +933,7 @@ mod tests {
     #[test]
     fn parity_with_js_preview_expr_jitter() {
         // 表达式直通 + 抖动：表达式本身不改，抖动按 hash(任务ID|基准时刻) 算。
-        // 期望值取自 web/schedule.js，两边必须逐毫秒相同。
+        // 期望值取自 web/schedule.ts，两边必须逐毫秒相同。
         let p = plan(
             r#"{"type":"expr","expr":"0 9 * * *","jitter":"5m","timezone":"Asia/Shanghai"}"#,
         );
@@ -1126,7 +1126,7 @@ mod tests {
 
     #[test]
     fn hash_matches_js_reference_values() {
-        // 这几个值取自 web/schedule.js 的 hash32，两边必须一致
+        // 这几个值取自 web/schedule.ts 的 hash32，两边必须一致
         assert_eq!(hash32("abc"), 0x1a47_e90b);
         assert_eq!(hash32(""), 0x811c_9dc5);
     }
