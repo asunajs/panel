@@ -123,6 +123,7 @@ pub struct HostModule;
 const WRAP: &str = r#"(raw) => {
   const j = (v) => (v === undefined ? undefined : JSON.stringify(v));
   return {
+    log: raw.log,
     debug: raw.debug, info: raw.info, warn: raw.warn, error: raw.error,
     // 通知：标题/正文都是纯文本，别走 JSON.stringify（那会多一对引号）。
     notify: async (title, body, opts) => raw.notify(String(title), body === undefined ? undefined : String(body),
@@ -164,7 +165,9 @@ const WRAP: &str = r#"(raw) => {
   };
 }"#;
 
-pub(crate) const OP_NAMES: [&str; 31] = [
+pub(crate) const OP_NAMES: [&str; 32] = [
+    // log 是 info 的别名：老插件有 `import { log }`（cmcc 就是），少这个导出整个插件加载失败。
+    "log",
     "debug",
     "info",
     "warn",
@@ -328,7 +331,9 @@ impl ModuleDef for HostModule {
 
 fn ops<'js>(ctx: &Ctx<'js>) -> Result<Vec<(&'static str, Value<'js>)>> {
     Ok(vec![
-        // info：日志正文入口（原 `log` 已删，实测 0 使用）
+        // info：日志正文入口；`log` 是它的别名 —— 老插件有 `import { log }`（cmcc 就是），
+        // 少了这个具名导出，整个插件在加载期就失败（不是「少一条日志」）。
+        ("log", Func::from(Async(op_info)).into_js(ctx)?),
         ("info", Func::from(Async(op_info)).into_js(ctx)?),
         ("warn", Func::from(Async(op_warn)).into_js(ctx)?),
         ("error", Func::from(Async(op_error)).into_js(ctx)?),

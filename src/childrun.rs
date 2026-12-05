@@ -264,6 +264,10 @@ pub async fn declare(args: &[String]) -> Result<i32, String> {
         out
     });
 
+    // host 实现要落在插件根里（插件入口就是 import './panel-host.mjs'）。
+    // 正常情况父进程已经投放过；直接跑这个子命令（排查/脚本）时这里兜一次。
+    let runtime = crate::config::runtime_for(&plugin, &cfg);
+    crate::runner::ensure_plugin_host(&plugins_dir, &plugin, &runtime)?;
     let (source, root) = crate::pluginfs::read_source(&plugins_dir, &plugin)?;
     let handle = crate::hostapi::HostHandle {
         plugin: plugin.clone(),
@@ -278,8 +282,11 @@ pub async fn declare(args: &[String]) -> Result<i32, String> {
         plugin_root: root.clone(),
     };
     // 只要顶层跑完：注册全在通道里。drop 掉 runtime 让 handle 释放，通道关闭。
-    let loaded = crate::engine::Plugin::load_in_dir(&source, root, handle).await;
-    drop(loaded);
+    // ⚠ 加载失败**必须**报出去：静默返回空注册会让父进程把插件当成「没有任务」，
+    // 任务表里凭空少几条（2026-12-05 排查 cmcc 时踩到）。
+    if let Err(e) = crate::engine::Plugin::load_in_dir(&source, root, handle).await {
+        return Err(format!("插件 {plugin} 声明失败: {e}"));
+    }
     let regs = collector.await.map_err(|e| e.to_string())?;
     let jobs = jobs_collector.await.map_err(|e| e.to_string())?;
 

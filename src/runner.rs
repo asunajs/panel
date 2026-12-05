@@ -238,22 +238,13 @@ pub fn materialize(data_dir: &std::path::Path) -> Result<std::path::PathBuf, Str
     Ok(dir)
 }
 
+/// 插件根里那份 host 实现的文件名（插件 import 的就是它）。
 pub const PANEL_HOST_FILE: &str = "panel-host.mjs";
-
-/// llrt 用的那份 `panel-host.mjs`：纯转发到面板注入的模块。
-const LLRT_HOST_SHIM: &str = "\
-// 由面板生成 —— 不要手改（每次声明/派发都会按运行时覆写）。
-//
-// llrt 运行时里 host 是面板注入的模块，这个文件把相对路径接到它上面：
-// 于是任何运行时下插件都写 import host from './panel-host.mjs'。
-export * from 'panel:host';
-export { default } from 'panel:host';
-";
 
 /// 把内置的 host 实现写成 `<plugin_dir>/panel-host.mjs`，让插件用**相对路径**导入宿主 API。
 ///
-/// 为什么不用裸说明符 `panel:host`：那要运行时配合 —— llrt 靠面板注入的模块表，
-/// Node 得再 `--import` 一个解析钩子（loader.mjs）。一个相对路径两边都认，少一层。
+/// 为什么不用裸说明符 `panel:host`：那要运行时配合（llrt 有内置模块表；node 得靠 loader，
+/// 而 bun 的解析钩子实测不生效）。一个相对路径在哪里都一样，少一层。
 ///
 /// 与 materialize() 同一套写法：内容一致就不重写（每次声明/派发都会调到这里）。
 /// 文件带“不许手改”的头，免得有人当成插件资源去编辑（下次派发就被覆盖回去）。
@@ -262,11 +253,23 @@ pub fn ensure_host_module(plugin_dir: &std::path::Path, runtime: &str) -> Result
         .map_err(|e| format!("建插件目录失败 {}: {e}", plugin_dir.display()))?;
     let p = plugin_dir.join(PANEL_HOST_FILE);
     // 两种运行时拿 host 的方式不同，这个文件就分两种写法（换运行时会被覆写）：
-    //   · llrt：host 由 rquickjs 作为模块 `panel:host` 注入 —— 这里只做转发，零开销；
+    //   · llrt：host 由 rquickjs 作为模块 panel:host 注入 —— 这里只做转发，零开销；
+    //     具名导出要逐个列（export * 在 rquickjs 的模块系统里不转发具名导出，实测插件
+    //     拿到的是 undefined，注册静默变成 0 条）；
     //   · 其它（node / bun / …）：host 在 runner 的 host 核心（tools/runner/host.mjs）里，
     //     通过 /api/_runner/* 回调面板；插件目录与 data 目录通常不在一棵树下，用绝对路径。
     let body = if runtime == "llrt" {
-        LLRT_HOST_SHIM.to_string()
+        let list = crate::hostapi::OP_NAMES.join(", ");
+        format!(
+            "// 由面板生成 —— 不要手改（每次声明/派发都会按运行时覆写）。\n\
+             //\n\
+             // llrt 运行时里 host 是面板注入的模块，这个文件把相对路径接到它上面：\n\
+             // 于是任何运行时下插件都写 import host from './panel-host.mjs';\n\
+             import host from 'panel:host';\n\
+             const {{ {list} }} = host;\n\
+             export default host;\n\
+             export {{ {list} }};\n"
+        )
     } else {
         let core = crate::runner::core_host_path()
             .map(|p| p.display().to_string())
