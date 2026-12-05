@@ -8,12 +8,81 @@
 // - 所有外部可控文本一律 textContent / createTextNode，不用 innerHTML 拼字符串。
 // - 页面状态只有一份 state，渲染函数只读它。
 
+// ---------------------------------------------------------------- 类型
+//
+// script 文件（不写 import/export）的顶层声明是**全局**的：别的 app-*.js 直接引用
+// `state` / `$` / `api`，迁到 .ts 后这些名字的类型对后面几段可见 —— 这是逐块迁移的底座。
+//
+// `state` 里没把握的字段（服务端 JSON）先标 `unknown`：读的地方必须自己收窄，
+// 比 `any` 强 —— `any` 会把拼错的字段名也放过去。
+
+/** 面板的全部界面状态。只有一份，渲染函数只读它。 */
+interface PanelState {
+  token: string;
+  view: string;
+  version: string;
+  os: string;
+  ui: { source: string; version: string };
+  uiInstalled: unknown[];
+  uiLatest: unknown;
+  updateJob: { phase: string };
+  auth: boolean;
+  plugins: Record<string, unknown>[];
+  files: Record<string, unknown>[];
+  scripts: Record<string, unknown>[];
+  scriptMeta: unknown;
+  notify: { unread: number; items: Record<string, unknown>[] };
+  tasks: Record<string, unknown>[];
+  pending: Record<string, unknown>[];
+  stats: unknown;
+  config: unknown;
+  runs: Record<string, unknown>[];
+  runPlugins: string[];
+  health: unknown;
+  logMode: boolean;
+  logRows: Record<string, unknown>[];
+  logTotal: number;
+  logBefore: number | null;
+  runsTotal: number | null;
+  runsLoading: boolean;
+  dashRuns: Record<string, unknown>[];
+  dashLogs: Record<string, unknown>[];
+  logs: Record<string, unknown>[];
+  logLastId: number | null;
+  logsPaused: boolean;
+  logLevel: string;
+  logSource: string;
+  disk: Record<string, unknown>;
+  logQuery: string;
+  q: { plugins: string; tasks: string; runs: string; scripts: string };
+  fp: { tasks: string; runs: string };
+  onlyFailed: boolean;
+  showDeleted: boolean;
+  drawerPlugin: string | null;
+  drawerKind: string;
+  drawerScript: string | null;
+  settingsTab: string;
+  sort: { tasks: { key: string; dir: number }; runs: { key: string; dir: number } };
+  loaded: boolean;
+  lastSync: number;
+  syncFailed: boolean;
+  frame: number;
+  /** 刷新重入保护（第 190 轮）：慢网下一轮没回来时，5s 后的定时器直接跳过。 */
+  refreshing?: boolean;
+}
+
+// 下面几个函数住在 app-views / app-misc 里（还没迁到 .ts）。先声明一下形状，
+// 等它们迁过来时把这里删掉 —— 那时就是真正的跨文件类型检查了。
+declare function pushThemeToFrame(): void;
+declare function refresh(): Promise<void>;
+declare function loadDashboard(): Promise<void>;
+
 const TOKEN_KEY = 'panel-llrt-token';
 const THEME_KEY = 'panel-llrt-theme';
 const LOG_RING = 500;
 const POLL_MS = 5000;
 
-const state = {
+const state: PanelState = {
   token: localStorage.getItem(TOKEN_KEY) || '',
   view: 'dashboard',
   version: '',
@@ -83,35 +152,37 @@ const state = {
   frame: 0,
 };
 
-const $ = (id) => document.getElementById(id);
+/** 按 id 取元素。**返回非 null**：id 都写在 index.html 里，缺了就是编程错误 ——
+ *  以前是 `null.textContent` 当场抛，现在让类型也这么说，调用处不必逐个判空。 */
+const $ = (id: string): HTMLElement => document.getElementById(id) as HTMLElement;
 
 // ---------------------------------------------------------------- 小工具
 
-function fmtTime(ms) {
+function fmtTime(ms: number | null | undefined): string {
   if (!ms) return '—';
   const d = new Date(ms);
-  const p = (n) => String(n).padStart(2, '0');
+  const p = (n: number): string => String(n).padStart(2, '0');
   return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
 }
 
 /** 日志 / 运行记录行的时间：带日期 —— 只显示时分秒的话，隔天翻日志根本
  *  不知道是哪天的。月-日 + 时分秒，等宽数字对齐。 */
-function fmtLogTime(ms) {
+function fmtLogTime(ms: number | null | undefined): string {
   if (!ms) return '—';
   const d = new Date(ms);
-  const p = (n) => String(n).padStart(2, '0');
+  const p = (n: number): string => String(n).padStart(2, '0');
   return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
 }
 
-function fmtDateTime(ms) {
+function fmtDateTime(ms: number | null | undefined): string {
   if (!ms) return '—';
   const d = new Date(ms);
-  const p = (n) => String(n).padStart(2, '0');
+  const p = (n: number): string => String(n).padStart(2, '0');
   return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
 }
 
 /** 普通用户看的是「多久以前」，不是时间戳。 */
-function relTime(ms) {
+function relTime(ms: number | null | undefined): string {
   if (!ms) return '—';
   const diff = Date.now() - ms;
   if (diff < 0) return '待运行';
@@ -123,7 +194,7 @@ function relTime(ms) {
   return fmtDateTime(ms);
 }
 
-function humanMs(ms) {
+function humanMs(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return '—';
   const s = Math.round(ms / 1000);
   if (s < 60) return (ms / 1000).toFixed(1) + ' 秒';
@@ -134,28 +205,28 @@ function humanMs(ms) {
   return Math.floor(h / 24) + ' 天 ' + (h % 24) + ' 小时';
 }
 
-function humanDur(ms) {
+function humanDur(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return '进行中';
   if (ms < 1000) return ms + ' ms';
   if (ms < 60000) return (ms / 1000).toFixed(2) + ' s';
   return humanMs(ms);
 }
 
-function humanBytes(n) {
+function humanBytes(n: number | null | undefined): string {
   if (n === null || n === undefined) return '—';
   if (n < 1024) return n + ' B';
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
   return (n / 1024 / 1024).toFixed(1) + ' MB';
 }
 
-function el(tag, cls, text) {
+function el(tag: string, cls?: string, text?: string): HTMLElement {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
   if (text !== undefined) node.textContent = text;
   return node;
 }
 
-function clear(node) {
+function clear(node: Element): void {
   while (node.firstChild) node.removeChild(node.firstChild);
 }
 
@@ -167,7 +238,7 @@ function clear(node) {
  *  而挂载元素（`getElementsByTagName('*').length`）**零变化**：涨的全是这种
  *  「一换一扔」的文本节点，等 GC 才回落。只改 `nodeValue` 不换节点，
  *  值变了也照样不产生垃圾。 */
-function setText(node, value) {
+function setText(node: Element | null, value: unknown): void {
   if (!node) return;
   const v = value == null ? '' : String(value);
   const only = node.childNodes.length === 1 ? node.firstChild : null;
@@ -186,8 +257,8 @@ function setText(node, value) {
  *  「DOM 节点」把还没被 GC 收走的游离节点也算进去，页面上就长成一条只涨不跌的曲线
  *  （实测每轮 ~870 个：插件卡 + 任务表 + 通知列表 + 运行表）。
  *  注意：入参必须覆盖渲染函数读到的**全部** state 字段，漏一个就会出现「改了不刷新」。 */
-const renderSig = new Map();
-function sameAsLast(key, parts) {
+const renderSig = new Map<string, string>();
+function sameAsLast(key: string, parts: unknown[]): boolean {
   let sig;
   try {
     sig = JSON.stringify(parts);
@@ -199,7 +270,7 @@ function sameAsLast(key, parts) {
   return false;
 }
 
-function emptyState(node, text, hint) {
+function emptyState(node: Element, text: string, hint?: string): void {
   clear(node);
   const wrap = el('div', 'empty');
   wrap.append(el('div', '', '∅'), el('div', '', text));
@@ -208,7 +279,7 @@ function emptyState(node, text, hint) {
 }
 
 /** 命中高亮：返回 DocumentFragment（不拼 HTML）。 */
-function markText(text, q) {
+function markText(text: string, q?: string): DocumentFragment {
   const frag = document.createDocumentFragment();
   if (!q) {
     frag.append(document.createTextNode(text));
@@ -239,16 +310,16 @@ function markText(text, q) {
  *
  * kind: 'ok' | 'err' | 'warn' | 'info'（默认 info）。同一条重复出现只累加计数，不堆一列。
  */
-function notice(msg, kind) {
+function notice(msg: string, kind?: string): HTMLElement {
   const box = $('notices');
   const k = (kind || 'info') + '|' + msg;
-  const same = [...box.children].find((el) => el.dataset.key === k);
+  const same = [...box.children].find((e) => (e as HTMLElement).dataset.key === k) as HTMLElement | undefined;
   if (same) {
     const n = Number(same.dataset.count || 1) + 1;
     same.dataset.count = String(n);
     const c = same.querySelector('.notice-count');
     if (c) c.textContent = '×' + n;
-    else same.querySelector('.notice-body').insertAdjacentHTML('afterend', '<span class="notice-count">×' + n + '</span>');
+    else (same.querySelector('.notice-body') as HTMLElement).insertAdjacentHTML('afterend', '<span class="notice-count">×' + n + '</span>');
     return same;
   }
   const el = document.createElement('div');
@@ -268,7 +339,7 @@ function notice(msg, kind) {
   el.append(body, x);
   box.appendChild(el);
   // 只留最近 4 条：常驻不等于糊满屏幕
-  while (box.children.length > 4) box.firstElementChild.remove();
+  while (box.children.length > 4) box.firstElementChild?.remove();
   return el;
 }
 /** 什么时候「顶部居中闪一下」、什么时候「右上角常驻」——由**内容**决定，不靠调用点记得。
@@ -279,7 +350,7 @@ function notice(msg, kind) {
  * 所以规则写成：错误 或 超过 20 字 或 带换行 → notice()；其余 → toast()。
  */
 const NOTICE_MIN_LEN = 20;
-function notify(msg, kind) {
+function notify(msg: unknown, kind?: string): HTMLElement | null {
   const text = msg == null ? '' : String(msg);
   const k = kind || 'info';
   // 只看**长度**，不看是不是错误：
@@ -292,29 +363,33 @@ function notify(msg, kind) {
   }
   return notice(text, k);
 }
-function toast(msg, isErr) {
+interface ToastFn {
+  (msg: string, isErr?: boolean): void;
+  timer?: ReturnType<typeof setTimeout>;
+}
+const toast: ToastFn = (msg: string, isErr?: boolean): void => {
   const t = $('toast');
   t.textContent = msg;
   t.className = 'toast' + (isErr ? ' toast-err' : '');
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => { t.className = 'toast hidden'; }, 2600);
-}
+};
 
-function banner(msg, isOk) {
+function banner(msg: string | null | undefined, isOk?: boolean): void {
   const b = $('banner');
   if (!msg) { b.className = 'banner hidden'; return; }
   b.textContent = msg;
   b.className = 'banner' + (isOk ? ' banner-ok' : '');
 }
 
-function matches(text, q) {
+function matches(text: unknown, q?: string): boolean {
   return !q || String(text || '').toLowerCase().includes(q.toLowerCase());
 }
 
 /** 通用排序：undefined/null 永远排在后面，数字按数值、其它按本地化字符串。 */
-function sortBy(rows, sort, getters) {
+function sortBy<T>(rows: T[], sort: { key: string; dir: number }, getters?: Record<string, (r: T) => unknown>): T[] {
   const arr = rows.slice();
-  const get = getters[sort.key] || ((r) => r[sort.key]);
+  const get = (getters && getters[sort.key]) || ((r: T) => (r as Record<string, unknown>)[sort.key]);
   arr.sort((a, b) => {
     const va = get(a);
     const vb = get(b);
@@ -329,7 +404,7 @@ function sortBy(rows, sort, getters) {
 
 // ---------------------------------------------------------------- 主题
 
-function applyTheme(name) {
+function applyTheme(name: string): void {
   document.documentElement.setAttribute('data-theme', name);
   $('theme-toggle').setAttribute('aria-label', name === 'dark' ? '切换到浅色' : '切换到深色');
   localStorage.setItem(THEME_KEY, name);
@@ -337,7 +412,7 @@ function applyTheme(name) {
   pushThemeToFrame();
 }
 
-function initTheme() {
+function initTheme(): void {
   const saved = localStorage.getItem(THEME_KEY);
   if (saved === 'dark' || saved === 'light') { applyTheme(saved); return; }
   const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -348,7 +423,22 @@ function initTheme() {
 
 class Unauthorized extends Error {}
 
-async function api(path, opt = {}) {
+/** api() 抛的错：带上后端给的 code（`plugin_busy` 这类）和 HTTP 状态。 */
+class ApiError extends Error {
+  code?: string;
+  status?: number;
+}
+
+interface ApiOpts {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
+/** 面板自己的 JSON 接口。返回 `any`：各端点的形状不一样，调用方按需收窄 ——
+ *  这是**序列化边界**，比在这里编一套假类型诚实。 */
+async function api(path: string, opt: ApiOpts = {}): Promise<any> {
   const headers = Object.assign({}, opt.headers || {});
   if (state.token) headers['x-panel-token'] = state.token;
   if (opt.method && opt.method !== 'GET') headers['x-panel'] = '1';
@@ -362,7 +452,13 @@ async function api(path, opt = {}) {
     body = JSON.stringify(body);
     headers['content-type'] = 'application/json';
   }
-  const resp = await fetch(path, Object.assign({}, opt, { headers, body }));
+  const init: RequestInit = {
+    method: opt.method,
+    headers,
+    body: body as BodyInit | null | undefined,
+    signal: opt.signal,
+  };
+  const resp = await fetch(path, init);
   if (resp.status === 401) throw new Unauthorized('需要令牌');
   if (!resp.ok) {
     const text = (await resp.text().catch(() => '')).trim();
@@ -377,7 +473,7 @@ async function api(path, opt = {}) {
     } catch (e) {
       /* 不是 JSON 就用原文 */
     }
-    const err = new Error(msg || ('HTTP ' + resp.status));
+    const err = new ApiError(msg || ('HTTP ' + resp.status));
     // 调用方偶尔要看「是哪一类失败」（比如 plugin_busy = 插件正忙，不必重试）
     err.code = code;
     err.status = resp.status;
@@ -393,13 +489,13 @@ async function api(path, opt = {}) {
  * 设完**立即生效并当场登录**（服务端已经把 auth 换掉并发好了会话票），不用重启。
  * 「先不设」要留着：本地开发就是图快，强迫设置会把人挡在门外。
  */
-function showFirstRun(show) {
+function showFirstRun(show: boolean): void {
   // 注意别和「一个插件都没有时的引导」（也用了 first-run）撞 id —— 撞了就会互相抢 class。
   $('setup-gate').classList.toggle('hidden', !show);
   if (show) setTimeout(() => $('fu-token').focus(), 30);
 }
 
-async function submitFirstRun(body) {
+async function submitFirstRun(body: unknown): Promise<void> {
   const out = $('fu-out');
   clear(out);
   $('fu-hint').textContent = '';
@@ -410,7 +506,7 @@ async function submitFirstRun(body) {
       // 面板生成的：只显示这一次，必须让人抄下来再继续
       out.append(el('p', 'hint', '这是面板生成的口令，只显示这一次，请先抄下来：'));
       out.append(el('code', 'setup-token', r.token));
-      const go = el('button', 'btn btn-primary', '抄好了，继续');
+      const go = el('button', 'btn btn-primary', '抄好了，继续') as HTMLButtonElement;
       go.type = 'button';
       go.addEventListener('click', async () => {
         showFirstRun(false);
@@ -431,11 +527,11 @@ async function submitFirstRun(body) {
     await refresh();
     await loadDashboard();
   } catch (e) {
-    $('fu-hint').textContent = e.message || '设置失败';
+    $('fu-hint').textContent = e instanceof Error ? e.message : '设置失败';
     $('fu-hint').className = 'hint hint-err';
   }
 }
-function showGate(show, hint) {
+function showGate(show: boolean, hint?: string): void {
   $('gate').classList.toggle('hidden', !show);
   $('gate-hint').textContent = hint || '';
   $('gate-hint').className = 'hint' + (hint ? ' hint-err' : '');
@@ -444,16 +540,16 @@ function showGate(show, hint) {
 
 // ---------------------------------------------------------------- 确认弹窗
 
-let confirmResolve = null;
+let confirmResolve: ((ok: boolean) => void) | null = null;
 
-function askConfirm(text, okLabel) {
+function askConfirm(text: string, okLabel?: string): Promise<boolean> {
   $('confirm-text').textContent = text;
   $('confirm-ok').textContent = okLabel || '确认';
   $('confirm').classList.remove('hidden');
   return new Promise((resolve) => { confirmResolve = resolve; });
 }
 
-function settleConfirm(ok) {
+function settleConfirm(ok: boolean): void {
   $('confirm').classList.add('hidden');
   const fn = confirmResolve;
   confirmResolve = null;
