@@ -837,7 +837,7 @@ pub fn probe_runtime(cfg: &Value, name: &str, bin: &str) -> RuntimeProbe {
         p.note = match (&external, &p.version) {
             (Some(_), Some(v)) => format!("外置运行时 v{v}（{}）", p.bin),
             (Some(_), None) => "外置运行时读不出版本".to_string(),
-            (None, Some(v)) => format!("面板自带 v{v}（过渡：等 panel-js 产物后应换成 <data>/runtime/llrt）"),
+            (None, Some(v)) => format!("面板自带 v{v}（过渡：外置运行时未安装，设置里可以下载）"),
             (None, None) => "没有外置运行时，面板也没带引擎".to_string(),
         };
         return p;
