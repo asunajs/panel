@@ -1,3 +1,8 @@
+// 由 tools/web/build.mjs 从 app-base + app-views + app-panels + app-settings + app-misc 拼接生成，别直接改这个文件。
+/* ==== app-base.js ==== */
+// 面板控制台 · 地基：小工具、主题、API 封装、确认弹窗。
+// 第 226 轮从单文件 app.js 按区块切出来（顺序见 tools/web/build.mjs）；
+// 拼回去和原来的 app.js 逐字节相同 —— 目的是让 app.js 能逐块迁 TypeScript。
 // panel-llrt 控制台前端。零构建、无框架、无外部依赖。
 //
 // 纪律（沿用仓库其它部分）：
@@ -457,6 +462,8 @@ function settleConfirm(ok) {
   if (fn) fn(ok);
 }
 
+/* ==== app-views.js ==== */
+// 面板控制台 · 视图与表格：卡片、表格、计划表单、任务操作弹窗。
 // ---------------------------------------------------------------- 卡片
 
 function card(label, value, note, small) {
@@ -2122,6 +2129,8 @@ function renderDashLogs() {
   box.append(list);
 }
 
+/* ==== app-panels.js ==== */
+// 面板控制台 · 面板块：日志页、抽屉、声明式插件页。
 // ---------------------------------------------------------------- 日志
 
 function logLine(l) {
@@ -3251,6 +3260,8 @@ async function showPlugin(name) {
   }
 }
 
+/* ==== app-settings.js ==== */
+// 面板控制台 · 设置区：脚本、插件文件、界面包、运行时探测、选文件弹层、通知渠道。
 // ---------------------------------------------------------------- 脚本
 
 async function loadScripts() {
@@ -6071,6 +6082,9 @@ function renderChannelEditor(box, c) {
 }
 
 
+/* ==== app-misc.js ==== */
+// 面板控制台 · 其余：推送/渠道编辑、全局设置、检查更新、通知、备份、插件界面、文件管理、
+// 视图切换与 main()。main() 必须是最后被调用的（它绑事件、起轮询）。
 // ---------------------------------------------------------------- 渠道动作
 
 async function notifySaveChannel(c, body) {

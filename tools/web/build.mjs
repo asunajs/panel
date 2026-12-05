@@ -30,7 +30,12 @@ const out = process.env.PANEL_WEB_OUT
 
 // 加载顺序必须和 index.html 里原来的一致（顺序反了会 ReferenceError 或行为变化）。
 // 这里只写「基名」：同名 `.ts` 优先，没有才用 `.js` —— 逐步迁移期间两种并存。
-const JS_PART_BASES = ['highlight', 'schedule', 'app'];
+//
+// app.js 第 226 轮按区块切成五段（内容逐字节等于原来的单文件，只是切了边界）：
+// 地基 → 视图/表格 → 面板块 → 设置区 → 其余+main()。切是为了能一块一块迁 TypeScript，
+// 单文件 8881 行没法一次类型化。
+const APP_PART_BASES = ['app-base', 'app-views', 'app-panels', 'app-settings', 'app-misc'];
+const JS_PART_BASES = ['highlight', 'schedule', ...APP_PART_BASES];
 
 /** 基名 → 实际文件（`.ts` 优先）。 */
 function resolvePart(base) {
@@ -98,6 +103,18 @@ for (const base of ['schedule', 'highlight', 'ui']) {
   writeFileSync(path.join(out, base + '.js'), header + code);
 }
 
+// `web/app.js` 也是产物：它由五段 app-* 拼回来（`/app.js` 那条开发路由
+// `include_str!` 的就是它，语义与拆分前完全一致）。
+{
+  const appParts = APP_PART_BASES.map(resolvePart);
+  const appCode = appParts
+    .map((f) => '/* ==== ' + path.basename(f) + ' ==== */\n' + readPart(f))
+    .join('\n');
+  const header = '// 由 tools/web/build.mjs 从 ' + APP_PART_BASES.join(' + ') +
+    ' 拼接生成，别直接改这个文件。\n';
+  writeFileSync(path.join(out, 'app.js'), header + appCode);
+}
+
 const cssSrc = readFileSync(path.join(webSrc, 'app.css'));
 const { code: css } = transform({ filename: 'app.css', code: cssSrc, minify: true });
 const cssOut = path.join(out, 'panel.min.css');
@@ -105,5 +122,5 @@ writeFileSync(cssOut, css);
 
 const rawJs = JS_PARTS.reduce((n, f) => n + readFileSync(f).length, 0);
 console.log('JS  ' + JS_PARTS.map((f) => path.basename(f)).join(' + ') + ': ' + kb(rawJs) + ' → ' + kb(js.length));
-console.log('单文件  schedule.js / highlight.js / ui.js（从 .ts 擦类型生成）');
+console.log('单文件  schedule.js / highlight.js / ui.js（从 .ts 擦类型生成）+ app.js（五段拼回）');
 console.log('CSS app.css: ' + kb(cssSrc.length) + ' → ' + kb(css.length));
