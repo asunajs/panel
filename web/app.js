@@ -3778,7 +3778,7 @@ function askUninstall(name, data) {
     ok.addEventListener("click", onOk);
     $("uninstall").querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", onCancel));
     document.addEventListener("keydown", onKey);
-    ok.focus();
+  ok.focus();
   });
 }
 
@@ -4201,14 +4201,14 @@ const CFG_GROUPS = [
         // 值域是 llrt / node / bun / __custom__。
         options: [],
         placeholder: 'llrt',
-        help: 'llrt = 编在二进制里的那个（默认，机器上不需要装任何东西）；node = 用机器上的 node 跑插件，冷启动更快（50–80ms vs 230–320ms）。bun 暂不支持：它拦不住 panel:host 的模块解析，选它会明确报错。',
+        help: 'llrt = 编在二进制里（默认，机器上不用装东西）；node / bun = 用机器上的，冷启动更快（node 实测 50–80ms，llrt 230–320ms）。最低版本 node 20.6 / bun 1.1，低了不拦、只标注。其它名字按 node 语法跑，不兼容的后果自负。',
       },
       {
         path: 'plugins.runtime_bin',
         label: '运行时路径',
         kind: 'path',
         placeholder: '留空 = 自动找',
-        help: '留空时按 PATH → /opt/homebrew/bin → /usr/local/bin → ~/.volta/bin → ~/.bun/bin 找。面板由 launchd / systemd 拉起时 PATH 很小，找不到就点「选择…」挑一个（不用手打路径）。',
+        help: '这一个是**当前运行时**的路径（选别的运行时不用改它）。留空按 PATH → /opt/homebrew/bin → /usr/local/bin → ~/.volta/bin → ~/.bun/bin 找；面板由 launchd / systemd 拉起时 PATH 很小，找不到就点「选择…」挑。',
       },
     ],
   },
@@ -4392,6 +4392,8 @@ function renderRuntimeFields() {
       value: r.name,
       label: r.name,
       detail: r.found ? 'v' + (r.version || '?') : '未找到',
+      // 第二行：这个运行时到底用的哪个文件。只给裸名字（PATH 里找到的）就没意义。
+      sub: r.bin && r.bin !== r.name ? r.bin : '',
       // 未找到的置灰：选了也跑不起来。仍然列出来，是为了让用户看见「面板找过它、没找到」。
       disabled: !r.found,
     }));
@@ -4399,7 +4401,7 @@ function renderRuntimeFields() {
       // 探测没回来时至少留一个 llrt，否则下拉是空的、点开什么都没有
       opts.push({ value: 'llrt', label: 'llrt', detail: RUNTIME_PROBE.loading ? '探测中…' : (RUNTIME_PROBE.error || '') });
     }
-    opts.push({ value: RUNTIME_CUSTOM, label: '自定义…', detail: cur === RUNTIME_CUSTOM ? customPath : '' });
+    opts.push({ value: RUNTIME_CUSTOM, label: '自定义…', detail: cur === RUNTIME_CUSTOM ? '' : '', sub: cur === RUNTIME_CUSTOM ? customPath : '' });
     // 下拉没有 <input>：用渲染时插进来的隐藏 input 存值，collectConfigForm 照常按 data-cfg 读。
     makeDropdown(selBox, opts, cur, (v) => {
       const input = document.querySelector('[data-cfg="plugins.runtime"]');
@@ -4437,7 +4439,8 @@ async function openPathPicker(startPath) {
   const back = el('div', 'modal-backdrop');
   const card = el('div', 'modal-card wide');
   card.append(el('h2', '', '选择运行时'));
-  card.append(el('p', 'muted', '点目录进去，点文件选中（只有可执行的会标 ✓）。选中的是**绝对路径**：面板起子进程时直接用它。'));
+  card.append(el('p', 'muted', '点目录进去，点文件选中（只有可执行的会标 ✓）。上面的地址栏可以直接粘路径。' +
+    '选中的是**绝对路径**：面板起子进程时直接用它。'));
   const rootsBox = el('div', 'fs-roots');
   const crumbs = el('div', 'fs-crumbs');
   const upBtn = el('button', 'btn btn-sm', '上一级');
@@ -4446,6 +4449,13 @@ async function openPathPicker(startPath) {
   hiddenCb.type = 'checkbox';
   const hiddenLbl = el('label', 'cfg-inline fs-hidden');
   hiddenLbl.append(hiddenCb, el('span', '', '显示隐藏文件'));
+  // 地址栏：目录树是**打通**的 —— 想从 / 一路点进去、或者直接粘一个绝对路径都行，
+  // chip 只是快捷方式，不是可选范围（用户 2026-12-05：「不要完全预设」）。
+  const addr = document.createElement('input');
+  addr.type = 'text';
+  addr.className = 'input fs-addr';
+  addr.placeholder = '绝对路径，回车跳过去（例如 /usr/local/bin）';
+  addr.setAttribute('spellcheck', 'false');
   const head = el('div', 'fs-head');
   head.append(upBtn, crumbs, hiddenLbl);
   const listBox = el('div', 'fs-list');
@@ -4458,7 +4468,7 @@ async function openPathPicker(startPath) {
   ok.type = 'button';
   ok.disabled = true;
   acts.append(cancel, ok);
-  card.append(rootsBox, head, listBox, picked, acts);
+  card.append(rootsBox, addr, head, listBox, picked, acts);
   wrap.append(back, card);
   document.body.append(wrap);
 
@@ -4526,6 +4536,7 @@ async function openPathPicker(startPath) {
     // 所以能走到这里的都是成功。
     const l = d.list || {};
     st.path = l.path || '';
+    addr.value = st.path;
     st.parent = l.parent || null;
     st.root = rootBase || st.path;
     setCrumbs(st.path, st.root);
@@ -4567,6 +4578,12 @@ async function openPathPicker(startPath) {
   }
 
   upBtn.addEventListener('click', () => st.parent && load(st.parent, st.root));
+  // 地址栏回车：跳过去。目录/文件都认（文件会退到父目录并选中它）。
+  addr.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter') return;
+    ev.preventDefault();
+    jumpTo(addr.value.trim());
+  });
   hiddenCb.addEventListener('change', () => load(st.path, st.root));
   // 快捷入口：只给存在的（服务端已经筛过）。点击 = 以它为根重新开始。
   try {
@@ -4582,19 +4599,24 @@ async function openPathPicker(startPath) {
   } catch (e) {
     rootsBox.append(el('span', 'settings-note', '快捷入口读不到（' + (e.message || e) + '）'));
   }
-  // 起点：传进来的路径（多半是之前保存的值）。可能是文件也可能是目录 ——
-  // 先按目录试；不是目录就退到它的父目录并顺手选中它。空则从平台默认目录开始。
-  const start = String(startPath || '').trim();
-  await load(start, '');
-  if (start && listBox.querySelector('.err-text')) {
-    const sep = start.includes('\\') ? '\\' : '/';
-    const idx = start.lastIndexOf(sep);
-    const dir = idx > 0 ? start.slice(0, idx) : (idx === 0 ? sep : '');
-    await load(dir, '');
-    const base = idx >= 0 ? start.slice(idx + 1) : start;
-    const hit = [...listBox.querySelectorAll('.fs-row')].find((r) => r.dataset.name === base);
-    if (hit) hit.click();
+  // 起点 / 地址栏跳转都走这里：传进来可能是目录也可能是文件。
+  // 先按目录试；不是目录就退到父目录并顺手选中它。空则从平台默认目录开始。
+  async function jumpAuto(target) {
+    const want = String(target || '').trim();
+    await load(want, '');
+    if (want && listBox.querySelector('.err-text')) {
+      const sep = want.includes('\\') ? '\\' : '/';
+      const idx = want.lastIndexOf(sep);
+      const dir = idx > 0 ? want.slice(0, idx) : (idx === 0 ? sep : '');
+      await load(dir, '');
+      const base = idx >= 0 ? want.slice(idx + 1) : want;
+      const hit = [...listBox.querySelectorAll('.fs-row')].find((r) => r.dataset.name === base);
+      if (hit) hit.click();
+    }
   }
+  const jumpTo = (p) => jumpAuto(p || '');
+  const start = String(startPath || '').trim();
+  await jumpAuto(start);
   ok.focus();
   return done;
 }
@@ -8112,6 +8134,9 @@ function makeDropdown(box, opts, current, onPick) {
       li.setAttribute("aria-disabled", "true");
     }
     li.append(el("span", "", o.label));
+    // sub：第二行灰字（运行时路径那种长文本）。放同一个 li 里、跨整行，
+    // 不然它会把 detail 挤到菜单外面去（2026-12-05 截图里就是歪的）。
+    if (o.sub) li.append(el("span", "sub", o.sub));
     if (o.detail) li.append(el("span", "detail", o.detail));
     if (o.count !== undefined) li.append(el("span", "count", String(o.count)));
     li.addEventListener("click", () => {

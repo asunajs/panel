@@ -914,6 +914,16 @@ html input[type="checkbox"]:not(.check-raw):disabled {
 .dropdown-item[aria-selected="true"] { color: var(--accent); font-weight: 600; }
 .dropdown-item[aria-selected="true"]::after { content: "✓"; margin-left: auto; }
 .dropdown-item .count { margin-left: auto; color: var(--dim); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+/* 选项的第二行（运行时路径这类长文本）：整行占满、不换行、超长截断。
+   不加这条时它和 detail 抢同一行，把版本号挤出菜单（截图里「歪的」就是这个）。 */
+.dropdown-item .sub {
+  flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: var(--dim); font-size: 11px; font-family: var(--mono);
+}
+.dropdown-item:has(.sub) { flex-wrap: wrap; row-gap: 1px; }
+/* 运行时下拉：选项里有路径，菜单要比触发器宽一点，不然一行放不下 */
+.cfg-select .dropdown-menu { min-width: 340px; max-width: min(520px, 90vw); }
+.cfg-select .dropdown-btn { min-width: 140px; justify-content: space-between; }
 
 .seg { height: var(--h-control); align-items: center; }
 .seg-item { display: inline-flex; align-items: center; height: calc(var(--h-control) - 6px); }
@@ -2614,6 +2624,7 @@ html {
 .fs-roots { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
 .fs-roots .chip { cursor: pointer; background: transparent; }
 .fs-roots .chip:hover { color: var(--fg); border-color: var(--dim); }
+.fs-addr { width: 100%; margin-bottom: 8px; font-family: var(--mono); font-size: 12px; }
 .fs-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .fs-hidden { font-size: 12.5px; color: var(--dim); margin-left: auto; }
 .fs-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; flex: 1;

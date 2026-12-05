@@ -5960,10 +5960,12 @@ fn fs_list_reports_parent() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 每个平台都要有能列的一层：roots 里每一项都真的存在，空 path 能列出 HOME。
+/// 快捷入口是**按机器实际情况生成**的（不是写死的表）：每一项都真的存在，
+/// 而且至少包含平台根与 HOME；当前运行时所在目录（若能找到）要在里面 ——
+/// 用户点「选择…」应该直接看到 node 在哪，而不是自己一层层翻（2026-12-05）。
 #[test]
 fn fs_roots_exist_and_home_lists() {
-    let roots = fs_roots();
+    let roots = fs_roots_for(&serde_json::json!({}));
     assert!(!roots.is_empty(), "快捷入口不该是空的");
     for r in &roots {
         let p = r["path"].as_str().unwrap();
@@ -6016,10 +6018,16 @@ fn runtime_targets_include_config_value_once() {
     let n = got.iter().filter(|b| *b == "node").count();
     assert_eq!(n, 1, "PATH 里的 node 与显式填的 node 列了两行：{got:?}");
     assert!(got.first().map(|b| b.contains("panel")).unwrap_or(false), "llrt 应该排第一：{got:?}");
-    // 配置写死了 runtime_bin 时**所有**运行时都解析到它（runtime_bin 不区分名字），
-    // bun 因此也被解析成同一个 "node" 并被去重掉 —— 这是对的：界面只该列真正会起的那一个。
-    assert_eq!(got.len(), 2, "{got:?}");
-    // 没有显式配置时 bun 要单独列出来（按 PATH 找到的 bun）
+    // 显式 runtime_bin 只归**当前配置的那个运行时**；其它候选（bun）按名字单独解析，
+    // 该列出来就列出来 —— 用户要在下拉里看到「本机装了 bun」这件事。
+    // （2026-12-05：一开始把 runtime_bin 套给了所有候选，bun 拿到 node 的路径被去重，
+    //  下拉里只剩 llrt/node。）
+    assert!(got.len() >= 3, "llrt + node + bun 都该列出：{got:?}");
+    assert!(
+        got.iter().any(|b| b.ends_with("bun") || b == "bun"),
+        "bun 要单独列出来（按名字找）：{got:?}"
+    );
+    // 没有显式配置时同样三个都在
     let got2: Vec<String> = runtime_targets(&json!({})).into_iter().map(|(_, b)| b).collect();
     assert!(got2.iter().any(|b| b.ends_with("bun") || b == "bun"), "{got2:?}");
     // 自定义绝对路径会被追加进来（不在候选里也要探）

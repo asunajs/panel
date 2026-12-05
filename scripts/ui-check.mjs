@@ -1643,6 +1643,17 @@ async function main() {
   await sleep(600);
   await js("location.hash = '#settings'");
   await sleep(1100);
+  // 插件运行时：下拉里要能看见**每个候选的版本与路径**（名字一行、版本+路径一行），
+  // 并且必须列出本机真实装了的 bun —— 只列 llrt/node 就是探测把 bin 串了（2026-12-05）。
+  const rtSel = await js("(()=>{const s=document.querySelector('[data-runtime-select]'); if(!s) return 'no-select'; const b=s.querySelector('.dropdown-btn'); if(!b) return 'no-btn'; b.click(); return 'ok';})()");
+  await sleep(700);
+  const rtMenu = JSON.parse(await js("JSON.stringify((()=>{const m=document.querySelector('.dropdown-menu:not([hidden])'); if(!m) return {err:'no-menu'}; const items=[...m.querySelectorAll('.dropdown-item')]; return {names:items.map(li=>li.querySelector('span')?.textContent||''), subs:items.map(li=>li.querySelector('.sub')?.textContent||''), width:Math.round(m.getBoundingClientRect().width)};})())"));
+  check('运行时下拉能打开', rtSel === 'ok' && !rtMenu.err, rtSel + ' ' + JSON.stringify(rtMenu).slice(0, 120));
+  check('下拉列出 llrt / node / bun 三个候选', ['llrt', 'node', 'bun'].every((n) => (rtMenu.names || []).includes(n)), JSON.stringify(rtMenu.names));
+  check('选项里带运行时路径（不是只有名字）', (rtMenu.subs || []).some((s) => /^\//.test(s || '')), JSON.stringify(rtMenu.subs));
+  check('下拉菜单够宽（路径放得下，不挤出边框）', Number(rtMenu.width) >= 300, String(rtMenu.width));
+  await js("document.body.click()");
+  await sleep(300);
   await js("document.querySelector('[data-tab=data]').click()");
   await sleep(800);
   const dataTight = await tightGaps('#settings-data');

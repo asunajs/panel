@@ -7080,8 +7080,17 @@ fn explicit_runtime_bin(cfg: &Value) -> Option<String> {
 /// 否则 node（填绝对路径的人 99% 是 node；判错也只是门槛数字不同，不影响能不能跑）。
 pub fn runtime_targets(cfg: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
+    let configured = crate::config::runtime_for("", cfg);
     for name in crate::config::RUNTIME_CANDIDATES {
-        let bin = crate::config::runtime_path(cfg, name, None);
+        // 显式路径只属于**当前配置的那个运行时**；其它候选按名字找，
+        // 否则 bun 会拿到 node 的路径、探测里直接被去重掉。
+        // llrt 就是面板自己：永远用当前可执行文件，和「哪个运行时被配置」无关。
+        // 其它候选：配了显式路径的那个按显式走，剩下的按名字在 PATH / 常见目录里找。
+        let bin = if name == crate::config::RUNTIME_LLRT || name == configured {
+            crate::config::runtime_path(cfg, name, None)
+        } else {
+            crate::config::runtime_bin_byname(name)
+        };
         out.push((name.to_string(), bin));
     }
     if let Some(explicit) = explicit_runtime_bin(cfg) {
@@ -7254,54 +7263,82 @@ pub fn fs_list(dir: &std::path::Path, hidden: bool) -> Result<Value, String> {
 
 /// 平台快捷入口：只返回**存在**的。
 ///
-/// Unix 的 / 也列：面包屑要靠它一路点上去（npm 的全局 bin 在 /usr/local/bin 或 homebrew 下）。
-pub fn fs_roots() -> Vec<Value> {
+/// 弹层顶部的快捷入口：**按这台机器的实际情况生成**，不是写死的一张表。
+///
+/// 固定列表的问题（2026-12-05 用户指出）：node 装在哪儿得自己一层层点，
+/// 而面板明明知道 —— 它探测过运行时，也知道 PATH 里有什么。
+///
+/// 顺序：① 平台根 ② PATH 里存在的目录 ③ 运行时所在目录（含探测到的 node/bun）④ HOME。
+/// 去重、只留存在的，最多 10 个（再多就成一排 chip 海，反而不好点）。
+pub fn fs_roots_for(cfg: &Value) -> Vec<Value> {
     let mut out: Vec<(String, String)> = Vec::new();
-    #[cfg(unix)]
-    {
-        let home = std::env::var("HOME").unwrap_or_default();
-        for (label, p) in [
-            ("/", "/".to_string()),
-            ("/usr/bin", "/usr/bin".to_string()),
-            ("/usr/local/bin", "/usr/local/bin".to_string()),
-            ("/opt/homebrew/bin", "/opt/homebrew/bin".to_string()),
-            ("~/.volta/bin", format!("{home}/.volta/bin")),
-            ("~/.bun/bin", format!("{home}/.bun/bin")),
-        ] {
-            if std::path::Path::new(&p).is_dir() {
-                out.push((label.to_string(), p));
-            }
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |label: String, path: std::path::PathBuf| {
+        if out.len() >= 10 || !path.is_dir() {
+            return;
         }
-    }
+        let key = path.display().to_string();
+        if !seen.insert(key.clone()) {
+            return;
+        }
+        out.push((label, key));
+    };
+
+    // ① 平台根
+    #[cfg(unix)]
+    push("/".to_string(), std::path::PathBuf::from("/"));
     #[cfg(windows)]
     {
         for c in b'A'..=b'Z' {
-            let p = format!("{}:\\", c as char);
-            if std::path::Path::new(&p).is_dir() {
-                out.push((p.trim_end_matches('\\').to_string(), p));
-            }
-        }
-        let env = |k: &str| std::env::var(k).ok().map(std::path::PathBuf::from);
-        if let Some(pf) = env("ProgramFiles") {
-            let p = pf.join("nodejs");
+            let mut p = std::path::PathBuf::from(format!("{}:", c as char));
+            p.push(std::path::MAIN_SEPARATOR.to_string());
             if p.is_dir() {
-                out.push(("%ProgramFiles%\\nodejs".to_string(), p.display().to_string()));
-            }
-        }
-        if let Some(ap) = env("APPDATA") {
-            let p = ap.join("npm");
-            if p.is_dir() {
-                out.push(("%APPDATA%\\npm".to_string(), p.display().to_string()));
-            }
-        }
-        if let Some(la) = env("LOCALAPPDATA") {
-            let p = la.join("Programs");
-            if p.is_dir() {
-                out.push(("%LOCALAPPDATA%\\Programs".to_string(), p.display().to_string()));
+                let label = p.display().to_string();
+                let label = label.trim_end_matches(std::path::MAIN_SEPARATOR).to_string();
+                push(label, p);
             }
         }
     }
-    out.into_iter().map(|(label, path)| json!({ "label": label, "path": path })).collect()
+
+    // ② PATH 里的目录（用户 shell 里能跑什么，这里就有什么：npm / nvm / volta / brew …）
+    if let Some(path) = std::env::var_os("PATH") {
+        for d in std::env::split_paths(&path) {
+            push(shorten_label(&d), d);
+        }
+    }
+
+    // ③ 运行时所在目录：当前配置的那个 + 探测到的候选（node / bun …）
+    for (_, bin) in runtime_targets(cfg) {
+        if let Some(dir) = std::path::Path::new(&bin).parent() {
+            push(shorten_label(dir), dir.to_path_buf());
+        }
+    }
+
+    // ④ HOME（找 ~/.nvm、node_modules 之类）
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        push("~".to_string(), std::path::PathBuf::from(&home));
+    }
+
+    out.into_iter()
+        .map(|(label, path)| json!({ "label": label, "path": path }))
+        .collect()
+}
+
+/// chip 上的短标签：HOME 下的换成 `~/…`，太长的从左边截（留尾部更有辨识度）。
+fn shorten_label(p: &std::path::Path) -> String {
+    let s = p.display().to_string();
+    for k in ["HOME", "USERPROFILE"] {
+        if let Ok(h) = std::env::var(k) {
+            if !h.is_empty() && s.starts_with(&h) && s != h {
+                return format!("~{}", &s[h.len()..]);
+            }
+        }
+    }
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= 28 {
+        return s;
+    }
+    format!("…{}", chars[chars.len() - 27..].iter().collect::<String>())
 }
 
 /// GET /api/fs/list?path=&hidden=0：只读列一层。
@@ -7322,6 +7359,8 @@ async fn api_fs_list(
 }
 
 /// GET /api/fs/roots：平台快捷入口（只给存在的）。
-async fn api_fs_roots() -> Json<Value> {
-    Json(json!({ "ok": true, "roots": fs_roots() }))
+async fn api_fs_roots(State(st): State<AppState>) -> Json<Value> {
+    // 快捷入口跟配置有关（当前运行时路径所在目录要出现在最前面）—— 现读快照。
+    let cfg: Value = serde_json::from_str(&st.config.snapshot()).unwrap_or(Value::Null);
+    Json(json!({ "ok": true, "roots": fs_roots_for(&cfg) }))
 }

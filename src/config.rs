@@ -547,6 +547,31 @@ pub fn plugin_runtime() -> String {
     std::env::var("PANEL_PLUGIN_RUNTIME").unwrap_or_else(|_| "llrt".to_string())
 }
 
+/// 只按名字在 PATH / 常见目录里找（不看 plugins.runtime_bin）。
+///
+/// 为什么要有它：`plugins.runtime_bin` 是「**当前这个**运行时的路径」，
+/// 把它套到每个候选上，会给 bun 也返回 node 的路径 —— 探测里 bun 直接消失
+/// （同一个 bin 去重掉了）。2026-12-05 现场：下拉里只剩 llrt 和 node。
+pub fn runtime_bin_byname(runtime: &str) -> String {
+    let name = if runtime == "bun" { "bun" } else { runtime };
+    if let Some(p) = which_path(name) {
+        return p.display().to_string();
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let cands = [
+        format!("/opt/homebrew/bin/{name}"),
+        format!("/usr/local/bin/{name}"),
+        format!("{home}/.volta/bin/{name}"),
+        format!("{home}/.bun/bin/{name}"),
+        format!("{home}/.local/bin/{name}"),
+    ];
+    for c in cands {
+        if std::path::Path::new(&c).is_file() {
+            return c;
+        }
+    }
+    name.to_string()
+}
 /// 某个插件用哪个运行时：`plugins.runtime`（默认 llrt，显式写 node 才走 node runner）
 /// 与 `plugins.runtime_llrt`（强制走 llrt 的插件名单）。
 ///
@@ -620,8 +645,17 @@ pub fn runtime_bin(cfg: &serde_json::Value, runtime: &str) -> String {
 
 /// PATH 里有没有这个命令（只查存在性，不执行）。
 fn which(name: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else { return false };
-    std::env::split_paths(&path).any(|d| d.join(name).is_file())
+    which_path(name).is_some()
+}
+
+/// PATH 里这个命令的**绝对路径**（找不到就给 None）。
+///
+/// 界面要显示「这个运行时到底用的是哪个文件」—— 只回 `bun` 这种裸名字就白显示了。
+fn which_path(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
 }
 
 
