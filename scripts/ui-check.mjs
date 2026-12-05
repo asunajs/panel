@@ -1659,8 +1659,8 @@ async function main() {
   check('版本号和名字同一行（不在两行中间飘）', Math.abs(Number(rtAlign.verTop) - Number(rtAlign.nameTop)) <= 4, JSON.stringify(rtAlign));
   // 内置运行时不该显示 exe 路径（那是面板自己），名字也要说清是「内置」。
   const llrtSub = (rtMenu.subs || [])[0] || '';
-  check('llrt 的第二行写「随面板」而不是 exe 路径', !/^\//.test(llrtSub) && llrtSub.includes('随面板'), llrtSub);
-  check('llrt 名字写明「内置」', String((rtMenu.names || [])[0] || '').includes('内置'), JSON.stringify(rtMenu.names));  check('路径单独占第二行（不和版本叠在一起）', rtAlign.subTop === null || Number(rtAlign.subTop) >= Number(rtAlign.nameTop) + 10, JSON.stringify(rtAlign));
+  check('llrt 的第二行说清「面板自带（过渡）」或给外置路径', llrtSub === '面板自带（过渡）' || /^\//.test(llrtSub), llrtSub);
+  check('llrt 就是一个普通运行时名（不叫「内置」）', String((rtMenu.names || [])[0] || '') === 'llrt', JSON.stringify(rtMenu.names));  check('路径单独占第二行（不和版本叠在一起）', rtAlign.subTop === null || Number(rtAlign.subTop) >= Number(rtAlign.nameTop) + 10, JSON.stringify(rtAlign));
   // 选一项要**真的生效**：触发器文案变、表单值变（用户 2026-12-05：「选择也无效」）。
   const pickBun = JSON.parse(await js("JSON.stringify((()=>{const m=document.querySelector('.dropdown-menu:not([hidden])'); if(!m) return {err:'no-menu'}; const it=[...m.querySelectorAll('.dropdown-item')].find(li=>li.dataset.value==='bun'); if(!it) return {err:'no-bun'}; it.click(); const box=document.querySelector('[data-runtime-select]'); const label=box?.querySelector('.dropdown-label')?.textContent||''; const hidden=document.querySelector('input[data-cfg=\"plugins.runtime\"]'); return {label, value: hidden?hidden.value:'(missing)'};})())"));
   check('选 bun 后触发器显示 bun', pickBun.label === 'bun', JSON.stringify(pickBun));

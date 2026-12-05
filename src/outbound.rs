@@ -11,7 +11,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use serde_json::{json, Map, Value as Json};
 
-use crate::engine::Invocation;
+use crate::invocation::Invocation;
 use crate::ssrf;
 
 /// 最多跟几跳重定向。

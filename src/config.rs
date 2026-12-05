@@ -547,6 +547,19 @@ pub fn plugin_runtime() -> String {
     std::env::var("PANEL_PLUGIN_RUNTIME").unwrap_or_else(|_| "llrt".to_string())
 }
 
+/// 外置的 llrt 运行时在哪：`<data>/runtime/llrt`（存在才算装了）。
+///
+/// 文件名故意不带扩展名：Windows 上加 `.exe`（下载时按平台命名），判定时两个都看。
+pub fn external_llrt_path() -> Option<std::path::PathBuf> {
+    let data = crate::resolve_dir("PANEL_DATA_DIR", "data");
+    for name in ["llrt", "llrt.exe"] {
+        let p = data.join("runtime").join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
 /// 只按名字在 PATH / 常见目录里找（不看 plugins.runtime_bin）。
 ///
 /// 为什么要有它：`plugins.runtime_bin` 是「**当前这个**运行时的路径」，
@@ -681,6 +694,12 @@ pub const RUNTIME_CANDIDATES: [&str; 3] = [RUNTIME_LLRT, "node", "bun"];
 /// exe 只给测试传：单测里 current_exe 是测试二进制，直接用它起进程只是噪音。
 pub fn runtime_path(cfg: &Value, runtime: &str, exe: Option<std::path::PathBuf>) -> String {
     if runtime == RUNTIME_LLRT {
+        // llrt 要**外置**：独立产物落在 <data>/runtime/llrt（设置里能下载）。
+        // 没装的时候回落到面板自带的那份（过渡期：二进制里还编着引擎），
+        // 这一步迟早会去掉 —— 那时这里只剩外置路径一种答案。
+        if let Some(p) = external_llrt_path() {
+            return p.display().to_string();
+        }
         return match exe.or_else(|| std::env::current_exe().ok()) {
             Some(p) => p.display().to_string(),
             None => RUNTIME_LLRT.to_string(),
@@ -805,6 +824,24 @@ pub fn probe_runtime(cfg: &Value, name: &str, bin: &str) -> RuntimeProbe {
         p.note = format!("读不出版本号（输出：{head}）");
         return p;
     };
+    // llrt 特殊：外置的那份（<data>/runtime/llrt）才算「装了运行时」；
+    // 只有面板自带的时候要把「过渡」说出来，别让人以为这就是最终形态。
+    if name == RUNTIME_LLRT {
+        let external = crate::config::external_llrt_path();
+        let min = runtime_min_version(name);
+        p.ok = match (&external, &p.version) {
+            (_, None) => false,
+            (None, Some(_)) => true, // 自带那份能跑，但仍是过渡
+            (Some(_), Some(v)) => version_ok(v, &min).unwrap_or(false),
+        };
+        p.note = match (&external, &p.version) {
+            (Some(_), Some(v)) => format!("外置运行时 v{v}（{}）", p.bin),
+            (Some(_), None) => "外置运行时读不出版本".to_string(),
+            (None, Some(v)) => format!("面板自带 v{v}（过渡：等 panel-js 产物后应换成 <data>/runtime/llrt）"),
+            (None, None) => "没有外置运行时，面板也没带引擎".to_string(),
+        };
+        return p;
+    }
     let min = runtime_min_version(name);
     match version_ok(&got, &min) {
         Some(true) => {

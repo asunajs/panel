@@ -1150,13 +1150,16 @@ function renderRuntimeFields() {
     const opts = list.map((r) => {
       // llrt 是**面板内置**的引擎：名字别只写 llrt（跟 exe 名对不上，看着像要单独装个东西），
       // 第二行也不给 exe 路径（就是面板自己），说「随面板」更清楚（2026-12-05 用户反馈）。
-      const builtin = r.name === 'llrt';
+      // llrt 不是一个特殊运行时（它就是外部运行时之一），只是**现在**还没有 panel-js 产物，
+      // 面板暂时自带一份兜底 —— 那时第二行写「面板自带（过渡）」，装了外置的写它的路径。
+      const isLlrt = r.name === 'llrt';
+      const external = isLlrt && r.note && r.note.indexOf('外置') >= 0;
       return {
         value: r.name,
-        label: builtin ? '内置（llrt）' : r.name,
+        label: r.name,
         detail: r.found ? 'v' + (r.version || '?') : '未找到',
-        sub: builtin
-          ? '随面板，不用单独安装'
+        sub: isLlrt
+          ? (external ? (r.bin || '') : '面板自带（过渡）')
           : (r.bin && r.bin !== r.name ? r.bin : ''),
         // 未找到的置灰：选了也跑不起来。仍然列出来，是为了让用户看见「面板找过它、没找到」。
         disabled: !r.found,
@@ -1202,16 +1205,14 @@ function renderRuntimeFields() {
   if (pathInput) {
     // llrt 是面板自己的引擎：没有「路径」这回事（runtime_bin 对它不生效）。
     const curName = currentRuntimeName();
-    const builtin = curName === 'llrt';
-    pathInput.disabled = builtin;
-    pathInput.placeholder = builtin ? '内置，不用填' : '留空 = 自动找';
-    if (!builtin && pathInput.value.trim()) RUNTIME_PATH_MEMO[curName] = pathInput.value.trim();
+    // llrt 也有路径（外置那份），只是用户不该改它 —— 它由「下载运行时」那条路决定。
+    pathInput.disabled = curName === 'llrt';
+    pathInput.placeholder = '留空 = 自动找';
+    if (curName !== 'llrt' && pathInput.value.trim()) RUNTIME_PATH_MEMO[curName] = pathInput.value.trim();
   }
   if (verdict) {
     const bin = pathInput ? pathInput.value.trim() : '';
-    const line = currentRuntimeName() === 'llrt'
-      ? { text: '内置引擎（编在面板二进制里）· v' + (RUNTIME_PROBE.data ? RUNTIME_PROBE.data.panel : ''), cls: 'ok' }
-      : runtimeVerdictLine(runtimeByBin(bin), bin);
+    const line = runtimeVerdictLine(runtimeByBin(bin), bin);
     verdict.textContent = line.text;
     verdict.className = 'cfg-verdict ' + line.cls;
     verdict.hidden = false;

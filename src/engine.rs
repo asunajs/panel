@@ -10,7 +10,6 @@
 //!
 //! 详见 docs/engine.md 的「idle 全程持锁」节/§2.2。
 
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -35,7 +34,6 @@ use llrt_core::{
     },
     AsyncContext, AsyncRuntime, Ctx, Error, Result, Value,
 };
-use tokio::sync::Notify;
 
 use crate::hostapi::{HostHandle, HostModule};
 
@@ -92,68 +90,8 @@ pub struct TestOutcome {
 }
 
 /// 一次 invocation 的停止位。**绑 invocation，不绑插件、不绑全局** ——
-/// 基线 R1 High 就是绑错了层（`src/engine.rs:815-834`）。
-#[derive(rquickjs::JsLifetime)]
-pub struct Invocation {
-    stopped: AtomicBool,
-    /// 是不是**人**点的「停止」（而不是重载/卸载顺手停的）。
-    /// 两者都置 `stopped`，但给人看的说法不一样 —— 说错会让人以为插件被卸载了。
-    manual: AtomicBool,
-    notify: Notify,
-    /// 当前 run 的 id，供日志归属；-1 = 没有。
-    pub run_id: AtomicI64,
-}
+pub use crate::invocation::Invocation;
 
-impl Default for Invocation {
-    fn default() -> Self {
-        // 不能用 derive：AtomicI64 的默认值是 0，而 0 是一个合法的 run id，
-        // 加载期的日志会被错记到「第 0 次运行」上。
-        Self {
-            stopped: AtomicBool::new(false),
-            manual: AtomicBool::new(false),
-            notify: Notify::new(),
-            run_id: AtomicI64::new(-1),
-        }
-    }
-}
-
-impl Invocation {
-    pub fn stop(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        self.notify.notify_waiters();
-    }
-    pub fn is_stopped(&self) -> bool {
-        self.stopped.load(Ordering::SeqCst)
-    }
-    /// 人点的「停止」（面板按钮 / `POST /api/plugins/<name>/stop`）。
-    pub fn stop_by_hand(&self) {
-        self.manual.store(true, Ordering::SeqCst);
-        self.stop();
-    }
-    /// 这次停下来是不是人点的。只在 `stopped` 为真时有意义。
-    pub fn stopped_by_hand(&self) -> bool {
-        self.manual.load(Ordering::SeqCst)
-    }
-    pub fn reset(&self) {
-        self.stopped.store(false, Ordering::SeqCst);
-        self.manual.store(false, Ordering::SeqCst);
-    }
-    /// 已经停了就立刻返回，否则等通知。host op 用它做挂起预算的取消臂。
-    pub async fn cancelled(&self) {
-        if self.is_stopped() {
-            return;
-        }
-        self.notify.notified().await;
-    }
-    pub fn run_id(&self) -> Option<i64> {
-        let v = self.run_id.load(Ordering::SeqCst);
-        if v < 0 {
-            None
-        } else {
-            Some(v)
-        }
-    }
-}
 
 /// 只编译、不执行：给 panel plugin check 用。
 ///

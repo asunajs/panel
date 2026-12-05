@@ -54,8 +54,9 @@ impl RunnerTokens {
         }
     }
 
-    /// 当前还有多少个活跃令牌（测试用）。
-    #[allow(dead_code)]
+    /// 当前还有多少个活跃令牌（测试用；配套的 is_empty 没有语义，故就地允许）。
+    #[cfg(test)]
+    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.map.lock().map(|g| g.len()).unwrap_or(0)
     }
