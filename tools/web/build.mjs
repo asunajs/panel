@@ -10,10 +10,11 @@
 // 名字协作，index.html 之外还有 ui-check 之类在 window 上直接取函数名
 // （比如 typeof changeTokenBox）。改名会静默打断这些引用 —— 只做压缩和去空白。
 
-import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { rolldown } from 'rolldown';
+import { transformSync } from 'rolldown/experimental';
 import { transform } from 'lightningcss';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -27,15 +28,43 @@ const out = process.env.PANEL_WEB_OUT
   ? path.resolve(process.env.PANEL_WEB_OUT)
   : webSrc;
 
-// 加载顺序必须和 index.html 里原来的一致（顺序反了会 ReferenceError 或行为变化）
-const JS_PARTS = ['highlight.js', 'schedule.js', 'app.js'];
+// 加载顺序必须和 index.html 里原来的一致（顺序反了会 ReferenceError 或行为变化）。
+// 这里只写「基名」：同名 `.ts` 优先，没有才用 `.js` —— 逐步迁移期间两种并存。
+const JS_PART_BASES = ['highlight', 'schedule', 'app'];
+
+/** 基名 → 实际文件（`.ts` 优先）。 */
+function resolvePart(base) {
+  for (const ext of ['.ts', '.js']) {
+    const f = path.join(webSrc, base + ext);
+    if (existsSync(f)) return f;
+  }
+  throw new Error('找不到 ' + base + '.ts / ' + base + '.js');
+}
+
+/**
+ * 读一个源文件；`.ts` 用 rolldown 自带的 oxc 转换**只擦类型**。
+ *
+ * 为什么不引 typescript 做这一步：rolldown 已经带 oxc（构建链里就有），擦类型是它的
+ * 本职工作；typescript 只在 `tsc --noEmit` 那道门禁里用（类型检查 oxc 不做）。
+ * `lang: 'ts'` 是「纯类型擦除」——不打包、不包装模块作用域，所以经典脚本语义不变
+ * （这几个文件靠全局名字协作，进模块作用域就全断了）。
+ */
+function readPart(file) {
+  const code = readFileSync(file, 'utf8');
+  if (!file.endsWith('.ts')) return code;
+  const res = transformSync(file, code, { lang: 'ts' });
+  if (res.errors && res.errors.length) {
+    throw new Error(file + ' 转换失败：' + JSON.stringify(res.errors).slice(0, 800));
+  }
+  return res.code;
+}
 
 const kb = (n) => (n / 1024).toFixed(1) + 'KB';
 
+const JS_PARTS = JS_PART_BASES.map(resolvePart);
 const concat = JS_PARTS.map((f) => {
-  const code = readFileSync(path.join(webSrc, f), 'utf8');
   // 每个文件之间留一行注释：出了运行时报错，堆栈/行号还能对回大致来源
-  return '/* ==== ' + f + ' ==== */\n' + code;
+  return '/* ==== ' + path.basename(f) + ' ==== */\n' + readPart(f);
 }).join('\n');
 
 mkdirSync(out, { recursive: true });
@@ -62,6 +91,6 @@ const { code: css } = transform({ filename: 'app.css', code: cssSrc, minify: tru
 const cssOut = path.join(out, 'panel.min.css');
 writeFileSync(cssOut, css);
 
-const rawJs = JS_PARTS.reduce((n, f) => n + readFileSync(path.join(webSrc, f)).length, 0);
-console.log('JS  ' + JS_PARTS.join(' + ') + ': ' + kb(rawJs) + ' → ' + kb(js.length));
+const rawJs = JS_PARTS.reduce((n, f) => n + readFileSync(f).length, 0);
+console.log('JS  ' + JS_PARTS.map((f) => path.basename(f)).join(' + ') + ': ' + kb(rawJs) + ' → ' + kb(js.length));
 console.log('CSS app.css: ' + kb(cssSrc.length) + ' → ' + kb(css.length));

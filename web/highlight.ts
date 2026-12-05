@@ -8,7 +8,20 @@
 //
 // 输出是有转义的 HTML 片段（span.tok-*），由 CSS 决定颜色。
 // 不做的事情：不解析语义（不区分函数声明与调用）、不折叠、不做 diff。
-(function (global) {
+// 类型（script 文件里的顶层声明是全局的，运行期全被擦掉）：
+// 高亮层的对外形状就两个函数，`attach` 返回的那个 api 会被 app.js 拿着调 paint/sync。
+interface PanelHlApi {
+  paint(): void;
+  sync(): void;
+  setValue(v: string): void;
+}
+interface PanelHl {
+  render(code: unknown, lang?: string): string;
+  attach(textarea: HTMLTextAreaElement | null, opts?: { lang?: string }): PanelHlApi | null;
+}
+interface Window { PanelHL: PanelHl }
+
+(function (global: Window) {
   'use strict';
 
   const KW = new Set([
@@ -19,20 +32,20 @@
     'null', 'undefined', 'true', 'false', 'NaN', 'Infinity', 'static', 'get', 'set',
   ]);
 
-  function esc(s) {
+  function esc(s: string): string {
     return s
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;');
   }
 
-  const span = (cls, text) => '<span class="tok-' + cls + '">' + esc(text) + '</span>';
+  const span = (cls: string, text: string): string => '<span class="tok-' + cls + '">' + esc(text) + '</span>';
 
   // 字符串（含模板串）：JS 的三种引号都认，支持反斜杠转义
   const STR = /^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|«(?:\\.|[^«\\])*«)/;
   const STR_RE = new RegExp(STR.source.replace(/«/g, String.fromCharCode(96)));
 
-  const RULES = [
+  const RULES: [RegExp, string][] = [
     [/^\/\/[^\n]*/, 'com'],
     [/^\/\*[\s\S]*?(?:\*\/|$)/, 'com'],
     [STR_RE, 'str'],
@@ -43,7 +56,7 @@
     [/^\s+/, 'ws'],
   ];
 
-  function js(code) {
+  function js(code: string): string {
     let out = '';
     let i = 0;
     let guard = 0;
@@ -70,7 +83,7 @@
     return out;
   }
 
-  function json(code) {
+  function json(code: string): string {
     let out = '';
     let i = 0;
     const n = code.length;
@@ -96,11 +109,12 @@
         out += span('com', code.slice(i, j));
         i = j;
       } else if (/[-0-9]/.test(c) && /^-?\d/.test(code.slice(i, i + 2))) {
-        const m = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(code.slice(i));
+        // 上面的 /^-?\d/ 已经保证了这里必定匹配，`!` 只是把这个事实写给编译器看
+        const m = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(code.slice(i))!;
         out += span('num', m[0]);
         i += m[0].length;
       } else if (/[A-Za-z_]/.test(c)) {
-        const m = /^[A-Za-z_][\w]*/.exec(code.slice(i));
+        const m = /^[A-Za-z_][\w]*/.exec(code.slice(i))!;
         const w = m[0];
         out += w === 'true' || w === 'false' || w === 'null' ? span('kw', w) : esc(w);
         i += w.length;
@@ -121,15 +135,17 @@
   // 太长的文件不上色：一次 DOM 换 20 万个 span 会把标签页卡死。
   const MAX = 200000;
 
-  function render(code, lang) {
+  function render(code: unknown, lang?: string): string {
     if (typeof code !== 'string' || !code) return '';
     if (code.length > MAX) return esc(code);
     return lang === 'json' ? json(code) : js(code);
   }
 
   /// 把高亮层与行号挂到一个 textarea 上（幂等：同一个 textarea 只挂一次）。
-  function attach(textarea, opts) {
-    if (!textarea || textarea.dataset.hl === '1') return textarea && textarea.__hl;
+  function attach(textarea: HTMLTextAreaElement | null, opts?: { lang?: string }): PanelHlApi | null {
+    if (!textarea || textarea.dataset.hl === '1') {
+      return textarea ? ((textarea as HTMLTextAreaElement & { __hl?: PanelHlApi }).__hl ?? null) : null;
+    }
     const wrap = textarea.closest('.code-editor');
     if (!wrap) return null;
     const pre = wrap.querySelector('.code-hl > code') || wrap.querySelector('.code-hl');
@@ -179,7 +195,7 @@
       if (gutter) gutter.scrollTop = textarea.scrollTop;
     };
 
-    let t = 0;
+    let t: ReturnType<typeof setTimeout> | 0 = 0;
     const onInput = () => {
       if (t) clearTimeout(t);
       t = setTimeout(paint, 60);
@@ -187,7 +203,7 @@
     textarea.addEventListener('input', onInput);
     textarea.addEventListener('scroll', sync, { passive: true });
     // 外部改 value（打开文件）时也要重画
-    const api = {
+    const api: PanelHlApi = {
       paint,
       sync,
       setValue(v) {
@@ -197,7 +213,7 @@
       },
     };
     textarea.dataset.hl = '1';
-    textarea.__hl = api;
+    (textarea as HTMLTextAreaElement & { __hl?: PanelHlApi }).__hl = api;
     paint();
     sync();
     return api;

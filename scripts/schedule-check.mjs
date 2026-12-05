@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-await import(pathToFileURL(path.join(ROOT, 'web/schedule.js')).href);
+await import(pathToFileURL(path.join(ROOT, 'web/schedule.ts')).href);
 const S = globalThis.PanelSchedule;
 
 const TZ = 'Asia/Shanghai';

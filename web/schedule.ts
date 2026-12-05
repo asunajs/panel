@@ -22,26 +22,115 @@
 // 表达式（type:"expr"）走**直通**：不改写、不补全、不注入时区。预览解析不了就
 // 显示「无法预览」，不当成配置错误 —— 那是调度器的判断，不是配置模块的。
 
-(function (global) {
+// ---------------------------------------------------------------- 类型
+//
+// 这些是**归一化之后**的形状（`normalize()` 的输出）。表单/接口传进来的原始 JSON
+// 一律当 `unknown`（用户手改过的字段什么都可能是），由 normalize 收拢一次 ——
+// 之后所有消费者都在检查过的形状上干活：字段名拼错（`timeZone`、`at` 写成 `at_`）
+// 当场是编译错误，而不是运行期的 undefined。
+//
+// 声明在 IIFE 外面是因为 script 文件的顶层类型是全局的，别的文件（将来转成 .ts 的
+// app.js）能直接引用；运行期一个字节都不会留下（类型全被擦掉）。
+
+type SchedType = 'interval' | 'daily' | 'weekly' | 'monthly' | 'window' | 'once' | 'expr' | 'multi';
+type SubType = Exclude<SchedType, 'multi'>;
+type SchedUnit = 'minute' | 'hour' | 'day' | 'week';
+type SchedDay = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+interface SchedDate { y: number; mo: number; d: number }
+interface SchedTzParts extends SchedDate { h: number; mi: number; s: number; wd: number }
+interface SchedHM { h: number; mi: number }
+
+interface SchedBase {
+  type: SchedType;
+  timezone?: string;
+  /** 抖动写法（"10m" / "90s"）。null/缺省 = 不抖。 */
+  jitter?: string | null;
+}
+interface SchedInterval extends SchedBase {
+  type: 'interval'; every?: number; unit?: SchedUnit; anchor?: string | null;
+}
+interface SchedDaily extends SchedBase { type: 'daily'; at?: string }
+interface SchedWeekly extends SchedBase {
+  type: 'weekly'; days?: SchedDay[]; randomPick?: boolean; at?: string;
+}
+interface SchedMonthly extends SchedBase {
+  type: 'monthly'; day?: number | 'last'; randomPick?: boolean; at?: string;
+}
+interface SchedWindow extends SchedBase {
+  type: 'window'; every?: number | 'week'; between?: string[]; count?: number;
+}
+interface SchedOnce extends SchedBase { type: 'once'; at?: string }
+interface SchedExpr extends SchedBase { type: 'expr'; expr?: string }
+interface SchedMulti extends SchedBase { type: 'multi'; items?: Sched[] }
+
+type Sched = SchedInterval | SchedDaily | SchedWeekly | SchedMonthly | SchedWindow | SchedOnce | SchedExpr | SchedMulti;
+
+interface NextRunsResult { ok: boolean; runs: number[]; jitterNote: string; reason?: string }
+interface SchedIssue { level: 'error' | 'warn'; field: string; message: string }
+interface CronExport { ok: boolean; cron?: string; timezone?: string; exact?: boolean; reason?: string }
+interface FromCronResult { ok: boolean; json?: Sched; warning?: string }
+
+/** cron 解析结果：`@every N` 只给 every，其余给六个字段集合。 */
+interface CronFields {
+  /** 显式占位：让 `if (c.every)` 能把联合收窄（否则访问 .every 是编译错误）。 */
+  every?: undefined;
+  sec: Set<number>; min: Set<number>; hour: Set<number>;
+  dom: Set<number>; month: Set<number>; dow: Set<number>;
+  domStar: boolean; dowStar: boolean;
+}
+type CronSpec = { every: number } | CronFields;
+
+/** `@every N` 那一支（只有 every，没有字段集合）。 */
+function isCronEvery(c: CronSpec): c is { every: number } {
+  return typeof (c as { every?: number }).every === 'number';
+}
+
+interface PanelScheduleApi {
+  TYPES: SchedType[];
+  SUB_TYPES: SubType[];
+  DAYS: SchedDay[];
+  DAY_LABEL: Record<SchedDay, string>;
+  UNIT_LABEL: Record<SchedUnit, string>;
+  defaultTimezone(): string;
+  normalize(json: unknown, opts?: { convertExpr?: boolean }): Sched;
+  toSentence(json: unknown): string;
+  nextRuns(json: unknown, n?: number, opts?: { from?: number; taskId?: string }): NextRunsResult;
+  validate(json: unknown): SchedIssue[];
+  exportCron(json: unknown): CronExport;
+  fromCron(expr: unknown): FromCronResult;
+  parseCron(expr: unknown): CronSpec | null;
+  hash32(str: string): number;
+  parseDur(s: unknown): number | null;
+  durToStr(ms: number): string | null;
+  parseHM(s: unknown): SchedHM | null;
+  tzParts(ms: number, tz: string): SchedTzParts;
+  tzToUtc(y: number, mo: number, d: number, h: number, mi: number, s: number, tz: string): number;
+  isoWeek(date: SchedDate): { year: number; week: number };
+}
+
+interface Window { PanelSchedule: PanelScheduleApi }
+
+(function (global: Window) {
   'use strict';
 
   // ---------------------------------------------------------------- 常量
 
   /** 支持的频率类型。表单下拉的顺序就是这里的顺序。 */
-  const TYPES = ['interval', 'daily', 'weekly', 'monthly', 'window', 'once', 'expr', 'multi'];
+  const TYPES: SchedType[] = ['interval', 'daily', 'weekly', 'monthly', 'window', 'once', 'expr', 'multi'];
   /** 可以作为「多计划」里一条子计划的类型（不许嵌套）。 */
-  const SUB_TYPES = ['interval', 'daily', 'weekly', 'monthly', 'window', 'once', 'expr'];
+  const SUB_TYPES: SubType[] = ['interval', 'daily', 'weekly', 'monthly', 'window', 'once', 'expr'];
 
   /** interval 的单位 → 毫秒。 */
-  const UNIT_MS = { minute: 60e3, hour: 3600e3, day: 864e5, week: 6048e5 };
-  const UNIT_LABEL = { minute: '分钟', hour: '小时', day: '天', week: '周' };
+  const UNIT_MS: Record<SchedUnit, number> = { minute: 60e3, hour: 3600e3, day: 864e5, week: 6048e5 };
+  const UNIT_LABEL: Record<SchedUnit, string> = { minute: '分钟', hour: '小时', day: '天', week: '周' };
 
   /** 星期名（cron 用 mon..sun，界面显示用短名）。 */
-  const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
-  const DAY_LABEL = { mon: '周一', tue: '周二', wed: '周三', thu: '周四', fri: '周五', sat: '周六', sun: '周日' };
+  const DAYS: SchedDay[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  const DAY_LABEL: Record<SchedDay, string> = { mon: '周一', tue: '周二', wed: '周三', thu: '周四', fri: '周五', sat: '周六', sun: '周日' };
 
   /** `Intl` 认的时区名。取不到就退回 UTC —— 预览宁可差 8 小时，也不能抛异常。 */
-  function defaultTimezone() {
+  function defaultTimezone(): string {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     } catch {
@@ -55,8 +144,8 @@
   // 再用迭代把「该时区的墙上时间」换回 UTC 时刻。两次就收敛，夏令时也不会算错
   // （不存在的时刻会被规范到跳变之后，重复的时刻取第一次）。
 
-  const fmtCache = new Map();
-  function tzFmt(tz) {
+  const fmtCache = new Map<string, Intl.DateTimeFormat>();
+  function tzFmt(tz: string): Intl.DateTimeFormat {
     let f = fmtCache.get(tz);
     if (!f) {
       f = new Intl.DateTimeFormat('en-US', {
@@ -71,12 +160,12 @@
     return f;
   }
 
-  const WD = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  const WD: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
   /** UTC 毫秒 → 该时区的墙上时间各部分。 */
-  function tzParts(ms, tz) {
+  function tzParts(ms: number, tz: string): SchedTzParts {
     const parts = tzFmt(tz).formatToParts(new Date(ms));
-    const o = {};
+    const o: Record<string, string> = {};
     for (const p of parts) o[p.type] = p.value;
     return {
       y: +o.year, mo: +o.month, d: +o.day,
@@ -86,7 +175,7 @@
   }
 
   /** 该时区的墙上时间 → UTC 毫秒。 */
-  function tzToUtc(y, mo, d, h, mi, s, tz) {
+  function tzToUtc(y: number, mo: number, d: number, h: number, mi: number, s: number, tz: string): number {
     // 目标墙上时间先当成 UTC 值，再看「它在该时区实际是几点」，把差值补回去。
     // 注意方向：guess += (目标 - 实际)。写成 guess -= (实际 - guess) 会来回震荡不收敛。
     const target = Date.UTC(y, mo - 1, d, h || 0, mi || 0, s || 0);
@@ -102,24 +191,24 @@
   }
 
   /** 该时区里「今天」的日期部分。 */
-  function todayIn(tz, fromMs) {
+  function todayIn(tz: string, fromMs?: number): SchedDate {
     const p = tzParts(fromMs === undefined ? Date.now() : fromMs, tz);
     return { y: p.y, mo: p.mo, d: p.d };
   }
 
   /** 日期加减天（用 UTC 中午算，避开夏令时把某天变成 23/25 小时）。 */
-  function addDays(date, n) {
+  function addDays(date: SchedDate, n: number): SchedDate {
     const t = Date.UTC(date.y, date.mo - 1, date.d, 12) + n * 864e5;
     const dd = new Date(t);
     return { y: dd.getUTCFullYear(), mo: dd.getUTCMonth() + 1, d: dd.getUTCDate() };
   }
 
-  function daysInMonth(y, mo) {
+  function daysInMonth(y: number, mo: number): number {
     return new Date(Date.UTC(y, mo, 0)).getUTCDate();
   }
 
   /** ISO 周号（周一为一周之始），用来当 period_key。 */
-  function isoWeek(date) {
+  function isoWeek(date: SchedDate): { year: number; week: number } {
     const t = Date.UTC(date.y, date.mo - 1, date.d);
     const dd = new Date(t);
     const day = (dd.getUTCDay() + 6) % 7; // 0=周一
@@ -127,7 +216,7 @@
     const firstThu = new Date(Date.UTC(dd.getUTCFullYear(), 0, 4));
     const fday = (firstThu.getUTCDay() + 6) % 7;
     firstThu.setUTCDate(firstThu.getUTCDate() - fday + 3);
-    return { year: dd.getUTCFullYear(), week: 1 + Math.round((dd - firstThu) / 6048e5) };
+    return { year: dd.getUTCFullYear(), week: 1 + Math.round((dd.getTime() - firstThu.getTime()) / 6048e5) };
   }
 
   // ---------------------------------------------------------------- 哈希
@@ -135,7 +224,7 @@
   // FNV-1a 32 位：够均匀、无依赖、结果稳定（同一字符串在任何机器上都一样）。
   // **不是**加密哈希，也不该当加密用 —— 这里只需要「看起来随机且可复现」。
 
-  function hash32(str) {
+  function hash32(str: string): number {
     let h = 0x811c9dc5;
     const s = String(str);
     for (let i = 0; i < s.length; i++) {
@@ -146,19 +235,20 @@
   }
 
   /** 把 [0, range) 里的确定性伪随机值取出来。 */
-  function pick(range, seedStr) {
+  function pick(range: number, seedStr: string): number {
     if (!range || range <= 0) return 0;
     return hash32(seedStr) % range;
   }
 
   // ---------------------------------------------------------------- 小工具
 
-  function isObj(v) {
+  /** 收窄成「能按下标取值的对象」。normalize 的入口判据，之后一切字段访问都从这层来。 */
+  function isObj(v: unknown): v is Record<string, unknown> {
     return v !== null && typeof v === 'object' && !Array.isArray(v);
   }
 
   /** "HH:mm" → {h, mi}；非法返回 null。 */
-  function parseHM(s) {
+  function parseHM(s: unknown): SchedHM | null {
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(s || '').trim());
     if (!m) return null;
     const h = +m[1], mi = +m[2];
@@ -166,21 +256,26 @@
     return { h, mi };
   }
 
+  const DUR_MS: Record<string, number> = { ms: 1, s: 1000, m: 60e3, h: 3600e3, d: 864e5 };
+  /** `@every N<u>` 里哪些单位能无损变成结构化字段（秒/毫秒没有对应单位）。 */
+  const EVERY_UNIT: Record<string, SchedUnit | null> = { d: 'day', h: 'hour', m: 'minute', s: null, ms: null };
+
   /** "10m" / "90s" / "2h" → 毫秒；非法返回 null。 */
-  function parseDur(s) {
+  function parseDur(s: unknown): number | null {
     if (s === null || s === undefined || s === '') return null;
     if (typeof s === 'number') return s > 0 ? s : null;
     const m = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)$/i.exec(String(s).trim());
     if (!m) return null;
     const n = +m[1];
     const u = m[2].toLowerCase();
-    const k = { ms: 1, s: 1000, m: 60e3, h: 3600e3, d: 864e5 }[u];
+    const k = DUR_MS[u];
+    if (!k) return null;
     const v = Math.round(n * k);
     return v > 0 ? v : null;
   }
 
   /** 毫秒 → 最简洁的抖动写法（"10m" / "90s"）。 */
-  function durToStr(ms) {
+  function durToStr(ms: number): string | null {
     if (!ms || ms <= 0) return null;
     if (ms % 864e5 === 0) return ms / 864e5 + 'd';
     if (ms % 3600e3 === 0) return ms / 3600e3 + 'h';
@@ -188,7 +283,7 @@
     return Math.round(ms / 1000) + 's';
   }
 
-  function two(n) {
+  function two(n: number): string {
     return String(n).padStart(2, '0');
   }
 
@@ -201,9 +296,11 @@
    * 解析不了就原样保留 `{type:"expr", expr}` —— 归一是便利，不是义务，
    * 更不能因为「归不了」就拒绝执行。
    */
-  function normalize(json, opts) {
+  function normalize(json: unknown, opts?: { convertExpr?: boolean }): Sched {
     if (!isObj(json)) return { type: 'expr', expr: '', timezone: defaultTimezone() };
-    const tz = json.timezone || defaultTimezone();
+    // 入口这一层是**宽松**的：表单/接口/手改过的 JSON 什么都可能是。下面逐个字段
+    // 收拢成 Sched 的形状，出这一层之后就是检查过的类型了。
+    const tz = typeof json.timezone === 'string' && json.timezone ? json.timezone : defaultTimezone();
     // ⚠ 归一化是**显式动作**：只有直接调 normalize() 才把 `@every 3d` 变成 interval。
     //   渲染/预览/导出一律传 {convertExpr:false} —— 表达式类型不得被规范化逻辑改写
     //   （`@every 2h` 是「从现在起每 2 小时」，导成 `0 */2 * * *` 就成了「偶数整点」，
@@ -217,43 +314,44 @@
       if (ev) {
         const n = +ev[1];
         const u = ev[2].toLowerCase();
-        const unit = { d: 'day', h: 'hour', m: 'minute', s: null, ms: null }[u];
+        const unit = EVERY_UNIT[u] ?? null;
         // 只有「天/小时/分钟」有对应的结构化单位；秒和毫秒没有，保持 expr 原样
         if (unit && n >= 1) {
           return { type: 'interval', every: n, unit, anchor: null, jitter: null, timezone: tz };
         }
       }
-      return Object.assign({}, json, { expr: json.expr });
+      // 原样保留（含本模块不认识的字段）：断言出去，别在这里丢字段
+      return Object.assign({}, json, { expr: json.expr }) as unknown as Sched;
     }
 
     // 多计划：每条子计划各自规整；子计划没写 timezone 就继承外层的
     if (json.type === 'multi') {
-      const items = Array.isArray(json.items) ? json.items : [];
+      const items: unknown[] = Array.isArray(json.items) ? json.items : [];
       return Object.assign({}, json, {
         timezone: tz,
         items: items
           .filter(isObj)
           .filter((it) => it.type !== 'multi') // 不许嵌套：组合的组合没有意义，只会让预览更难读
           .map((it) => normalize(Object.assign({ timezone: tz }, it), opts)),
-      });
+      }) as unknown as Sched;
     }
 
     // 其余类型：只补 timezone、规整字段类型，不改语义
-    const out = Object.assign({}, json);
+    const out: Record<string, unknown> = Object.assign({}, json);
     out.timezone = tz;
     if (out.type === 'interval') {
       // ⚠ 只做类型收拢，**不钳制取值范围**：把 0 悄悄改成 1 会让 validate 永远
       //    看不到「间隔必须 ≥ 1」这条错，用户以为保存成功了，实际跑的是别的节奏。
       const ev = Number(out.every);
       out.every = Number.isFinite(ev) ? ev : 1;
-      if (!UNIT_MS[out.unit]) out.unit = 'minute';
+      if (!UNIT_MS[out.unit as SchedUnit]) out.unit = 'minute';
       if (out.anchor === undefined) out.anchor = null;
       if (out.jitter === undefined) out.jitter = null;
     } else if (out.type === 'daily') {
       if (out.jitter === undefined) out.jitter = null;
     } else if (out.type === 'weekly') {
       if (!Array.isArray(out.days)) out.days = [];
-      out.days = out.days.filter((d) => DAYS.indexOf(d) >= 0);
+      out.days = (out.days as unknown[]).filter((d) => DAYS.indexOf(d as SchedDay) >= 0);
       out.randomPick = !!out.randomPick;
       if (out.jitter === undefined) out.jitter = null;
     } else if (out.type === 'monthly') {
@@ -264,7 +362,7 @@
       const ct = Number(out.count);
       out.count = Number.isFinite(ct) ? ct : 1;
     }
-    return out;
+    return out as unknown as Sched;
   }
 
   // ---------------------------------------------------------------- 短句
@@ -274,7 +372,7 @@
    *
    * 模板见 docs/schedule.md 那张表，一字不差地对齐。
    */
-  function toSentence(json) {
+  function toSentence(json: unknown): string {
     const j = normalize(json, { convertExpr: false });
     const jt = j.jitter ? ' ± ' + j.jitter : '';
     switch (j.type) {
@@ -298,7 +396,7 @@
       }
       case 'window':
         return 'every ' + j.every + ' between ' + (j.between || [])[0] + ' and ' +
-          (j.between || [])[1] + ', ' + j.count + ' time' + (j.count > 1 ? 's' : '');
+          (j.between || [])[1] + ', ' + j.count + ' time' + ((j.count || 0) > 1 ? 's' : '');
       case 'once':
         return 'once at ' + j.at + jt;
       case 'expr':
@@ -324,7 +422,7 @@
 
   const MAX_SCAN_DAYS = 400; // 找 5 个时刻最多往后翻这么多天
 
-  function periodKeyOf(json, date) {
+  function periodKeyOf(json: Sched, date: SchedDate): string {
     // 间隔/窗口按天，weekly 按 ISO 周，monthly 按月
     if (json.type === 'weekly') {
       const w = isoWeek(date);
@@ -335,7 +433,7 @@
   }
 
   /** 基准时刻 ± jitter，且**不许跨出本周期**（钳到周期首尾之间）。 */
-  function jittered(baseMs, jitterMs, seedStr, periodStartMs, periodEndMs) {
+  function jittered(baseMs: number, jitterMs: number, seedStr: string, periodStartMs: number, periodEndMs: number): number {
     if (!jitterMs) return baseMs;
     // [0, 2*j] 映射到 [-j, +j]
     const delta = pick(jitterMs * 2 + 1, seedStr) - jitterMs;
@@ -345,23 +443,23 @@
     return t;
   }
 
-  function timeAt(date, hm, tz) {
+  function timeAt(date: SchedDate, hm: string | undefined, tz: string): number | null {
     const p = parseHM(hm);
     if (!p) return null;
     return tzToUtc(date.y, date.mo, date.d, p.h, p.mi, 0, tz);
   }
 
   /** 某天的周期边界（本地墙上 00:00 → 次日 00:00）。 */
-  function dayBounds(date, tz) {
+  function dayBounds(date: SchedDate, tz: string): { start: number; end: number } {
     const start = tzToUtc(date.y, date.mo, date.d, 0, 0, 0, tz);
     const next = addDays(date, 1);
     const end = tzToUtc(next.y, next.mo, next.d, 0, 0, 0, tz) - 1000;
     return { start, end };
   }
 
-  function nextRunsInterval(j, n, fromMs, taskId, out) {
-    const tz = j.timezone;
-    const step = UNIT_MS[j.unit] * j.every;
+  function nextRunsInterval(j: SchedInterval, n: number, fromMs: number, taskId: string, out: number[]): void {
+    const tz = j.timezone || defaultTimezone();
+    const step = (UNIT_MS[j.unit as SchedUnit] || 0) * (Number(j.every) || 0);
     if (!step) return;
     const anchor = j.anchor ? parseHM(j.anchor) : null;
     // 基准：给了锚点就从「今天的锚点」起算；没给就从「今天 00:00」起算
@@ -385,8 +483,8 @@
     }
   }
 
-  function nextRunsDaily(j, n, fromMs, taskId, out) {
-    const tz = j.timezone;
+  function nextRunsDaily(j: SchedDaily, n: number, fromMs: number, taskId: string, out: number[]): void {
+    const tz = j.timezone || defaultTimezone();
     const jMs = parseDur(j.jitter) || 0;
     let date = todayIn(tz, fromMs);
     for (let i = 0; i < MAX_SCAN_DAYS && out.length < n; i++) {
@@ -401,8 +499,8 @@
     }
   }
 
-  function nextRunsWeekly(j, n, fromMs, taskId, out) {
-    const tz = j.timezone;
+  function nextRunsWeekly(j: SchedWeekly, n: number, fromMs: number, taskId: string, out: number[]): void {
+    const tz = j.timezone || defaultTimezone();
     const jMs = parseDur(j.jitter) || 0;
     const want = (j.days || []).slice();
     if (!want.length) return;
@@ -434,8 +532,8 @@
     }
   }
 
-  function nextRunsMonthly(j, n, fromMs, taskId, out) {
-    const tz = j.timezone;
+  function nextRunsMonthly(j: SchedMonthly, n: number, fromMs: number, taskId: string, out: number[]): void {
+    const tz = j.timezone || defaultTimezone();
     const jMs = parseDur(j.jitter) || 0;
     let date = todayIn(tz, fromMs);
     date = { y: date.y, mo: date.mo, d: 1 };
@@ -468,8 +566,8 @@
     }
   }
 
-  function nextRunsWindow(j, n, fromMs, taskId, out) {
-    const tz = j.timezone;
+  function nextRunsWindow(j: SchedWindow, n: number, fromMs: number, taskId: string, out: number[]): void {
+    const tz = j.timezone || defaultTimezone();
     const between = j.between || [];
     const a = parseHM(between[0]);
     const b2 = parseHM(between[1]);
@@ -506,8 +604,8 @@
   }
 
   /** window + every:"week"：每周只在指定那一天展开一次。 */
-  function nextRunsWindowWeek(j, n, fromMs, taskId, out) {
-    const tz = j.timezone;
+  function nextRunsWindowWeek(j: SchedWindow, n: number, fromMs: number, taskId: string, out: number[]): void {
+    const tz = j.timezone || defaultTimezone();
     const between = j.between || [];
     const a = parseHM(between[0]);
     const b2 = parseHM(between[1]);
@@ -543,11 +641,11 @@
   // 月/周英文缩写，以及 `@every` / `@daily` 这族。解析不了就返回 null，
   // 由调用方显示「无法预览」——**不当成配置错误**。
 
-  const MONTH_NAMES = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
-  const DAY_NAMES = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+  const MONTH_NAMES: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  const DAY_NAMES: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
 
-  function parseField(text, min, max, names) {
-    const out = new Set();
+  function parseField(text: string, min: number, max: number, names?: Record<string, number>): Set<number> | null {
+    const out = new Set<number>();
     for (const rawPart of String(text).split(',')) {
       const part = rawPart.trim();
       if (!part) return null;
@@ -555,7 +653,7 @@
       const step = stepM ? +stepM[2] : 1;
       const body = stepM ? stepM[1] : part;
       if (step < 1) return null;
-      const val = (tok) => {
+      const val = (tok: string): number => {
         const t = String(tok).toLowerCase();
         if (names && names[t] !== undefined) return names[t];
         if (!/^\d+$/.test(t)) return NaN;
@@ -580,16 +678,16 @@
    * 解析成 `{ every }` 或 `{ sec, min, hour, dom, month, dow }`（每个都是 Set）。
    * 解析不了返回 null。
    */
-  function parseCron(expr) {
+  function parseCron(expr: unknown): CronSpec | null {
     const s = String(expr || '').trim();
     if (!s) return null;
     const low = s.toLowerCase();
     const everyM = /^@every\s+(\d+)\s*(ms|s|m|h|d)$/.exec(low);
     if (everyM) {
-      const k = { ms: 1, s: 1000, m: 60e3, h: 3600e3, d: 864e5 }[everyM[2]];
+      const k = DUR_MS[everyM[2]] || 0;
       return { every: +everyM[1] * k };
     }
-    const macros = {
+    const macros: Record<string, string> = {
       '@yearly': '0 0 1 1 *', '@annually': '0 0 1 1 *',
       '@monthly': '0 0 1 * *', '@weekly': '0 0 * * 0', '@daily': '0 0 * * *',
       '@midnight': '0 0 * * *', '@hourly': '0 * * * *',
@@ -606,12 +704,12 @@
     const month = parseField(f[4], 1, 12, MONTH_NAMES);
     const dowRaw = parseField(f[5], 0, 7, DAY_NAMES);
     if (!sec || !min || !hour || !dom || !month || !dowRaw) return null;
-    const dow = new Set();
+    const dow = new Set<number>();
     for (const v of dowRaw) dow.add(v === 7 ? 0 : v);
     return { sec, min, hour, dom, month, dow, domStar: f[3] === '*', dowStar: f[5] === '*' };
   }
 
-  function cronMatches(c, date, h, mi, s) {
+  function cronMatches(c: CronFields, date: SchedDate & { wd: number }, h: number, mi: number, s: number): boolean {
     if (!c.month.has(date.mo)) return false;
     if (!c.hour.has(h) || !c.min.has(mi) || !c.sec.has(s)) return false;
     const domOk = c.dom.has(date.d);
@@ -623,11 +721,11 @@
     return domOk || dowOk;
   }
 
-  function nextRunsCron(expr, n, fromMs, tz) {
+  function nextRunsCron(expr: unknown, n: number, fromMs: number, tz: string): number[] | null {
     const c = parseCron(expr);
     if (!c) return null;
-    if (c.every) {
-      const out = [];
+    if (isCronEvery(c)) {
+      const out: number[] = [];
       let t = fromMs + c.every;
       for (let i = 0; i < n; i++) {
         out.push(t);
@@ -635,7 +733,7 @@
       }
       return out;
     }
-    const out = [];
+    const out: number[] = [];
     // 按分钟走，命中再看秒：够快（最多几百次比较），也不用写花哨的跳表
     let cur = Math.floor(fromMs / 60e3) * 60e3;
     const limit = cur + MAX_SCAN_DAYS * 864e5;
@@ -669,7 +767,7 @@
    *        taskId 参与哈希的任务标识 —— **同一个任务算几次结果都一样**
    * @returns {{ok: boolean, runs: number[], jitterNote: string, reason?: string}}
    */
-  function nextRuns(json, n, opts) {
+  function nextRuns(json: unknown, n?: number, opts?: { from?: number; taskId?: string }): NextRunsResult {
     // 预览同样不改写 expr：表达式交给 cron 解析器原样算
     const j = normalize(json, { convertExpr: false });
     const count = Math.max(1, n || 5);
@@ -677,7 +775,7 @@
     const fromMs = typeof o.from === 'number' ? o.from : Date.now();
     const taskId = String(o.taskId || 'task');
     const tz = j.timezone || defaultTimezone();
-    const out = [];
+    const out: number[] = [];
 
     if (j.type === 'multi') {
       // 各条各自算，取并集。同一条时刻被两条同时命中只算一次（否则会连触两次）。
@@ -685,7 +783,7 @@
       if (!items.length) {
         return { ok: false, runs: [], jitterNote: '', reason: '还没有任何计划' };
       }
-      const all = [];
+      const all: number[] = [];
       let anyJitter = false;
       for (const it of items) {
         const r = nextRuns(it, count, o);
@@ -693,7 +791,7 @@
         if (r.jitterNote) anyJitter = true;
       }
       all.sort((x, y) => x - y);
-      const runs = [];
+      const runs: number[] = [];
       for (const t of all) {
         if (runs.length >= count) break;
         if (!runs.length || t !== runs[runs.length - 1]) runs.push(t);
@@ -711,7 +809,7 @@
       const bases = nextRunsCron(j.expr, count + 16, fromMs, tz);
       if (!bases) return { ok: false, runs: [], jitterNote: '', reason: '无法预览' };
       const jm = parseDur(j.jitter) || 0;
-      const runs = [];
+      const runs: number[] = [];
       for (let i = 0; i < bases.length && runs.length < count; i++) {
         let t = bases[i];
         if (jm) {
@@ -754,10 +852,10 @@
           break;
         }
         default:
-          return { ok: false, runs: [], jitterNote: '', reason: '未知的频率类型：' + j.type };
+          return { ok: false, runs: [], jitterNote: '', reason: '未知的频率类型：' + (j as Sched).type };
       }
     } catch (e) {
-      return { ok: false, runs: [], jitterNote: '', reason: String(e && e.message ? e.message : e) };
+      return { ok: false, runs: [], jitterNote: '', reason: e instanceof Error ? e.message : String(e) };
     }
 
     out.sort((a, b) => a - b);
@@ -765,7 +863,7 @@
   }
 
   /** "2026-12-01T09:00:00" 按**该时区**解释。 */
-  function parseOnce(at, tz) {
+  function parseOnce(at: unknown, tz: string): number | null {
     const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(String(at || '').trim());
     if (!m) return null;
     return tzToUtc(+m[1], +m[2], +m[3], +m[4], +m[5], +(m[6] || 0), tz);
@@ -779,11 +877,11 @@
    * 注意：**预览为空是最终保存校验**（优先级高于字段级校验），会阻止保存；
    * `type:"expr"` 的空预览不算错。
    */
-  function validate(json) {
+  function validate(json: unknown): SchedIssue[] {
     const j = normalize(json, { convertExpr: false });
-    const out = [];
-    const err = (field, message) => out.push({ level: 'error', field, message });
-    const warn = (field, message) => out.push({ level: 'warn', field, message });
+    const out: SchedIssue[] = [];
+    const err = (field: string, message: string) => out.push({ level: 'error', field, message });
+    const warn = (field: string, message: string) => out.push({ level: 'warn', field, message });
 
     if (TYPES.indexOf(j.type) < 0) {
       err('type', '未知的频率类型');
@@ -818,7 +916,7 @@
       const every = Number(j.every);
       if (!Number.isFinite(every) || every < 1) err('every', '间隔必须 ≥ 1');
       // 抖动不能超过一个完整周期
-      const period = UNIT_MS[j.unit] * every;
+      const period = (UNIT_MS[j.unit as SchedUnit] || 0) * every;
       const jMs = parseDur(j.jitter) || 0;
       if (jMs && period && jMs >= period) err('jitter', '抖动不能超过一个周期');
     }
@@ -849,13 +947,13 @@
   // **可选适配器，不是编译器核心**。只在对接「只认 cron」的外部程序时用。
   // 对应不上的必须显式失败 —— 绝不输出近似值冒充。
 
-  function exportCron(json) {
+  function exportCron(json: unknown): CronExport {
     const j = normalize(json, { convertExpr: false });
     const tz = j.timezone || defaultTimezone();
     const jMs = parseDur(j.jitter) || 0;
     const jitterSuffix = jMs ? ' ~' + durToStr(jMs) : '';
 
-    const no = (reason) => ({ ok: false, reason });
+    const no = (reason: string): CronExport => ({ ok: false, reason });
 
     if (j.type === 'expr') {
       // 直通类型本来就是表达式：原样交出去（不做任何改写）
@@ -867,7 +965,7 @@
     if (j.type === 'window') {
       return no('「窗口内随机」没有 cron 表达：cron 只能表达固定时刻，表达不了「一段区间里取 count 个点」');
     }
-    if (j.randomPick) {
+    if ('randomPick' in j && j.randomPick) {
       return no('「随机选择」没有 cron 表达：cron 的星期/日期字段是固定集合，无法表达「每周随机挑一天」');
     }
     if (j.type === 'monthly' && j.day === 'last') {
@@ -881,7 +979,7 @@
     }
     if (j.type === 'interval') {
       // 固定间隔：只有「每分钟/每小时/每天/每周」这种整除的才等价
-      const mins = (UNIT_MS[j.unit] * j.every) / 60e3;
+      const mins = ((UNIT_MS[j.unit as SchedUnit] || 0) * (Number(j.every) || 0)) / 60e3;
       if (mins % 1440 === 0) {
         const days = mins / 1440;
         if (days === 1) return { ok: true, cron: '0 0 * * *' + jitterSuffix, timezone: tz, exact: !jMs };
@@ -906,7 +1004,8 @@
       const hm = parseHM(j.at);
       if (!hm) return no('时间格式不对：' + j.at);
       const map = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
-      const nums = (j.days || []).map((d) => map[d]).filter((x) => x !== undefined);
+      const map2: Record<SchedDay, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+      const nums = (j.days || []).map((d) => map2[d]).filter((x) => x !== undefined);
       if (!nums.length) return no('没有选星期');
       return { ok: true, cron: hm.mi + ' ' + hm.h + ' * * ' + nums.join(',') + jitterSuffix, timezone: tz, exact: !jMs };
     }
@@ -917,19 +1016,19 @@
       if (!(d >= 1 && d <= 31)) return no('日期不对：' + j.day);
       return { ok: true, cron: hm.mi + ' ' + hm.h + ' ' + d + ' * *' + jitterSuffix, timezone: tz, exact: !jMs };
     }
-    return no('未知的频率类型：' + j.type);
+    return no('未知的频率类型：' + (j as Sched).type);
   }
 
   // ---------------------------------------------------------------- cron → JSON（可选便利）
   //
   // 只是省手：认得出来就填表单，认不出来就保持 expr 模式，**不提示用户改表单**。
 
-  function fromCron(expr) {
+  function fromCron(expr: unknown): FromCronResult {
     const s = String(expr || '').trim();
     if (!s) return { ok: false, warning: '表达式为空' };
     const c = parseCron(s);
     if (!c) return { ok: false, warning: '这条表达式本模块解析不了，保持「表达式」模式即可' };
-    if (c.every) {
+    if (isCronEvery(c)) {
       const mins = c.every / 60e3;
       const days = c.every / 864e5;
       if (Number.isInteger(days) && days >= 1) {
@@ -941,7 +1040,7 @@
       }
       return { ok: false, warning: '秒级间隔没有对应的结构化单位，保持「表达式」模式' };
     }
-    const one = (set) => set.size === 1;
+    const one = (set: Set<number>): boolean => set.size === 1;
     if (c.domStar && c.dowStar && one(c.hour) && one(c.min)) {
       const h = [...c.hour][0], mi = [...c.min][0];
       if (c.sec.size === 1 && [...c.sec][0] !== 0) {
@@ -951,7 +1050,7 @@
     }
     if (c.domStar && !c.dowStar && one(c.hour) && one(c.min)) {
       const h = [...c.hour][0], mi = [...c.min][0];
-      const names = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+      const names: SchedDay[] = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
       const days = [...c.dow].sort((a, b) => a - b).map((d) => names[d]);
       return { ok: true, json: { type: 'weekly', days, randomPick: false, at: two(h) + ':' + two(mi), jitter: null, timezone: defaultTimezone() } };
     }
@@ -965,7 +1064,7 @@
 
   // ---------------------------------------------------------------- 导出
 
-  global.PanelSchedule = {
+  const api: PanelScheduleApi = {
     TYPES, SUB_TYPES, DAYS, DAY_LABEL, UNIT_LABEL,
     defaultTimezone,
     normalize, toSentence, nextRuns, validate,
@@ -973,4 +1072,5 @@
     // 内部件也导出去，测试要用
     hash32, parseDur, durToStr, parseHM, tzParts, tzToUtc, isoWeek,
   };
-})(typeof window !== 'undefined' ? window : globalThis);
+  global.PanelSchedule = api;
+})(typeof window !== 'undefined' ? window : (globalThis as unknown as Window));
