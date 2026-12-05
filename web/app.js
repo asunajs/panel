@@ -4471,7 +4471,14 @@ function renderRuntimeFields() {
   if (selBox) {
     const obj = configObject();
     const cfgVal = obj ? cfgGet(obj, 'plugins.runtime') : undefined;
-    let cur = typeof cfgVal === 'string' && cfgVal.trim() ? cfgVal.trim().toLowerCase() : 'llrt';
+    // 当前值优先取**表单里的隐藏 input**：用户刚选完还没保存时它才是最新的。
+    // 只看配置的旧值会让「选完立刻重画回旧值」—— 界面表现就是「选择也无效」。
+    const rpPick = document.querySelector('input[data-cfg="plugins.runtime"]');
+    const rawCur =
+      (rpPick && rpPick.value && rpPick.value.trim()) ||
+      (typeof cfgVal === 'string' && cfgVal.trim()) ||
+      'llrt';
+    let cur = String(rawCur).toLowerCase();
     const customPath = (pathInput && pathInput.value.trim()) || (RUNTIME_PROBE.data && RUNTIME_PROBE.data.configured_bin) || '';
     // 配置里写了候选之外的名字（例如 deno）：当自定义显示，别把用户写的东西吃掉。
     if (!RUNTIME_FALLBACK.includes(cur)) cur = RUNTIME_CUSTOM;
@@ -4484,6 +4491,15 @@ function renderRuntimeFields() {
       // 未找到的置灰：选了也跑不起来。仍然列出来，是为了让用户看见「面板找过它、没找到」。
       disabled: !r.found,
     }));
+    // 当前值不在选项里（探测还没回来 / 手写了一个名字）：也要当成一项。
+    // 否则 makeDropdown 的 `|| opts[0]` 会回落到第一项，触发器显示的就不是用户选的那个。
+    if (cur !== RUNTIME_CUSTOM && !opts.some((o) => o.value === cur)) {
+      opts.unshift({
+        value: cur,
+        label: cur,
+        detail: RUNTIME_PROBE.loading ? '探测中…' : (RUNTIME_PROBE.error ? '探测失败' : ''),
+      });
+    }
     if (!opts.length) {
       // 探测没回来时至少留一个 llrt，否则下拉是空的、点开什么都没有
       opts.push({ value: 'llrt', label: 'llrt', detail: RUNTIME_PROBE.loading ? '探测中…' : (RUNTIME_PROBE.error || '') });

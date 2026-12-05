@@ -1652,6 +1652,18 @@ async function main() {
   check('下拉列出 llrt / node / bun 三个候选', ['llrt', 'node', 'bun'].every((n) => (rtMenu.names || []).includes(n)), JSON.stringify(rtMenu.names));
   check('选项里带运行时路径（不是只有名字）', (rtMenu.subs || []).some((s) => /^\//.test(s || '')), JSON.stringify(rtMenu.subs));
   check('下拉菜单够宽（路径放得下，不挤出边框）', Number(rtMenu.width) >= 300, String(rtMenu.width));
+  // 版本号必须和名字在**同一行**（第二行是路径）。两行 flex 用 align-items:center 时
+  // 版本会飘在两行中间，截图里就是「歪的」（2026-12-05 第二次反馈）。
+  const rtAlign = JSON.parse(await js("JSON.stringify((()=>{const li=document.querySelector('.dropdown-menu:not([hidden]) .dropdown-item'); if(!li) return {err:'no-item'}; const n=li.querySelector('span'); const d=li.querySelector('.detail'); const sub=li.querySelector('.sub'); if(!n||!d) return {err:'no-spans'}; const rn=n.getBoundingClientRect(), rd=d.getBoundingClientRect(), rs=sub?sub.getBoundingClientRect():null; return {nameTop:Math.round(rn.top), verTop:Math.round(rd.top), subTop:rs?Math.round(rs.top):null, overlap: !!(rs && rd.bottom > rs.top + 2)};})())"));
+  check('版本号和名字同一行（不在两行中间飘）', Math.abs(Number(rtAlign.verTop) - Number(rtAlign.nameTop)) <= 4, JSON.stringify(rtAlign));
+  check('路径单独占第二行（不和版本叠在一起）', rtAlign.subTop === null || Number(rtAlign.subTop) >= Number(rtAlign.nameTop) + 10, JSON.stringify(rtAlign));
+  // 选一项要**真的生效**：触发器文案变、表单值变（用户 2026-12-05：「选择也无效」）。
+  const pickBun = JSON.parse(await js("JSON.stringify((()=>{const m=document.querySelector('.dropdown-menu:not([hidden])'); if(!m) return {err:'no-menu'}; const it=[...m.querySelectorAll('.dropdown-item')].find(li=>li.dataset.value==='bun'); if(!it) return {err:'no-bun'}; it.click(); const box=document.querySelector('[data-runtime-select]'); const label=box?.querySelector('.dropdown-label')?.textContent||''; const hidden=document.querySelector('input[data-cfg=\"plugins.runtime\"]'); return {label, value: hidden?hidden.value:'(missing)'};})())"));
+  check('选 bun 后触发器显示 bun', pickBun.label === 'bun', JSON.stringify(pickBun));
+  check('选 bun 后表单值 = bun', pickBun.value === 'bun', JSON.stringify(pickBun));
+  // 改回去，别把实例的配置带歪
+  await js("(()=>{const h=document.querySelector('input[data-cfg=\"plugins.runtime\"]'); if(h){h.value='node'; h.dispatchEvent(new Event('change',{bubbles:true}));}})()");
+  await sleep(300);
   await js("document.body.click()");
   await sleep(300);
   await js("document.querySelector('[data-tab=data]').click()");

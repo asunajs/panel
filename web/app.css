@@ -920,8 +920,18 @@ html input[type="checkbox"]:not(.check-raw):disabled {
   flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; color: var(--dim); font-size: 11px; font-family: var(--mono);
 }
-.dropdown-item:has(.sub) { flex-wrap: wrap; row-gap: 1px; }
-/* 运行时下拉：选项里有路径，菜单要比触发器宽一点，不然一行放不下 */
+/* 带第二行（运行时路径）的选项：用两列网格，别用 flex-wrap。
+   flex-wrap 时 `sub` 的 flex-basis:100% 会把版本号挤到**第三行**（实测 detail.top 56、
+   名字 top 19）。网格能钉死：名字第一行左、版本第一行右、✓ 第一行最右、路径第二行整行。 */
+.dropdown-item:has(.sub) {
+  display: grid; align-items: baseline; column-gap: 8px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-auto-rows: min-content; row-gap: 1px;
+}
+.dropdown-item:has(.sub) > span:first-child { grid-column: 1; grid-row: 1; line-height: 1.5; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dropdown-item:has(.sub) .detail { grid-column: 2; grid-row: 1; margin-left: 0; line-height: 1.5; }
+.dropdown-item:has(.sub)[aria-selected="true"]::after { grid-column: 3; grid-row: 1; margin-left: 0; }
+.dropdown-item:has(.sub) .sub { grid-column: 1 / -1; grid-row: 2; line-height: 1.45; }
 .cfg-select .dropdown-menu { min-width: 340px; max-width: min(520px, 90vw); }
 .cfg-select .dropdown-btn { min-width: 140px; justify-content: space-between; }
 
