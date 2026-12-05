@@ -11,6 +11,7 @@
 //! 日志直接写 `logs` 表（与主进程同一份库、同一套 WAL 语义），运行记录由主进程先建
 //! （`runs` 里是 pending），这里只负责把它收尾。
 
+use std::io::Write;
 use std::path::PathBuf;
 
 use serde_json::Value as Json;
@@ -218,7 +219,9 @@ pub async fn web(args: &[String]) -> Result<i32, String> {
     match crate::engine::catch_panic(p.call_json(&handler, &evt, budget)).await {
         Ok(v) => {
             let line = serde_json::json!({"ok": true, "value": v.unwrap_or(Json::Null)});
-            println!("{line}");
+            // 协议行：管道那头可能已经关了（父进程超时），写失败就当没事，别 panic。
+            let mut out = std::io::stdout();
+            let _ = writeln!(out, "{line}");
             Ok(0)
         }
         Err(e) => emit_err(&log, &plugin, e),
@@ -227,7 +230,8 @@ pub async fn web(args: &[String]) -> Result<i32, String> {
 
 fn emit_err(log: &crate::log::LogHub, plugin: &str, e: String) -> Result<i32, String> {
     log.emit(plugin, None, crate::log::Level::Warn, format!("界面请求失败: {e}"));
-    println!("{}", serde_json::json!({"ok": false, "error": e}));
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "{}", serde_json::json!({"ok": false, "error": e}));
     // 退出码 0：错误已经写在 stdout 的 JSON 里，父进程按 ok:false 处理。
     // 非 0 只留给「连 JSON 都没吐出来」的崩溃。
     Ok(0)
@@ -331,6 +335,7 @@ pub async fn declare(args: &[String]) -> Result<i32, String> {
         "sidebar": sidebar,
         "jobs": jobs,
     });
-    println!("{out}");
+    let mut w = std::io::stdout();
+    let _ = writeln!(w, "{out}");
     Ok(0)
 }

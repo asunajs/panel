@@ -62,6 +62,27 @@ const TEST_CONSOLE: &str = r#"
 })();
 "#;
 
+/// 子进程里把 console 抢过来：写进面板日志，而不是进程 stdout。
+///
+/// 为什么必须抢：llrt 自带的 console 直写 stdout，而 `panel __web` / `__run` 的 stdout
+/// 是**协议通道**（父进程按行读 JSON）。插件一句 console.log 就会：
+/// ① 把响应行挤掉；② 父进程读完/超时关掉管道后，Rust 的 println 撞 EPIPE 直接 panic ——
+/// 2026-12-05 现场：「界面请求失败: 引擎 panic: failed printing to stdout: Broken pipe」。
+const PANEL_CONSOLE: &str = r#"
+(() => {
+  const fmt = (v) => {
+    if (typeof v === 'string') return v;
+    if (v instanceof Error) return v.stack || String(v);
+    try { return JSON.stringify(v); } catch { return String(v); }
+  };
+  const make = (level) => (...a) => __panel_console(level, a.map(fmt).join(' '));
+  globalThis.console = {
+    log: make('log'), info: make('info'), warn: make('warn'),
+    error: make('error'), debug: make('debug'), trace: make('trace'),
+  };
+})();
+"#;
+
 /// 一次试跑的结果。
 pub struct TestOutcome {
     /// console 输出（按顺序）。
@@ -551,6 +572,31 @@ impl Plugin {
                 // 不经过 hostapi 的 SSRF/限额。摘掉它，Request/Response 等纯数据类留着。
                 g.remove("fetch")?;
                 // 试跑：把 console 抢过来，输出回到调用方而不是进程 stdout。
+                if capture.is_none() {
+                    // 子进程：console 写进面板日志（见 PANEL_CONSOLE 的注释）。
+                    let log_c = handle.log.clone();
+                    let plugin_c = handle.plugin.clone();
+                    let inv_c = inv.clone();
+                    g.set(
+                        "__panel_console",
+                        Func::from(move |level: String, text: String| {
+                            let lv = match level.as_str() {
+                                "warn" => crate::log::Level::Warn,
+                                "error" => crate::log::Level::Error,
+                                "debug" | "trace" => crate::log::Level::Debug,
+                                _ => crate::log::Level::Info,
+                            };
+                            let rid = inv_c.run_id.load(std::sync::atomic::Ordering::SeqCst);
+                            log_c.emit(
+                                &plugin_c,
+                                if rid > 0 { Some(rid) } else { None },
+                                lv,
+                                text,
+                            );
+                        }),
+                    )?;
+                    ctx.eval_with_options::<Value, _>(PANEL_CONSOLE, EvalOptions::default())?;
+                }
                 if let Some(cap) = &capture {
                     let sink = cap.clone();
                     g.set(
