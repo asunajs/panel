@@ -979,7 +979,10 @@ curl -s http://127.0.0.1:<port>/api/plugins/files # 400 = 这个实例的插件�
 
 ## 前端 TypeScript：怎么加文件（第 226 轮）
 
-已迁 `schedule.ts` / `highlight.ts`；未迁 `app.js`（8000+ 行）、`ui.js`、`theme-boot.js`（必须阻塞在 head）。
+已迁 `schedule.ts` / `highlight.ts` / `ui.ts`（插件页控件套件）。
+`app.js` 已按区块切成五段（`app-base` / `-views` / `-panels` / `-settings` / `-misc`，
+切法见 `build.mjs`；拼回去与原文逐字节相同、产物与切分前逐字节相同），**尚未类型化**，
+下一轮从 `app-base` 开始。`theme-boot.js` 保持 JS（必须阻塞在 head）。
 
 迁一个文件改三处：① `git mv` 成 `.ts` 加类型，**不写 `import`/`export`**（经典脚本靠全局名字
 协作，`ui-check` 直接取 `showPlugin` 这些名字，进模块作用域就全断）；② `build.mjs` 按**基名**
