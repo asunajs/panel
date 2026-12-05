@@ -23,6 +23,11 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 /// 默认仓库（可用环境变量覆盖，给 fork / 内网镜像留口）。
+/// 仓库名（owner/repo）：拼 release 下载地址用。
+pub fn repo_for_url() -> String {
+    repo()
+}
+
 fn repo() -> String {
     std::env::var("PANEL_UPDATE_REPO")
         .ok()

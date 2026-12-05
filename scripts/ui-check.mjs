@@ -102,7 +102,7 @@ writeFileSync(
 );
 
 writeFileSync(path.join(plugins, 'seed.js'), [
-  "import host from 'panel:host';",
+  "import host from './panel-host.mjs';",
   // 侧栏一格：插件导航 ⇄ 主导航的切换要有真插件可点（回归那个
   // 「从插件页点仪表盘没反应」的坑），iframe 里是 404 无所谓 —— 断言只看视图切换。
   "await host.sidebar({ title: '种子', order: 99 });",
@@ -118,7 +118,7 @@ writeFileSync(path.join(plugins, 'seed.js'), [
 //   lonely              单独 → 并进「独立插件」，不带批量按钮
 for (const [name, extra] of [['seed-extra', '同前缀第二个'], ['lonely', '单个']]) {
   writeFileSync(path.join(plugins, name + '.js'), [
-    "import host from 'panel:host';",
+    "import host from './panel-host.mjs';",
     '// 只为分组断言存在：不注册任务、不挂界面（' + extra + '）',
     'void host;',
   ].join('\n'));
@@ -129,13 +129,13 @@ for (const [name, extra] of [['seed-extra', '同前缀第二个'], ['lonely', '�
 //   ② 一个 .bak（备份，可清）
 //   ③ 回收站里一项能恢复的（删除 → 恢复的往返要在真界面上验）
 writeFileSync(path.join(plugins, 'staleplug.js'), [
-  "import host from 'panel:host';",
+  "import host from './panel-host.mjs';",
   "// 旧拷贝：同名的 staleplug/ 目录才是现在该跑的那份",
   "void host;",
 ].join('\n'));
 mkdirSync(path.join(plugins, 'staleplug'), { recursive: true });
 writeFileSync(path.join(plugins, 'staleplug/staleplug.js'), [
-  "import host from 'panel:host';",
+  "import host from './panel-host.mjs';",
   "// 收拢形状的正式那份",
   "void host;",
 ].join('\n'));
@@ -145,7 +145,7 @@ mkdirSync(path.join(dir, 'trash'), { recursive: true });
 writeFileSync(path.join(dir, 'trash', '1795600000000-scripts-gone.sh'), '#!/bin/sh\n');
 
 // 声明式页面的种子：没有 .webui/、没注册 sidebar，界面全靠清单。
-writeFileSync(path.join(plugins, 'declared.js'), "import host from 'panel:host';\n\n// \u58f0\u660e\u5f0f\u9875\u9762\u7684\u79cd\u5b50\u63d2\u4ef6\uff08\u7b2c 191 \u8f6e\uff09\uff1a**\u6ca1\u6709 .webui/\u3001\u4e5f\u6ca1\u6ce8\u518c sidebar** \u2014\u2014\n// \u4fa7\u680f\u90a3\u4e00\u683c\u3001\u8868\u5355\u3001\u6309\u94ae\u3001\u6570\u636e\u5757\u5168\u90e8\u6765\u81ea declared.panel.json\u3002\n// \u6570\u636e\u53ea\u653e\u5185\u5b58\uff1a\u8fd9\u8f6e\u8981\u65ad\u7684\u662f\u300c\u9762\u677f\u80fd\u4e0d\u80fd\u6309\u58f0\u660e\u628a\u4ea4\u4e92\u8dd1\u8d77\u6765\u300d\uff0c\u4e0d\u662f\u5b58\u50a8\u3002\nlet accounts = [];\nlet polls = 0;\nconst IMG = { data_url: 'data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2220%22%3E%3C/svg%3E' };\n\nawait host.register_handler('send_code', async (evt) => {\n  if (!String((evt.body && evt.body.account) || '').trim()) return { ok: false, error: 'no account' };\n  return { ok: true, message: '\u9a8c\u8bc1\u7801\u5df2\u53d1\u9001\uff08\u79cd\u5b50\uff09', keep: { ticket: 'tk-1' }, cooldown_s: 3 };\n});\n\nawait host.register_handler('login', async (evt) => {\n  const bag = evt.bag || {};\n  if (!bag.ticket) return { ok: false, error: '\u5148\u53d1\u7801' };\n  if (!String((evt.body && evt.body.captcha) || '').trim()) {\n    return { ok: false, error: '\u8bf7\u8f93\u5165\u56fe\u5f62\u9a8c\u8bc1\u7801', image: IMG, keep: { ticket: 'tk-1' } };\n  }\n  if (!accounts.length) {\n    accounts = [\n      { name: 'seed-a', expire: '+30 \u5929', status: 'ok', note: '\u6b63\u5e38' },\n      { name: 'seed-b', expire: '+3 \u5929', status: 'warn', note: '\u5feb\u5230\u671f' },\n      { name: 'seed-c', expire: '\u5df2\u8fc7\u671f', status: 'err', note: '\u5931\u6548' },\n    ];\n  }\n  return { ok: true, message: '\u767b\u5f55\u6210\u529f bag=' + (bag.ticket ? 'yes' : 'no'), values: { code: '' } };\n});\n\nawait host.register_handler('qr_start', async () => ({\n  ok: true, message: '\u626b\u7801\u4e2d', image: IMG, keep: { t: Date.now() },\n  poll: { handler: 'qr_state', interval_ms: 500, timeout_ms: 6000 },\n}));\n\nawait host.register_handler('qr_state', async () => {\n  polls += 1;\n  if (polls >= 2) { polls = 0; return { done: true, ok: true, message: '\u626b\u7801\u6210\u529f\uff08\u79cd\u5b50\uff09' }; }\n  return { done: false };\n});\n\nawait host.register_handler('boom', async () => {\n  throw new Error('\u79cd\u5b50\u5931\u8d25\u6807\u8bb0');\n});\n\nawait host.register_handler('accounts', async () => accounts);\nawait host.register_handler('quota', async () => ({ \u8d26\u53f7\u6570: accounts.length, \u989d\u5ea6: '1 GB' }));\nawait host.register_handler('events', async () => [\n  { what: '\u4e8b\u4ef6\u4e00', when: '\u521a\u521a', detail: 'a' },\n  { what: '\u4e8b\u4ef6\u4e8c', when: '1 \u5206\u949f\u524d', detail: 'b' },\n  { what: '\u4e8b\u4ef6\u4e09', when: '\u6628\u5929', detail: 'c' },\n]);\nawait host.register_handler('big', async () => {\n  const rows = [];\n  for (let i = 1; i <= 300; i += 1) rows.push({ '#': i, name: 'row-' + i });\n  return rows;\n});\n");
+writeFileSync(path.join(plugins, 'declared.js'), "import host from './panel-host.mjs';\n\n// \u58f0\u660e\u5f0f\u9875\u9762\u7684\u79cd\u5b50\u63d2\u4ef6\uff08\u7b2c 191 \u8f6e\uff09\uff1a**\u6ca1\u6709 .webui/\u3001\u4e5f\u6ca1\u6ce8\u518c sidebar** \u2014\u2014\n// \u4fa7\u680f\u90a3\u4e00\u683c\u3001\u8868\u5355\u3001\u6309\u94ae\u3001\u6570\u636e\u5757\u5168\u90e8\u6765\u81ea declared.panel.json\u3002\n// \u6570\u636e\u53ea\u653e\u5185\u5b58\uff1a\u8fd9\u8f6e\u8981\u65ad\u7684\u662f\u300c\u9762\u677f\u80fd\u4e0d\u80fd\u6309\u58f0\u660e\u628a\u4ea4\u4e92\u8dd1\u8d77\u6765\u300d\uff0c\u4e0d\u662f\u5b58\u50a8\u3002\nlet accounts = [];\nlet polls = 0;\nconst IMG = { data_url: 'data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2220%22%3E%3C/svg%3E' };\n\nawait host.register_handler('send_code', async (evt) => {\n  if (!String((evt.body && evt.body.account) || '').trim()) return { ok: false, error: 'no account' };\n  return { ok: true, message: '\u9a8c\u8bc1\u7801\u5df2\u53d1\u9001\uff08\u79cd\u5b50\uff09', keep: { ticket: 'tk-1' }, cooldown_s: 3 };\n});\n\nawait host.register_handler('login', async (evt) => {\n  const bag = evt.bag || {};\n  if (!bag.ticket) return { ok: false, error: '\u5148\u53d1\u7801' };\n  if (!String((evt.body && evt.body.captcha) || '').trim()) {\n    return { ok: false, error: '\u8bf7\u8f93\u5165\u56fe\u5f62\u9a8c\u8bc1\u7801', image: IMG, keep: { ticket: 'tk-1' } };\n  }\n  if (!accounts.length) {\n    accounts = [\n      { name: 'seed-a', expire: '+30 \u5929', status: 'ok', note: '\u6b63\u5e38' },\n      { name: 'seed-b', expire: '+3 \u5929', status: 'warn', note: '\u5feb\u5230\u671f' },\n      { name: 'seed-c', expire: '\u5df2\u8fc7\u671f', status: 'err', note: '\u5931\u6548' },\n    ];\n  }\n  return { ok: true, message: '\u767b\u5f55\u6210\u529f bag=' + (bag.ticket ? 'yes' : 'no'), values: { code: '' } };\n});\n\nawait host.register_handler('qr_start', async () => ({\n  ok: true, message: '\u626b\u7801\u4e2d', image: IMG, keep: { t: Date.now() },\n  poll: { handler: 'qr_state', interval_ms: 500, timeout_ms: 6000 },\n}));\n\nawait host.register_handler('qr_state', async () => {\n  polls += 1;\n  if (polls >= 2) { polls = 0; return { done: true, ok: true, message: '\u626b\u7801\u6210\u529f\uff08\u79cd\u5b50\uff09' }; }\n  return { done: false };\n});\n\nawait host.register_handler('boom', async () => {\n  throw new Error('\u79cd\u5b50\u5931\u8d25\u6807\u8bb0');\n});\n\nawait host.register_handler('accounts', async () => accounts);\nawait host.register_handler('quota', async () => ({ \u8d26\u53f7\u6570: accounts.length, \u989d\u5ea6: '1 GB' }));\nawait host.register_handler('events', async () => [\n  { what: '\u4e8b\u4ef6\u4e00', when: '\u521a\u521a', detail: 'a' },\n  { what: '\u4e8b\u4ef6\u4e8c', when: '1 \u5206\u949f\u524d', detail: 'b' },\n  { what: '\u4e8b\u4ef6\u4e09', when: '\u6628\u5929', detail: 'c' },\n]);\nawait host.register_handler('big', async () => {\n  const rows = [];\n  for (let i = 1; i <= 300; i += 1) rows.push({ '#': i, name: 'row-' + i });\n  return rows;\n});\n");
 writeFileSync(path.join(plugins, 'declared.panel.json'), JSON.stringify({
   "title": "声明插件",
   "description": "ui-check 种子：面板按声明渲染",
@@ -304,6 +304,9 @@ async function main() {
       PANEL_SCRIPTS_DIR: scripts,
       PANEL_BIND: '127.0.0.1:' + PORT,
       PANEL_WEB_DIR: path.join(ROOT, 'web'),
+      // 面板本体不带引擎：界面检查跑在 node 上（这台机器有 node），
+      // 免得每次都要先装一份 panel-js 才能跑这 297 条。
+      PANEL_PLUGIN_RUNTIME: 'node',
     },
     stdio: 'ignore',
   });
@@ -1425,7 +1428,7 @@ async function main() {
   await js(
     '(()=>{const nl=String.fromCharCode(10),q=String.fromCharCode(39);' +
     'const dt=new DataTransfer();' +
-    "dt.items.add(new File(['import host from '+q+'panel:host'+q+';'+nl+'await host.register_handler('+q+'zz'+q+', async () => 2);'+nl], 'seed.js', {type:'text/javascript'}));" +
+    "dt.items.add(new File(['import host from '+q+'./panel-host.mjs'+q+';'+nl+'await host.register_handler('+q+'zz'+q+', async () => 2);'+nl], 'seed.js', {type:'text/javascript'}));" +
     "const i=document.getElementById('plugin-upload'); i.files=dt.files; i.dispatchEvent(new Event('change'));" +
     '})()',
   );
@@ -2327,7 +2330,8 @@ async function main() {
     "JSON.stringify((()=>{const o=document.getElementById('test-out');" +
     "return {lines:o.querySelectorAll('.test-line').length,text:(o.textContent||'').trim().slice(0,30)};})())"
   ));
-  check('设置页的「引擎试跑」能跑出输出', ran.lines >= 1, JSON.stringify(ran));
+  // 面板本体不带引擎时，试跑只能回一句「这一版不带 JS 引擎」—— 那也是正确行为。
+  check('设置页的「引擎试跑」能跑出输出（或说清没有引擎）', ran.lines >= 1 || /不带 JS 引擎|no_engine/.test(ran.text), JSON.stringify(ran));
   for (const theme of ['light', 'dark']) {
     await js("document.documentElement.setAttribute('data-theme','" + theme + "')");
     await sleep(200);

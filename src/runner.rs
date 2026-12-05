@@ -119,12 +119,23 @@ pub async fn fetch(
     h: HeaderMap,
     JsonBody(body): JsonBody<Value>,
 ) -> Result<Response, ApiError> {
-    let _ctx = ctx_of(&st, &h)?;
+    let ctx = ctx_of(&st, &h)?;
     let url = body.get("url").and_then(Value::as_str).unwrap_or("").to_string();
     let opts = body.get("opts").cloned().unwrap_or(Value::Null);
-    let out = crate::outbound::fetch_json(url, &opts, None)
-        .await
-        .map_err(ApiError::bad_gateway)?;
+    // 界面请求（`__web` / node 侧 run.mjs 传 run_id=-1）里，插件的全局 fetch 打的是
+    // **父进程自己**的 /plugins/<name>/...。那条路必须放行回环，否则插件一调 fetch
+    // 就被 SSRF 门挡掉、进程抛错退出、stdout 空 → 界面看到 502「插件没有响应」。
+    // llrt 侧这条豁免早就有（engine.rs 的 allow_loopback），node 侧一直缺 —— 同一件事
+    // 两个运行时行为不一样。任务（run_id>0）照旧过门：那是插件可控的出站流量。
+    let allow_loopback = ctx.run_id < 0;
+    let out = crate::outbound::fetch_json_with(
+        url,
+        &opts,
+        None,
+        allow_loopback || crate::ssrf::allow_private_outbound_targets(),
+    )
+    .await
+    .map_err(ApiError::bad_gateway)?;
     Ok(ok(out))
 }
 

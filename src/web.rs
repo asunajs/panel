@@ -705,6 +705,7 @@ pub fn router(st: AppState) -> Router {
         .route("/api/tasks/{plugin}/{name}", axum::routing::delete(task_delete))
         .route("/api/tasks/{plugin}/{name}/restore", post(task_restore))
         .route("/api/runtime/probe", get(api_runtime_probe))
+        .route("/api/runtime/install", post(api_runtime_install))
         .route("/api/fs/list", get(api_fs_list))
         .route("/api/fs/roots", get(api_fs_roots))
         .route("/api/alerts", get(api_alerts))
@@ -2181,9 +2182,10 @@ async fn plugin_reinstall(
     h: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     guard_write(&h)?;
-    let source = read_source(&st.plugins_dir, &name).await?;
-    st.sched.unload(&name);
-    match st.sched.load_adopt(&name, source, true).await {
+    // 源码内容只用来确认「文件在、读得到」；真正的加载在子进程里（declare）。
+    let _source = read_source(&st.plugins_dir, &name).await?;
+
+    match declare_plugin(&st, &name, true).await {
         Ok(()) => {
             if let Ok(mut g) = st.load_errors.lock() {
                 g.remove(&name);
@@ -2203,7 +2205,8 @@ async fn plugin_reload(
 ) -> Result<Json<Value>, ApiError> {
     guard_write(&h)?;
     gate_versions(&st, &name).await?;
-    let source = read_source(&st.plugins_dir, &name).await?;
+    // 源码内容只用来确认「文件在、读得到」；真正的加载在子进程里（declare）。
+    let _source = read_source(&st.plugins_dir, &name).await?;
     // 磁盘上的文件可能被编辑器改坏了。先把「上一次能跑的源码」拿到手，
     // 装不回去就把这份装回去 —— 否则点一次「重载」会把能跑的插件变成消失。
     let prev = st.sched.last_good_source(&name).await;
@@ -2212,7 +2215,7 @@ async fn plugin_reload(
     // 「重载」一般不采纳插件的 cron 建议（用户的计划说了算）。但**从没装过的插件**例外：
     // 那一下等于安装，不采纳的话它注册的任务永远停在「待采纳」，刚上传的插件等于不跑。
     let fresh = !crate::db::plugin_surfaces(&st.db).await.contains_key(&name);
-    match st.sched.load_adopt(&name, source, fresh).await {
+    match declare_plugin(&st, &name, fresh).await {
         Ok(()) => {
             if let Ok(mut g) = st.load_errors.lock() {
                 g.remove(&name);
@@ -2321,14 +2324,14 @@ async fn reload_saved(st: &AppState, saved: &crate::upload::Saved) -> ReloadOutc
                 continue;
             }
         }
-        let Ok(source) = read_source(&st.plugins_dir, &stem).await else { continue };
-        st.sched.unload(&stem);
+        let Ok(_source) = read_source(&st.plugins_dir, &stem).await else { continue };
+
         // 没装过的名字 = 静默安装（API 直接上传，不走界面）：采纳它的 cron 建议。
         // 覆盖已有插件 = 更新：只更新建议，不动用户改过的计划。
         let fresh = !crate::db::plugin_surfaces(&st.db)
             .await
             .contains_key(&stem);
-        match st.sched.load_adopt(&stem, source, fresh).await {
+        match declare_plugin(&st, &stem, fresh).await {
             Ok(()) => reloaded.push(stem),
             Err(e) => {
                 st.log.emit("panel", None, crate::log::Level::Error, format!("插件 {stem} 加载失败：{e}"));
@@ -2819,11 +2822,11 @@ async fn plugin_enable(
 ) -> Result<Json<Value>, ApiError> {
     guard_write(&h)?;
     gate_versions(&st, &name).await?;
-    let source = read_source(&st.plugins_dir, &name).await?;
+    // 源码内容只用来确认「文件在、读得到」；真正的加载在子进程里（declare）。
+    let _source = read_source(&st.plugins_dir, &name).await?;
     // 顺序：**先加载成功再落库**。反过来的话加载失败时库里已经写着「启用」，
     // 界面和现实就对不上（下次启动还会再试一次、再失败一次）。
-    st.sched.unload(&name);
-    match st.sched.load(&name, source).await {
+    match declare_plugin(&st, &name, true).await {
         Ok(()) => {
             crate::db::set_plugin_enabled(&st.db, &name, true)
                 .await
@@ -3142,6 +3145,19 @@ pub(crate) async fn sched_ready(st: &AppState, plugin: &str) -> Result<(), ApiEr
         .map_err(|e| bad(format!("读不到插件 {plugin}：{e}")))?
         .map_err(|e| bad(format!("读不到插件 {plugin}：{e}")))?;
     Ok(())
+}
+
+
+/// 让某个插件「重新声明一次」：起 declare 子进程 → 把注册交给调度器。
+///
+/// 面板本体不带引擎之后，重载/启用/新建都不再有「加载进内存」这回事：
+/// 插件平时不在面板里，运行和界面都是临时子进程。所以这三个动作统一成「再声明一遍」。
+async fn declare_plugin(st: &AppState, name: &str, adopt: bool) -> Result<(), String> {
+    let cfg: Value = serde_json::from_str(&st.config.snapshot()).unwrap_or(Value::Null);
+    let runtime = crate::config::runtime_for(name, &cfg);
+    let v = crate::runner::declare(&st.data_dir, &st.plugins_dir, name, &runtime).await?;
+    let regs = crate::runner::regs_of(name, &v);
+    st.sched.declare(name, regs, adopt).await.map(|_| ())
 }
 
 async fn task_run(
@@ -4711,9 +4727,8 @@ async fn plugin_call_handler(
     });
     // 插件抛错的原文要**直接给用户看**（这是声明式页面的全部意义：登录失败了要看见
     // "验证码不对"，而不是"插件没有响应"）。所以这里不用 bad_gateway 那句通用文案。
-    let out = st
-        .sched
-        .web_call(&name, &handler, evt, WEBUI_BUDGET_MS)
+    // 走子进程（和 /plugins/<n>/api/... 同一条路）：面板本体不带引擎，插件不在面板进程里。
+    let out = call_plugin_web(&st, &name, &handler, evt, WEBUI_BUDGET_MS)
         .await
         .map_err(|e| {
             ApiError::new(
@@ -4722,7 +4737,7 @@ async fn plugin_call_handler(
                 format!("插件报错：{}", e.trim_start_matches("Error: ")),
             )
         })?;
-    let value = out.unwrap_or(Value::Null);
+    let value = out;
     let size = value.to_string().len();
     if size > PANEL_CALL_MAX_RESPONSE {
         return Err(ApiError::bad_gateway(format!(
@@ -4841,9 +4856,9 @@ async fn plugin_config_put(
     }
     // 重载：配置是加载期读的，不重载就要等下次。失败要说出来，不能吞。
     // 重载 = 先卸载再按磁盘上的源码装回去（和 /reload 同一条路）。
-    let source = read_source(&st.plugins_dir, &name).await?;
-    st.sched.unload(&name);
-    let reloaded = st.sched.load(&name, source).await.err();
+    // 源码内容只用来确认「文件在、读得到」；真正的加载在子进程里（declare）。
+    let _source = read_source(&st.plugins_dir, &name).await?;
+    let reloaded = declare_plugin(&st, &name, false).await.err();
     st.log.emit(
         "panel",
         None,
@@ -5861,13 +5876,35 @@ async fn call_plugin_web(
             .await
             .map(|v| v.unwrap_or(serde_json::Value::Null));
     }
-    let bin = std::env::current_exe().map_err(|e| format!("找不到自己的可执行文件: {e}"))?;
-    let mut cmd = tokio::process::Command::new(bin);
-    cmd.arg("__web")
-        .arg(name)
-        .arg(handler)
-        .arg(budget_ms.to_string())
-        .env("PANEL_DATA_DIR", &st.data_dir)
+    // ⚠ 这里**不能**用 current_exe()：面板本体（`panel`）不带 JS 引擎，
+    // 起它跑 `__web` 只会往 stderr 吐一句「这一版 panel 不带 JS 引擎」然后退出，
+    // stdout 空 → 父进程解析成 EOF → 界面上看到 502「插件没有响应」。
+    // 必须和 `__run` 一样按插件的运行时解析：llrt 走外置 `<data>/runtime/llrt`，
+    // node/bun 走 `plugins.runtime_bin`。
+    let cfg = crate::config::load(&st.data_dir).unwrap_or(serde_json::Value::Null);
+    let runtime = crate::config::runtime_for(name, &cfg);
+    let bin = if runtime == crate::config::RUNTIME_LLRT {
+        std::path::PathBuf::from(crate::config::runtime_path(&cfg, &runtime, None))
+    } else {
+        std::path::PathBuf::from(crate::config::runtime_bin(&cfg, &runtime))
+    };
+    let mut cmd = tokio::process::Command::new(&bin);
+    // node/bun 没有 `__web` 子命令：run.mjs 本来就能跑任意 handler，
+    // run_id 传 -1 就表示「这不是一次运行」（和 llrt 侧 __web 的约定一致）。
+    // 预算由面板这层的 timeout 兜着，脚本侧不需要单独参数。
+    if runtime == crate::config::RUNTIME_LLRT {
+        cmd.args(["__web", name, handler, &budget_ms.to_string()]);
+    } else {
+        let dir = crate::runner::materialize(&st.data_dir)
+            .map_err(|e| format!("准备运行时不成功: {e}"))?;
+        cmd.arg(dir.join("run.mjs"))
+            .arg(name)
+            .arg(handler)
+            .arg("-1")
+            .arg(evt.to_string())
+            .arg("web");
+    }
+    cmd.env("PANEL_DATA_DIR", &st.data_dir)
         .env("PANEL_PLUGINS_DIR", &st.plugins_dir)
         // 插件里的全局 fetch 打的是**面板自己**（/plugins/<name>/...）：地址必须和被派发
         // 的子进程一致（端口可能不是默认 8787），令牌只对这次界面请求有效。
@@ -5879,7 +5916,11 @@ async fn call_plugin_web(
         .env("PANEL_RUN_TOKEN", crate::runner::global().issue(name, -1))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
+        // stderr **必须接住**：以前是 Stdio::null()，于是子进程崩溃时界面上只有
+        // 一句「插件没有响应 / 没返回合法 JSON（EOF）」，真实原因（哪一行、什么错）
+        // 被直接丢掉 —— 这个 bug 查了很久就是因为这个。现在收集起来，解析失败时
+        // 把它塞进错误文案，界面上一眼能看到。
+        .stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("起界面进程失败: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         use tokio::io::AsyncWriteExt;
@@ -5895,8 +5936,19 @@ async fn call_plugin_web(
     .map_err(|e| format!("等界面进程失败: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let line = text.lines().last().unwrap_or("");
-    let v: serde_json::Value = serde_json::from_str(line)
-        .map_err(|e| format!("插件 {name} 的界面进程没返回合法 JSON（{e}）：{line}"))?;
+    let v: serde_json::Value = serde_json::from_str(line).map_err(|e| {
+        // 把子进程自己的话带出去：EOF 那种空 stdout 十有八九是插件在加载期就抛了，
+        // 真正的原因只在 stderr 里。
+        let err = String::from_utf8_lossy(&out.stderr);
+        let tail: String = err.trim().chars().rev().take(600).collect::<Vec<_>>()
+            .into_iter().rev().collect();
+        let tail = tail.trim();
+        if tail.is_empty() {
+            format!("插件 {name} 的界面进程没返回合法 JSON（{e}）：{line}")
+        } else {
+            format!("插件 {name} 的界面进程没返回合法 JSON（{e}）；它自己的报错：{tail}")
+        }
+    })?;
     if v.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
         Ok(v.get("value").cloned().unwrap_or(serde_json::Value::Null))
     } else {
@@ -7149,6 +7201,40 @@ fn probe_value(cfg: &Value) -> Value {
         "configured_bin": explicit_runtime_bin(cfg),
         "panel": crate::panelversion::current(),
     })
+}
+
+
+/// POST /api/runtime/install：下载并安装外置 llrt 运行时（设置页那个「下载」按钮）。
+///
+/// 为什么是写接口：它落一个可执行文件到 <data>/runtime/ —— 和安装插件同级，
+/// 所以和安装插件一样要写权限。
+async fn api_runtime_install(
+    State(st): State<AppState>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    guard_write(&h)?;
+    let data = st.data_dir.clone();
+    let got = tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        crate::runtime_install::install(&data, None),
+    )
+    .await
+    .map_err(|_| bad("下载超时（5 分钟没下完）：网络太慢，或被墙；可以配 net.github_mirrors 后重试".to_string()))?
+    .map_err(bad)?;
+    // 探测缓存（30 秒）要作废：否则界面还显示「面板自带（过渡）」。
+    if let Ok(mut g) = probe_cache().lock() {
+        *g = None;
+    }
+    st.log.emit(
+        "panel",
+        None,
+        crate::log::Level::Info,
+        format!(
+            "llrt 运行时已安装：{}",
+            got.get("path").and_then(Value::as_str).unwrap_or("-")
+        ),
+    );
+    Ok(Json(json!({ "ok": true, "value": got })))
 }
 
 /// GET /api/runtime/probe：候选运行时 + 版本（30 秒缓存）。

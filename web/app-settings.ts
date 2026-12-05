@@ -1212,6 +1212,34 @@ function renderRuntimeFields() {
     pathInput.placeholder = '留空 = 自动找';
     if (curName !== 'llrt' && pathInput.value.trim()) RUNTIME_PATH_MEMO[curName] = pathInput.value.trim();
   }
+
+  // 「下载运行时」：llrt 是**外置产物**，没装的时候这里给一条路（不用命令行拷文件）。
+  // 只在当前选 llrt、且探测说「没有外置那份」时出现。
+  const oldBtn = document.querySelector('[data-runtime-install]');
+  if (oldBtn) oldBtn.remove();
+  const list2 = (RUNTIME_PROBE.data && (RUNTIME_PROBE.data as any).runtimes) || [];
+  const llrtInfo = list2.find((x: any) => x.name === 'llrt');
+  const needInstall = !!llrtInfo && !String(llrtInfo.note || '').includes('外置');
+  if (verdict && pathInput && currentRuntimeName() === 'llrt' && needInstall) {
+    const btn = el('button', 'btn btn-sm', '下载 llrt 运行时');
+    btn.type = 'button';
+    btn.dataset.runtimeInstall = '1';
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = '下载中…';
+      try {
+        await api('/api/runtime/install', { method: 'POST', body: {} });
+        notify('llrt 运行时已装好');
+        await loadRuntimeProbe();
+        renderRuntimeFields();
+      } catch (e) {
+        notify(e instanceof Unauthorized ? '需要令牌' : ((e as Error).message || '下载失败'), 'warn');
+        btn.disabled = false;
+        btn.textContent = '下载 llrt 运行时';
+      }
+    });
+    verdict.after(btn);
+  }
   if (verdict) {
     const bin = pathInput ? pathInput.value.trim() : '';
     const line = runtimeVerdictLine(runtimeByBin(bin), bin);

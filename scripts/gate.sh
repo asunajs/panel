@@ -68,6 +68,9 @@ run "check-cron-owner"  bash scripts/check-cron-owner.sh
 run "check-task-delete" bash scripts/check-task-delete.sh
 run "check-token-change" bash scripts/check-token-change.sh
 run "check-plugin-boundary" bash scripts/check-plugin-boundary.sh
+# 插件界面请求那条链（0.10.0 起是子进程）：单测走的是进程内分支，真实 spawn 没人测，
+# 于是连着藏了三个 bug，界面上只表现为一句「插件没有响应」。
+run "check-web-bridge"  bash scripts/check-web-bridge.sh
 run "check-single-instance" bash scripts/check-single-instance.sh
 run "check-child-run"  bash scripts/check-child-run.sh
 
