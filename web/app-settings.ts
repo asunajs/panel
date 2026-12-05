@@ -48,7 +48,7 @@ function renderScripts() {
   if (!body) return;
   const q = state.q.scripts || "";
   const rows = state.scripts.filter((s) => matches(s.name, q) || matches(s.task || s.name, q) || matches(s.cron, q));
-  $("scripts-count").textContent = state.scripts.length;
+  $("scripts-count").textContent = String(state.scripts.length);
   clear(body);
   if (!state.scripts.length) {
     body.append(rowMessage("还没有脚本", 6, "点「上传」放一个第三方脚本（js/ts/py/sh/php/二进制…），或「新建脚本」写一个；排程在「计划」里填"));
@@ -63,7 +63,7 @@ function renderScripts() {
     tr.append(td("任务名", "strong", s.task || s.name));
     tr.append(td("文件", "mono dim", s.name));
     tr.append(td("运行时", "mono", s.runtime || "node"));
-    tr.append(td("计划", "mono", cronLabel(s.cron) || "手动"));
+    tr.append(td("计划", "mono", cronLabel(s.cron || "") || "手动"));
     tr.append(td("预算", "num", humanMs(s.budget_ms)));
     const lastCell = td("上次运行");
     if (!s.last_run) {
@@ -83,19 +83,19 @@ function renderScripts() {
     else st.append(pill("pill-warn", "已暂停"));
     tr.append(st);
     tr.append(actionsCell([
-      ["运行", () => runScript(s.name), false],
-      ["编辑", () => openScript(s.name), false],
-      ["删除", () => deleteScript(s.name), true],
+      ["运行", () => runScript(s.name)],
+      ["编辑", () => openScript(s.name)],
+      ["删除", () => deleteScript(s.name), "btn-danger"],
     ]));
     tr.addEventListener("click", (ev) => {
-      if (ev.target.closest("button")) return;
+      if (ev.target instanceof Element && ev.target.closest('button')) return;
       openScript(s.name);
     });
     body.append(tr);
   }
 }
 
-async function openScript(name) {
+async function openScript(name: string) {
   state.drawerKind = "script";
   state.drawerScript = name;
   const body = openDrawer("脚本 " + name, true);
@@ -115,7 +115,7 @@ async function openScript(name) {
     ]));
     body.append(el("p", "settings-note", "脚本是一次外部进程（runtime 见上）：面板只保管、定时、收 stdout/stderr 和退出码，没有 host-api。stdout 进日志 info，stderr 标 error，都带这次 run；退出码非 0 = 失败。"));
     const ops = el("div", "actions");
-    const mk = (label, fn, danger) => {
+    const mk = (label: string, fn: () => void, danger?: boolean) => {
       const b = el("button", "btn btn-sm" + (danger ? " btn-danger" : ""), label);
       b.type = "button";
       b.addEventListener("click", fn);
@@ -129,11 +129,11 @@ async function openScript(name) {
     body.append(ops);
   } catch (e) {
     clear(body);
-    body.append(el("p", "muted", e instanceof Unauthorized ? "需要令牌" : (e.message || "读取失败")));
+    body.append(el("p", "muted", e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "读取失败")));
   }
 }
 
-async function openScriptSource(name) {
+async function openScriptSource(name: string) {
   state.drawerKind = "script";
   state.drawerScript = name;
   $("script-bar").classList.remove("hidden");
@@ -155,50 +155,50 @@ async function openScriptSource(name) {
     const lang = { js: "js", mjs: "js", cjs: "js", ts: "js", mts: "js", cts: "js", py: "python", sh: "bash", bash: "bash", php: "php" }[
       (name.split(".").pop() || "").toLowerCase()
     ] || "js";
-    const hl = window.PanelHL ? window.PanelHL.attach($("src-text"), { lang }) : null;
-    $("src-save").disabled = false;
-    $("src-text").disabled = false;
+    const hl = window.PanelHL ? window.PanelHL.attach($("src-text") as HTMLTextAreaElement, { lang }) : null;
+    ($("src-save") as HTMLButtonElement).disabled = false;
+    ($("src-text") as HTMLTextAreaElement).disabled = false;
     if (d.binary) {
       // 二进制：编辑器里显示不了也不该显示（乱码无意义）—— 给一句「重新上传替换」
       if (hl) hl.setValue("");
-      $("src-text").value = "";
-      $("src-text").disabled = true;
-      $("src-save").disabled = true;
-      $("script-cron").value = d.cron || "";
-      $("script-budget").value = String(Math.round((d.budget_ms || defaultBudgetMs()) / 1000));
-      $("script-enabled").checked = !!d.enabled;
+      ($("src-text") as HTMLInputElement).value = "";
+      ($("src-text") as HTMLButtonElement).disabled = true;
+      ($("src-save") as HTMLButtonElement).disabled = true;
+      ($("script-cron") as HTMLInputElement).value = d.cron || "";
+      ($("script-budget") as HTMLInputElement).value = String(Math.round((d.budget_ms || defaultBudgetMs()) / 1000));
+      ($("script-enabled") as HTMLInputElement).checked = !!d.enabled;
       $("src-meta").textContent = d.path + " · " + humanBytes(d.bytes) + " · 二进制文件";
       srcError("这是二进制文件，不能在编辑器里改文本 —— 重新上传同名文件替换（cron / 运行时照常可改）");
       return;
     }
     if (hl) hl.setValue(d.source);
-    else $("src-text").value = d.source;
-    $("script-title").value = d.title || "";
-    $("script-cron").value = d.cron || "";
-    $("script-budget").value = String(Math.round((d.budget_ms || defaultBudgetMs()) / 1000));
-    $("script-enabled").checked = !!d.enabled;
+    else ($("src-text") as HTMLInputElement).value = d.source;
+    ($("script-title") as HTMLInputElement).value = d.title || "";
+    ($("script-cron") as HTMLInputElement).value = d.cron || "";
+    ($("script-budget") as HTMLInputElement).value = String(Math.round((d.budget_ms || defaultBudgetMs()) / 1000));
+    ($("script-enabled") as HTMLInputElement).checked = !!d.enabled;
     $("src-meta").textContent = d.path + " · " + humanBytes(d.bytes);
   } catch (e) {
-    srcError(e instanceof Unauthorized ? "需要令牌" : (e.message || "读取失败"));
+    srcError(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "读取失败"));
   }
 }
 
 async function saveScriptSource() {
   const name = state.drawerScript;
   if (!name) return;
-  const btn = $("src-save");
+  const btn = $("src-save") as HTMLButtonElement;
   btn.disabled = true;
-  const seconds = Number($("script-budget").value || 0);
+  const seconds = Number(($("script-budget") as HTMLInputElement).value || 0);
   try {
     const d = await api("/api/scripts/" + encodeURIComponent(name), {
       method: "PUT",
       body: {
-        source: $("src-text").value,
+        source: ($("src-text") as HTMLInputElement).value,
         runtime: drawerScriptRuntime,
-        title: $("script-title").value.trim(),
-        cron: $("script-cron").value.trim(),
+        title: ($("script-title") as HTMLInputElement).value.trim(),
+        cron: ($("script-cron") as HTMLInputElement).value.trim(),
         budget_ms: Math.max(1, Math.round(seconds)) * 1000,
-        enabled: $("script-enabled").checked,
+        enabled: ($("script-enabled") as HTMLInputElement).checked,
       },
     });
     $("src-error").classList.add("hidden");
@@ -207,24 +207,24 @@ async function saveScriptSource() {
     await loadScripts();
     renderScripts();
   } catch (e) {
-    srcError(e instanceof Unauthorized ? "需要令牌" : (e.message || "保存失败"));
+    srcError(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "保存失败"));
   } finally {
     btn.disabled = false;
   }
 }
 
-async function runScript(name) {
+async function runScript(name: string) {
   try {
     const d = await api("/api/scripts/" + encodeURIComponent(name) + "/run", { method: "POST" });
     notify("已触发 " + name + "（run #" + d.run_id + "）", "ok");
     await loadScripts();
     renderScripts();
   } catch (e) {
-    notify(e instanceof Unauthorized ? "需要令牌" : (e.message || "运行失败"), 'err');
+    notify(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "运行失败"), 'err');
   }
 }
 
-async function deleteScript(name) {
+async function deleteScript(name: string) {
   const ok = await askConfirm(
     "删除脚本「" + name + "」？文件会移到数据目录的 trash（还能找回）。",
     "删除",
@@ -237,12 +237,12 @@ async function deleteScript(name) {
     await loadScripts();
     renderScripts();
   } catch (e) {
-    notify(e instanceof Unauthorized ? "需要令牌" : (e.message || "删除失败"), 'err');
+    notify(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "删除失败"), 'err');
   }
 }
 
 // 名字里的扩展名 → 运行时推断（与面板 infer_runtime 同一张表）。
-function inferScriptRuntime(name) {
+function inferScriptRuntime(name: string) {
   const ext = (name.split(".").pop() || "").toLowerCase();
   if (["js", "mjs", "cjs", "ts", "mts", "cts"].includes(ext)) return "node";
   if (ext === "py") return "python3";
@@ -252,19 +252,19 @@ function inferScriptRuntime(name) {
 }
 
 let newScriptTouched = false;
-let newScriptDropdownPicker = null;
+let newScriptDropdownPicker: ((rt: string) => void) | null = null;
 
 function openNewScript() {
   $("new-script").classList.remove("hidden");
   $("new-script-hint").classList.add("hidden");
-  $("new-script-name").value = "";
+  ($("new-script-name") as HTMLInputElement).value = "";
   newScriptRuntime = defaultScriptRuntime();
   newScriptTouched = false;
   $("new-script-custom").classList.add("hidden");
-  $("new-script-custom").value = "";
-  $("new-script-task-title").value = "";
-  $("new-script-cron").value = "";
-  newScriptDropdownPicker = (rt) => {
+  ($("new-script-custom") as HTMLInputElement).value = "";
+  ($("new-script-task-title") as HTMLInputElement).value = "";
+  ($("new-script-cron") as HTMLInputElement).value = "";
+  newScriptDropdownPicker = (rt: string) => {
     makeDropdown($("new-script-runtime-box"), scriptRuntimes(), rt, (v) => {
       newScriptRuntime = v;
       newScriptTouched = true;
@@ -279,7 +279,7 @@ function openNewScript() {
 
 function syncRuntimeWithName() {
   if (newScriptTouched) return;
-  const name = $("new-script-name").value.trim();
+  const name = ($("new-script-name") as HTMLInputElement).value.trim();
   const inferred = inferScriptRuntime(name);
   if (inferred && inferred !== newScriptRuntime) {
     newScriptRuntime = inferred;
@@ -289,19 +289,19 @@ function syncRuntimeWithName() {
 }
 
 async function createScript() {
-  const name = $("new-script-name").value.trim();
+  const name = ($("new-script-name") as HTMLInputElement).value.trim();
   const hint = $("new-script-hint");
-  const showHint = (m) => { hint.textContent = m; hint.className = "hint hint-err"; };
+  const showHint = (m: string) => { hint.textContent = m; hint.className = "hint hint-err"; };
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(name) || name.includes("..")) {
     showHint("名字只允许字母、数字、- _ .，且不能含 ..");
     return;
   }
   let runtime = newScriptRuntime;
   if (runtime === "@custom") {
-    runtime = $("new-script-custom").value.trim();
+    runtime = ($("new-script-custom") as HTMLInputElement).value.trim();
     if (!runtime) { showHint("自定义命令不能为空（例：php；文件路径会拼在最后）"); return; }
   }
-  const btn = $("new-script-ok");
+  const btn = $("new-script-ok") as HTMLButtonElement;
   btn.disabled = true;
   try {
     await api("/api/scripts", {
@@ -309,8 +309,8 @@ async function createScript() {
       body: {
         name,
         runtime,
-        title: $("new-script-task-title").value.trim(),
-        cron: $("new-script-cron").value.trim(),
+        title: ($("new-script-task-title") as HTMLInputElement).value.trim(),
+        cron: ($("new-script-cron") as HTMLInputElement).value.trim(),
       },
     });
     $("new-script").classList.add("hidden");
@@ -320,7 +320,7 @@ async function createScript() {
     await openScript(name);
     await openScriptSource(name);
   } catch (e) {
-    showHint(e instanceof Unauthorized ? "需要令牌" : (e.message || "创建失败"));
+    showHint(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "创建失败"));
   } finally {
     btn.disabled = false;
   }
@@ -338,13 +338,13 @@ async function loadPluginFiles() {
   }
 }
 
-async function openPluginSource(name) {
+async function openPluginSource(name: string) {
   state.drawerKind = 'plugin';
   state.drawerPlugin = name;
   $('script-bar').classList.add('hidden');
   $('src-save').textContent = '保存并重载';
   setDrawerTab("source");
-  const ta = $("src-text");
+  const ta = $("src-text") as HTMLTextAreaElement;
   ta.value = "";
   $("src-error").classList.add("hidden");
   $("src-meta").textContent = "读取中…";
@@ -356,17 +356,17 @@ async function openPluginSource(name) {
     else ta.value = d.source;
     $("src-meta").textContent =
       d.path + " · " + humanBytes(d.bytes) + (d.has_backup ? " · 有上一版备份" : "");
-    const goto = $("src-goto");
+    const goto = $("src-goto") as HTMLButtonElement;
     if (goto) goto.value = "";
     srcPosRefresh();
   } catch (e) {
-    srcError(e instanceof Unauthorized ? "需要令牌" : (e.message || "读取失败"));
+    srcError(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "读取失败"));
   }
 }
 
 /// 光标在第几行：用 indexOf 数换行，不做 slice+split —— 52 万字符的文件每敲一键
 /// 都 split 一次会分配一万多个小字符串。
-function srcCaretLine(ta) {
+function srcCaretLine(ta: HTMLTextAreaElement) {
   const v = ta.value;
   const upto = Math.min(ta.selectionStart, v.length);
   let line = 1;
@@ -380,7 +380,7 @@ function srcCaretLine(ta) {
 
 /// 工具条上的「第 N 行 / 共 M 行」。纯文本模式没有行号层，这个就是唯一的位置感。
 function srcPosRefresh() {
-  const ta = $("src-text");
+  const ta = $("src-text") as HTMLTextAreaElement;
   const out = $("src-pos");
   if (!ta || !out) return;
   if (!ta.value) {
@@ -393,8 +393,8 @@ function srcPosRefresh() {
 
 /// 跳到第 n 行：把光标放过去并滚到视野里（一万多行的文件靠拖滚动条是没法用的）。
 function srcGotoLine() {
-  const ta = $("src-text");
-  const box = $("src-goto");
+  const ta = $("src-text") as HTMLTextAreaElement;
+  const box = $("src-goto") as HTMLButtonElement;
   if (!ta || !box || !ta.value) return;
   const n = parseInt(box.value, 10);
   if (!Number.isFinite(n) || n < 1) return;
@@ -414,7 +414,7 @@ function srcGotoLine() {
   srcPosRefresh();
 }
 
-function srcError(msg) {
+function srcError(msg: string) {
   const box = $("src-error");
   box.textContent = msg;
   box.classList.remove("hidden");
@@ -424,12 +424,12 @@ function srcError(msg) {
 async function savePluginSource() {
   const name = state.drawerPlugin;
   if (!name) return;
-  const btn = $("src-save");
+  const btn = $("src-save") as HTMLButtonElement;
   btn.disabled = true;
   try {
     const d = await api("/api/plugins/" + encodeURIComponent(name) + "/source", {
       method: "PUT",
-      body: { source: $("src-text").value },
+      body: { source: ($("src-text") as HTMLInputElement).value },
     });
     $("src-error").classList.add("hidden");
     // 只更新元信息，不把编辑器里的内容读回来覆盖 —— 用户刚写完的东西不该被抢走，
@@ -438,7 +438,7 @@ async function savePluginSource() {
     notify("已保存并重载 " + name + "（" + humanBytes(d.bytes) + "）", "ok");
     await refresh();
   } catch (e) {
-    srcError(e instanceof Unauthorized ? "需要令牌" : (e.message || "保存失败"));
+    srcError(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "保存失败"));
   } finally {
     btn.disabled = false;
   }
@@ -452,7 +452,7 @@ async function savePluginSource() {
  * `<data>/plugin-data/<name>/` 和库里，删了要重新登录。而「彻底清干净」
  * 也是正当需求 —— 所以摊开让用户选，默认选可逆的那一边。
  */
-async function deletePlugin(name) {
+async function deletePlugin(name: string) {
   let info = null;
   try {
     info = await api("/api/plugins/" + encodeURIComponent(name) + "/data");
@@ -471,7 +471,7 @@ async function deletePlugin(name) {
 }
 
 /** 摊开「会删掉 / 它的数据」，返回 `{keepData}` 或 null（取消）。 */
-function askUninstall(name, data) {
+function askUninstall(name: string, data: Record<string, any>) {
   $("uninstall-title").textContent = "卸载「" + name + "」";
   $("uninstall-lead").textContent =
     "插件代码会移进数据目录的 trash（还能恢复），它注册的任务会一起消失。";
@@ -492,9 +492,9 @@ function askUninstall(name, data) {
       list.append(el("li", "", t));
     }
   }
-  const keepBox = $("uninstall-keep");
+  const keepBox = $("uninstall-keep") as HTMLInputElement;
   keepBox.checked = true; // 默认保留：可逆
-  const hint = $("uninstall-keep-hint");
+  const hint = $("uninstall-keep-hint") as HTMLElement;
   const sync = () => {
     hint.textContent = keepBox.checked
       ? "保留：下次装回来还是原来的账号和配置。"
@@ -506,11 +506,11 @@ function askUninstall(name, data) {
   // 没有数据时这个开关没意义，禁用比留着让人困惑好
   keepBox.disabled = !has;
 
-  const ok = $("uninstall-ok");
+  const ok = $("uninstall-ok") as HTMLButtonElement;
   ok.textContent = has ? "卸载" : "卸载";
   $("uninstall").classList.remove("hidden");
-  return new Promise((resolve) => {
-    const done = (v) => {
+  return new Promise<{ keepData: boolean } | null>((resolve) => {
+    const done = (v: any) => {
       $("uninstall").classList.add("hidden");
       ok.removeEventListener("click", onOk);
       $("uninstall").querySelectorAll("[data-close]").forEach((b) => b.removeEventListener("click", onCancel));
@@ -519,9 +519,9 @@ function askUninstall(name, data) {
     };
     const onOk = () => done({ keepData: keepBox.checked });
     const onCancel = () => done(null);
-    const onKey = (ev) => {
-      if (ev.key === "Escape") { ev.preventDefault(); done(null); }
-      else if (ev.key === "Enter" && !ev.target.matches("input")) { ev.preventDefault(); onOk(); }
+    const onKey = (ev: Event) => {
+      if ((ev as KeyboardEvent).key === "Escape") { ev.preventDefault(); done(null); }
+      else if ((ev as KeyboardEvent).key === "Enter" && !(ev.target instanceof HTMLInputElement)) { ev.preventDefault(); onOk(); }
     };
     ok.addEventListener("click", onOk);
     $("uninstall").querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", onCancel));
@@ -530,7 +530,7 @@ function askUninstall(name, data) {
   });
 }
 
-async function doDeletePlugin(name, keepData) {
+async function doDeletePlugin(name: string, keepData: boolean) {
   try {
     const q = keepData ? "" : "?keep_data=0";
     const d = await api("/api/plugins/" + encodeURIComponent(name) + q, { method: "DELETE" });
@@ -549,26 +549,26 @@ async function doDeletePlugin(name, keepData) {
     closeDrawer();
     await refresh();
   } catch (e) {
-    notify(e instanceof Unauthorized ? "需要令牌" : (e.message || "删除失败"), "err");
+    notify(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "删除失败"), "err");
   }
 }
 
 function openNewPlugin() {
   $("new-plugin").classList.remove("hidden");
   $("new-plugin-hint").classList.add("hidden");
-  $("new-plugin-name").value = "";
+  ($("new-plugin-name") as HTMLInputElement).value = "";
   setTimeout(() => $("new-plugin-name").focus(), 30);
 }
 
 async function createPlugin() {
-  const name = $("new-plugin-name").value.trim();
+  const name = ($("new-plugin-name") as HTMLInputElement).value.trim();
   const hint = $("new-plugin-hint");
-  const showHint = (m) => { hint.textContent = m; hint.className = "hint hint-err"; };
+  const showHint = (m: string) => { hint.textContent = m; hint.className = "hint hint-err"; };
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(name) || name.includes("..")) {
     showHint("名字只允许字母、数字、- _ .，且不能含 ..");
     return;
   }
-  const btn = $("new-plugin-ok");
+  const btn = $("new-plugin-ok") as HTMLButtonElement;
   btn.disabled = true;
   try {
     await api("/api/plugins", { method: "POST", body: { name } });
@@ -578,7 +578,7 @@ async function createPlugin() {
     showPlugin(name);
     openPluginSource(name);
   } catch (e) {
-    showHint(e instanceof Unauthorized ? "需要令牌" : (e.message || "创建失败"));
+    showHint(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "创建失败"));
   } finally {
     btn.disabled = false;
   }
@@ -597,7 +597,7 @@ async function createPlugin() {
 /// ⚠ 别用 `PanelUI.confirm()`：那是**插件页**的套件（`/ui.js`），面板首页根本没引它，
 /// 调了就是 `PanelUI is not defined` —— async 函数里抛的话连报错都看不到，
 /// 表现成「点了按钮没反应」。
-function panelConfirm(opts) {
+function panelConfirm(opts: any) {
   const o = opts || {};
   const wrap = el('div', 'modal ui-confirm');
   wrap.setAttribute('role', 'dialog');
@@ -616,14 +616,14 @@ function panelConfirm(opts) {
   wrap.append(back, card);
   document.body.append(wrap);
   return new Promise((resolve) => {
-    const done = (v) => {
+    const done = (v: any) => {
       document.removeEventListener('keydown', onKey);
       wrap.remove();
       resolve(v);
     };
-    const onKey = (ev) => {
-      if (ev.key === 'Escape') { ev.preventDefault(); done(false); }
-      else if (ev.key === 'Enter') { ev.preventDefault(); done(true); }
+    const onKey = (ev: Event) => {
+      if ((ev as KeyboardEvent).key === 'Escape') { ev.preventDefault(); done(false); }
+      else if ((ev as KeyboardEvent).key === 'Enter') { ev.preventDefault(); done(true); }
     };
     cancel.addEventListener('click', () => done(false));
     ok.addEventListener('click', () => done(true));
@@ -634,7 +634,7 @@ function panelConfirm(opts) {
 }
 
 /// 装完之后**不自动启用**：多一步让人看清"装了什么"，装坏了也不至于当场换脸。
-async function installUiPack(file) {
+async function installUiPack(file: File) {
   const status = $("ui-status");
   if (status) status.textContent = "正在上传…";
   try {
@@ -642,7 +642,7 @@ async function installUiPack(file) {
     const resp = await fetch("/api/ui/install", {
       method: "POST",
       headers: Object.assign(
-        { "x-panel": "1", "content-type": "application/octet-stream" },
+        { "x-panel": "1", "content-type": "application/octet-stream" } as Record<string, string>,
         state.token ? { "x-panel-token": state.token } : {},
       ),
       body: buf,
@@ -654,19 +654,19 @@ async function installUiPack(file) {
     toast("界面包 " + d.version + " 已装上，点这一行的「启用」生效");
     await loadUiPack();
   } catch (e) {
-    if (status) status.textContent = "装不上：" + e.message;
-    toast("界面包装不上：" + e.message, true);
+    if (status) status.textContent = "装不上：" + (e as Error).message;
+    toast("界面包装不上：" + (e as Error).message, true);
   }
 }
 
-async function activateUiPack(version) {
+async function activateUiPack(version: string) {
   try {
     const d = await api("/api/ui/activate", { method: "POST", body: { version }, write: true });
     state.ui = d.current || state.ui;
     toast("已启用界面包 " + version + "，刷新页面即见");
     await loadUiPack();
   } catch (e) {
-    toast("启用失败：" + e.message, true);
+    toast("启用失败：" + (e as Error).message, true);
   }
 }
 
@@ -691,17 +691,17 @@ async function resetUiPack() {
     toast("已回到内置界面");
     await loadUiPack();
   } catch (e) {
-    toast("重置失败：" + e.message, true);
+    toast("重置失败：" + (e as Error).message, true);
   }
 }
 
 /// 问一次面板仓：有没有给**当前面板版本**的界面包（6 小时缓存，服务端管）。
 /// 失败不吵：断网/被墙/没有包都只是「这次不知道」。
-async function checkUiPackUpdate(force) {
+async function checkUiPackUpdate(force: boolean) {
   try {
     state.uiLatest = await api('/api/ui/check' + (force ? '?force=1' : ''));
   } catch (e) {
-    state.uiLatest = { available: false, error: e.message || '查不到' };
+    state.uiLatest = { available: false, error: (e as Error).message || '查不到' };
   }
   // 两处都要重画：设置页那一块，以及**顶栏 pill**（它可能正是靠这条才冒头的）。
   // 只画一块的话，结论回来了但入口一直不出现。
@@ -711,7 +711,7 @@ async function checkUiPackUpdate(force) {
 
 /// 一键应用：下载 → 校验（sha256 由安装接口对内联 url 的 https 通道兜着）→ 装 → 启用。
 async function applyUiPackUpdate() {
-  const u = state.uiLatest || {};
+  const u: Record<string, any> = (state.uiLatest as Record<string, any>) || {};
   if (!u.available || !u.url) return;
   const ok = await panelConfirm({
     title: '应用界面包 ' + u.version + '？',
@@ -729,8 +729,8 @@ async function applyUiPackUpdate() {
     state.uiLoaded = false;
     await loadUiPack();
   } catch (e) {
-    if (status) status.textContent = '应用失败：' + e.message;
-    toast('应用失败：' + e.message, true);
+    if (status) status.textContent = '应用失败：' + (e as Error).message;
+    toast('应用失败：' + (e as Error).message, true);
   }
 }
 
@@ -745,7 +745,7 @@ async function loadUiPack() {
     renderUpdate();
   } catch (e) {
     // 失败**不置位** loaded：下一次进设置页会重试（10 秒节流见 renderSettings）
-    if ($("ui-status")) $("ui-status").textContent = "查不到界面包：" + e.message;
+    if ($("ui-status")) $("ui-status").textContent = "查不到界面包：" + (e as Error).message;
   }
   renderUiPack();
 }
@@ -820,10 +820,10 @@ function renderUiPack() {
 
 const SETTINGS_TABS = ["general", "config", "security", "notify", "data"];
 
-function setSettingsTab(name) {
+function setSettingsTab(name: string) {
   if (!SETTINGS_TABS.includes(name)) name = "general";
   state.settingsTab = name;
-  for (const b of document.querySelectorAll("[data-tab]")) {
+  for (const b of document.querySelectorAll<HTMLElement>("[data-tab]")) {
     b.setAttribute("aria-selected", String(b.dataset.tab === name));
   }
   for (const t of SETTINGS_TABS) $("tab-" + t).classList.toggle("hidden", t !== name);
@@ -845,7 +845,7 @@ async function loadConfig() {
 ///
 /// 这里只列**面板自己认得**的键；插件用的键一律留在下面的「高级：config.json」里，
 /// 保存时按「读原文 → 改表单管的键 → 写回原文」走，别人的键一个都不会丢。
-const CFG_GROUPS = [
+const CFG_GROUPS: { title: string; note?: string; fields: Record<string, any>[] }[] = [
   {
     title: '服务',
     note: '改了端口要重启；下面两个开关保存即生效',
@@ -1020,12 +1020,12 @@ const CFG_GROUPS = [
 ];
 
 /// 从 JSON 里按 `a.b` 取（没有就 undefined）。
-function cfgGet(obj, path) {
-  return path.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), obj);
+function cfgGet(obj: any, path: string) {
+  return path.split('.').reduce((o: any, k: string) => (o && typeof o === 'object' ? o[k] : undefined), obj);
 }
 
 /// 按 `a.b` 写；`value === undefined` 表示删掉这个键（表单清空 = 回到默认）。
-function cfgSet(obj, path, value) {
+function cfgSet(obj: any, path: string, value: any) {
   const keys = path.split('.');
   let cur = obj;
   for (const k of keys.slice(0, -1)) {
@@ -1043,9 +1043,9 @@ function cfgSet(obj, path, value) {
 /// 把 config.json 的文本解析成对象（坏了就给空对象 + 报错行）。
 function configObject() {
   try {
-    return JSON.parse($('config-editor').value || '{}');
+    return JSON.parse(($('config-editor') as HTMLInputElement).value || '{}');
   } catch (e) {
-    configError('现有 config.json 不是合法 JSON，先修好它：' + e.message);
+    configError('现有 config.json 不是合法 JSON，先修好它：' + (e as Error).message);
     return null;
   }
 }
@@ -1059,7 +1059,9 @@ function configObject() {
 // 两边各写一套比较迟早对不上。
 //
 // 探测回来之前：下拉只有「自定义…」，版本行写「正在探测…」（不编假结论）。
-let RUNTIME_PROBE = { data: null, loading: false, error: '' };
+/** 运行时探测的缓存（`/api/runtime/probe` 的返回）。 */
+interface RuntimeProbe { data: Record<string, any> | null; loading: boolean; error: string }
+let RUNTIME_PROBE: RuntimeProbe = { data: null, loading: false, error: '' };
 /// 「运行时」下拉选「自定义…」时表单里的标记（只是界面状态，不写进 config.json）。
 const RUNTIME_CUSTOM = '__custom__';
 /// 候选里不含自定义写法时，服务端返回的空列表要让用户至少看到这几项。
@@ -1073,18 +1075,18 @@ async function loadRuntimeProbe() {
     const d = await api('/api/runtime/probe');
     RUNTIME_PROBE = { data: d.data || null, loading: false, error: '' };
   } catch (e) {
-    RUNTIME_PROBE = { data: null, loading: false, error: e instanceof Unauthorized ? '需要令牌' : (e.message || '探测失败') };
+    RUNTIME_PROBE = { data: null, loading: false, error: e instanceof Unauthorized ? '需要令牌' : ((e as Error).message || '探测失败') };
   }
 }
 
 /// 门槛去掉尾部 .0：`20.6.0` → `20.6`、`1.1.0` → `1.1`。
-function shortVer(v) {
+function shortVer(v: any): string {
   return String(v || '').replace(/(\.0)+$/, '');
 }
 
 /// 版本行那一句：`node v24.16.0 ✓ 满足 ≥ 20.6` / `node v18.0.0 ⚠ 需要 ≥ 20.6` / `未找到`。
 /// 返回 { text, cls }：cls 只决定颜色（ok / warn / dim）。
-function runtimeVerdictLine(rt, bin) {
+function runtimeVerdictLine(rt: Record<string, any> | null, bin: string) {
   if (!rt) {
     if (RUNTIME_PROBE.loading) return { text: '正在探测…', cls: 'dim' };
     if (RUNTIME_PROBE.error) return { text: '探测失败：' + RUNTIME_PROBE.error, cls: 'warn' };
@@ -1101,21 +1103,21 @@ function runtimeVerdictLine(rt, bin) {
 }
 
 /// 按路径去探测结果里找对应的一条：留空 = 自动找，按当前选中的运行时给结论。
-function runtimeByBin(bin) {
+function runtimeByBin(bin: string): Record<string, any> | null {
   const list = (RUNTIME_PROBE.data && RUNTIME_PROBE.data.runtimes) || [];
   const v = String(bin || '').trim();
   if (!v) {
     const want = currentRuntimeName();
-    return list.find((r) => r.name === want) || null;
+    return list.find((r: any) => r.name === want) || null;
   }
   // 服务端探的是解析后的路径，用户手里可能是当前目录里的名字：按**规范化之后**再比一次。
-  const norm = (x) => String(x || '').replace(/\\/g, '/').replace(/\/(\.\/)+/g, '/').replace(/\/+$/, '');
-  return list.find((r) => r.bin === v || norm(r.bin) === norm(v)) || null;
+  const norm = (x: any) => String(x || '').replace(/\\/g, '/').replace(/\/(\.\/)+/g, '/').replace(/\/+$/, '');
+  return list.find((r: any) => r.bin === v || norm(r.bin) === norm(v)) || null;
 }
 
 /// 表单里当前选的是哪个运行时（读下拉的隐藏 input；读不到就退到 config.json / 默认 llrt）。
 function currentRuntimeName() {
-  const node = document.querySelector('[data-cfg="plugins.runtime"]');
+  const node = document.querySelector<HTMLInputElement>('[data-cfg="plugins.runtime"]');
   const v = node && node.value;
   if (v && v !== RUNTIME_CUSTOM) return v;
   const obj = configObject();
@@ -1129,16 +1131,16 @@ function currentRuntimeName() {
 /// 不记的话切运行时会把上一个运行时的路径当成新的用 —— 拿 node 去跑 bun（2026-12-05）。
 const RUNTIME_PATH_MEMO = Object.create(null);
 function renderRuntimeFields() {
-  const selBox = document.querySelector('[data-runtime-select]');
-  const verdict = document.querySelector('[data-runtime-verdict]');
-  const pathInput = document.querySelector('[data-cfg="plugins.runtime_bin"]');
+  const selBox = document.querySelector<HTMLElement>('[data-runtime-select]');
+  const verdict = document.querySelector<HTMLElement>('[data-runtime-verdict]');
+  const pathInput = document.querySelector<HTMLInputElement>('[data-cfg="plugins.runtime_bin"]');
   const list = (RUNTIME_PROBE.data && RUNTIME_PROBE.data.runtimes) || [];
   if (selBox) {
     const obj = configObject();
     const cfgVal = obj ? cfgGet(obj, 'plugins.runtime') : undefined;
     // 当前值优先取**表单里的隐藏 input**：用户刚选完还没保存时它才是最新的。
     // 只看配置的旧值会让「选完立刻重画回旧值」—— 界面表现就是「选择也无效」。
-    const rpPick = document.querySelector('input[data-cfg="plugins.runtime"]');
+    const rpPick = document.querySelector<HTMLInputElement>('input[data-cfg="plugins.runtime"]');
     const rawCur =
       (rpPick && rpPick.value && rpPick.value.trim()) ||
       (typeof cfgVal === 'string' && cfgVal.trim()) ||
@@ -1147,7 +1149,7 @@ function renderRuntimeFields() {
     const customPath = (pathInput && pathInput.value.trim()) || (RUNTIME_PROBE.data && RUNTIME_PROBE.data.configured_bin) || '';
     // 配置里写了候选之外的名字（例如 deno）：当自定义显示，别把用户写的东西吃掉。
     if (!RUNTIME_FALLBACK.includes(cur)) cur = RUNTIME_CUSTOM;
-    const opts = list.map((r) => {
+    const opts = list.map((r: any) => {
       // llrt 是**面板内置**的引擎：名字别只写 llrt（跟 exe 名对不上，看着像要单独装个东西），
       // 第二行也不给 exe 路径（就是面板自己），说「随面板」更清楚（2026-12-05 用户反馈）。
       // llrt 不是一个特殊运行时（它就是外部运行时之一），只是**现在**还没有 panel-js 产物，
@@ -1167,7 +1169,7 @@ function renderRuntimeFields() {
     });
     // 当前值不在选项里（探测还没回来 / 手写了一个名字）：也要当成一项。
     // 否则 makeDropdown 的 `|| opts[0]` 会回落到第一项，触发器显示的就不是用户选的那个。
-    if (cur !== RUNTIME_CUSTOM && !opts.some((o) => o.value === cur)) {
+    if (cur !== RUNTIME_CUSTOM && !opts.some((o: any) => o.value === cur)) {
       opts.unshift({
         value: cur,
         label: cur,
@@ -1181,7 +1183,7 @@ function renderRuntimeFields() {
     opts.push({ value: RUNTIME_CUSTOM, label: '自定义…', detail: cur === RUNTIME_CUSTOM ? '' : '', sub: cur === RUNTIME_CUSTOM ? customPath : '' });
     // 下拉没有 <input>：用渲染时插进来的隐藏 input 存值，collectConfigForm 照常按 data-cfg 读。
     makeDropdown(selBox, opts, cur, (v) => {
-      const input = document.querySelector('[data-cfg="plugins.runtime"]');
+      const input = document.querySelector<HTMLInputElement>('[data-cfg="plugins.runtime"]');
       if (input) {
         input.value = v;
         input.dataset.custom = v === RUNTIME_CUSTOM ? '1' : '';
@@ -1192,7 +1194,7 @@ function renderRuntimeFields() {
         RUNTIME_PATH_MEMO[prev] = pathInput.value.trim();
         const want = RUNTIME_PATH_MEMO[v] !== undefined
           ? RUNTIME_PATH_MEMO[v]
-          : ((list.find((r) => r.name === v) || {}).bin || '');
+          : ((list.find((r: any) => r.name === v) || {}).bin || '');
         pathInput.value = v === RUNTIME_CUSTOM ? '' : want;
         pathInput.disabled = v === 'llrt';
         pathInput.placeholder = v === 'llrt' ? '内置，不用填' : '留空 = 自动找';
@@ -1228,7 +1230,7 @@ function renderRuntimeFields() {
 let FS_PICK = null;
 
 /// 打开选文件弹层。startPath 为空就从平台默认目录（HOME）开始。
-async function openPathPicker(startPath) {
+async function openPathPicker(startPath: string): Promise<string | null> {
   const wrap = el('div', 'modal ui-confirm');
   wrap.setAttribute('role', 'dialog');
   wrap.setAttribute('aria-modal', 'true');
@@ -1270,21 +1272,21 @@ async function openPathPicker(startPath) {
 
   const st = { path: '', parent: null, root: '', file: '' };
   FS_PICK = st;
-  const close = (v) => {
+  const close = (v: any) => {
     FS_PICK = null;
     wrap.remove();
     resolvePick(v || null);
   };
-  let resolvePick = (v) => { void v; };
-  const done = new Promise((r) => { resolvePick = r; });
+  let resolvePick = (v: any) => { void v; };
+  const done = new Promise<string | null>((r) => { resolvePick = r; });
   cancel.addEventListener('click', () => close(null));
   back.addEventListener('click', () => close(null));
   ok.addEventListener('click', () => {
     if (!st.file) return;
     close(st.file);
   });
-  const onKey = (ev) => {
-    if (ev.key === 'Escape') {
+  const onKey = (ev: Event) => {
+    if ((ev as KeyboardEvent).key === 'Escape') {
       ev.preventDefault();
       close(null);
     }
@@ -1292,7 +1294,7 @@ async function openPathPicker(startPath) {
   document.addEventListener('keydown', onKey);
   done.then(() => document.removeEventListener('keydown', onKey));
 
-  function setCrumbs(p, rootLabel) {
+  function setCrumbs(p: string, rootLabel: string) {
     clear(crumbs);
     if (!p) return;
     // 面包屑：从起点（快捷入口 / 盘符）到当前目录，逐段可点。Windows 的 `D:\` 与 Unix 的 `/` 都按
@@ -1301,7 +1303,7 @@ async function openPathPicker(startPath) {
     const rootBase = rootLabel || (sep === '/' ? '/' : (/^[A-Za-z]:/.test(p) ? p.slice(0, 3) : p));
     let acc = rootBase;
     const rest = p.slice(rootBase.length).split(sep).filter(Boolean);
-    const addCrumb = (label, target, isLast) => {
+    const addCrumb = (label: string, target: string, isLast: boolean) => {
       const b = el('button', 'crumb' + (isLast ? ' crumb-here' : ''), label);
       b.type = 'button';
       if (!isLast) b.addEventListener('click', () => load(target, rootBase));
@@ -1316,7 +1318,7 @@ async function openPathPicker(startPath) {
     }
   }
 
-  async function load(target, rootBase) {
+  async function load(target: string, rootBase: string) {
     listBox.textContent = '';
     listBox.append(el('p', 'settings-note', '读取中…'));
     const qs = '?path=' + encodeURIComponent(target || '') + (hiddenCb.checked ? '&hidden=1' : '');
@@ -1325,7 +1327,7 @@ async function openPathPicker(startPath) {
       d = await api('/api/fs/list' + qs);
     } catch (e) {
       listBox.textContent = '';
-      listBox.append(el('p', 'settings-note err-text', (e instanceof Unauthorized ? '需要令牌' : (e.message || '读不了这个目录')) + '（可以点「上一级」退回去）'));
+      listBox.append(el('p', 'settings-note err-text', (e instanceof Unauthorized ? '需要令牌' : ((e as Error).message || '读不了这个目录')) + '（可以点「上一级」退回去）'));
       return;
     }
     // 错误响应也走 ok:false 之外的普通 JSON：服务端返回 400 时 api() 已经抛了，
@@ -1340,7 +1342,7 @@ async function openPathPicker(startPath) {
     clear(listBox);
     const entries = l.entries || [];
     // 文件按「能不能执行」排在后面：用户要选的是解释器，混在一堆普通文件里很难找。
-    const rows = entries.slice().sort((a, b) => {
+    const rows = entries.slice().sort((a: any, b: any) => {
       const ra = a.kind === 'dir' ? 0 : (a.exec ? 1 : 2);
       const rb = b.kind === 'dir' ? 0 : (b.exec ? 1 : 2);
       return ra - rb;
@@ -1393,11 +1395,11 @@ async function openPathPicker(startPath) {
       rootsBox.append(chip);
     }
   } catch (e) {
-    rootsBox.append(el('span', 'settings-note', '快捷入口读不到（' + (e.message || e) + '）'));
+    rootsBox.append(el('span', 'settings-note', '快捷入口读不到（' + ((e as Error).message || e) + '）'));
   }
   // 起点 / 地址栏跳转都走这里：传进来可能是目录也可能是文件。
   // 先按目录试；不是目录就退到父目录并顺手选中它。空则从平台默认目录开始。
-  async function jumpAuto(target) {
+  async function jumpAuto(target: string) {
     const want = String(target || '').trim();
     await load(want, '');
     if (want && listBox.querySelector('.err-text')) {
@@ -1406,11 +1408,11 @@ async function openPathPicker(startPath) {
       const dir = idx > 0 ? want.slice(0, idx) : (idx === 0 ? sep : '');
       await load(dir, '');
       const base = idx >= 0 ? want.slice(idx + 1) : want;
-      const hit = [...listBox.querySelectorAll('.fs-row')].find((r) => r.dataset.name === base);
+      const hit = [...listBox.querySelectorAll<HTMLElement>('.fs-row')].find((r) => r.dataset.name === base);
       if (hit) hit.click();
     }
   }
-  const jumpTo = (p) => jumpAuto(p || '');
+  const jumpTo = (p: string) => jumpAuto(p || '');
   const start = String(startPath || '').trim();
   await jumpAuto(start);
   ok.focus();
@@ -1418,7 +1420,7 @@ async function openPathPicker(startPath) {
 }
 /// 「运行时路径」的「选择…」：弹出文件浏览器，选定后回填并刷新版本行。
 async function chooseRuntimePath() {
-  const input = document.querySelector('[data-cfg="plugins.runtime_bin"]');
+  const input = document.querySelector<HTMLInputElement>('[data-cfg="plugins.runtime_bin"]');
   if (!input) return;
   const picked = await openPathPicker(input.value);
   if (!picked) return;
@@ -1556,7 +1558,7 @@ function collectConfigForm() {
   if (!obj) return null;
   for (const g of CFG_GROUPS) {
     for (const f of g.fields) {
-      const node = document.querySelector('[data-cfg="' + f.path + '"]');
+      const node = document.querySelector<HTMLInputElement>('[data-cfg="' + f.path + '"]');
       if (!node) continue;
       if (f.kind === 'bool') {
         cfgSet(obj, f.path, node.checked ? true : undefined);
@@ -1585,7 +1587,7 @@ function collectConfigForm() {
 }
 
 async function saveConfigForm() {
-  const btn = $('cfg-form-save');
+  const btn = $("cfg-form-save") as HTMLButtonElement;
   btn.disabled = true;
   try {
     const obj = collectConfigForm();
@@ -1597,7 +1599,7 @@ async function saveConfigForm() {
     await loadConfigEditor();
   } catch (e) {
     const box = $('cfg-form-error');
-    box.textContent = e instanceof Unauthorized ? '需要令牌' : (e.message || '保存失败');
+    box.textContent = e instanceof Unauthorized ? '需要令牌' : ((e as Error).message || '保存失败');
     box.classList.remove('hidden');
   } finally {
     btn.disabled = false;
@@ -1605,7 +1607,7 @@ async function saveConfigForm() {
 }
 
 async function loadConfigEditor() {
-  const ta = $("config-editor");
+  const ta = $("config-editor") as HTMLTextAreaElement;
   try {
     const d = await api("/api/config");
     state.config = d;
@@ -1619,54 +1621,54 @@ async function loadConfigEditor() {
     renderConfigForm();
     renderSettings();
   } catch (e) {
-    configError(e instanceof Unauthorized ? "需要令牌" : (e.message || "读取配置失败"));
+    configError(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "读取配置失败"));
   }
 }
 
-function configError(msg) {
+function configError(msg: string) {
   const box = $("config-error");
   box.textContent = msg;
   box.classList.remove("hidden");
 }
 
 async function saveConfig() {
-  const btn = $("config-save");
+  const btn = $("config-save") as HTMLButtonElement;
   btn.disabled = true;
   try {
     const d = await api("/api/config", {
       method: "PUT",
-      body: { text: $("config-editor").value },
+      body: { text: ($("config-editor") as HTMLInputElement).value },
     });
     $("config-error").classList.add("hidden");
     notify("配置已保存，插件即刻生效（" + humanBytes(d.bytes) + "）", "ok");
     await loadConfigEditor();
   } catch (e) {
-    configError(e instanceof Unauthorized ? "需要令牌" : (e.message || "保存失败"));
+    configError(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "保存失败"));
   } finally {
     btn.disabled = false;
   }
 }
 
 function formatConfig() {
-  const ta = $("config-editor");
+  const ta = $("config-editor") as HTMLTextAreaElement;
   try {
     ta.value = JSON.stringify(JSON.parse(ta.value), null, 2) + "\n";
     $("config-error").classList.add("hidden");
     toast("已格式化");
   } catch (e) {
-    configError("JSON 解析失败：" + e.message);
+    configError("JSON 解析失败：" + (e as Error).message);
   }
 }
 
 /** 引擎试跑：把源码 POST 给面板，在一次性上下文里跑。 */
 async function runTest() {
-  const code = $('test-code').value;
-  const budget = Number($('test-budget').value) || 2000;
+  const code = ($('test-code') as HTMLInputElement).value;
+  const budget = Number(($('test-budget') as HTMLInputElement).value) || 2000;
   const out = $('test-out');
   const meta = $('test-meta');
   clear(out);
   meta.textContent = '跑着…';
-  $('test-run').disabled = true;
+  ($('test-run') as HTMLButtonElement).disabled = true;
   try {
     const r = await api('/api/test/js', { method: 'POST', body: { code, budget_ms: budget } });
     for (const line of r.lines || []) out.append(el('div', 'test-line', line));
@@ -1674,10 +1676,10 @@ async function runTest() {
     if (!(r.lines || []).length && !r.error) out.append(el('div', 'muted', '（没有输出）'));
     meta.textContent = (r.ok ? 'ok' : '出错') + ' · ' + r.ms + 'ms · 预算 ' + r.budget_ms + 'ms';
   } catch (e) {
-    out.append(el('div', 'test-err', e.message || '试跑失败'));
+    out.append(el('div', 'test-err', (e as Error).message || '试跑失败'));
     meta.textContent = '失败';
   } finally {
-    $('test-run').disabled = false;
+    ($('test-run') as HTMLButtonElement).disabled = false;
   }
 }
 /** 首次设置令牌的框（只在「还没凭据」时出现）。
@@ -1696,11 +1698,11 @@ function changeTokenBox() {
   box.append(el('p', 'settings-note',
     '要旧口令、再给新口令。改完之后其它设备上的会话会立刻失效，这个浏览器会拿到一张新的。'));
   const row = el('div', 'actions setup-row');
-  const mk = (ph, ac) => {
+  const mk = (ph: string, ac: string) => {
     const i = el('input', 'setup-input');
     i.type = 'password';
     i.placeholder = ph;
-    i.autocomplete = ac;
+    i.autocomplete = ac as AutoFill;
     return i;
   };
   const oldInp = mk('当前口令', 'current-password');
@@ -1735,7 +1737,7 @@ function changeTokenBox() {
       if (e instanceof Unauthorized) {
         out.append(el('p', 'hint-err', '当前口令不对，什么都没改。'));
       } else {
-        out.append(el('p', 'hint-err', e.message || '修改失败'));
+        out.append(el('p', 'hint-err', (e as Error).message || '修改失败'));
       }
     } finally {
       ok.disabled = false;
@@ -1744,7 +1746,7 @@ function changeTokenBox() {
   ok.addEventListener('click', submit);
   for (const i of [oldInp, newInp, again]) {
     i.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') submit();
+      if ((ev as KeyboardEvent).key === 'Enter') submit();
     });
   }
   return box;
@@ -1773,7 +1775,7 @@ function setupBox() {
   const out = el('div', 'setup-out');
   box.append(out);
 
-  const submit = async (body) => {
+  const submit = async (body: any) => {
     clear(out);
     try {
       const r = await api('/api/setup', { method: 'POST', body });
@@ -1795,7 +1797,7 @@ function setupBox() {
       out.append(el('p', 'settings-note', '**已经生效**：别的设备下次打开会要求输入令牌；这个浏览器已经登录（30 天会话票）。'));
       state.auth = true;
     } catch (e) {
-      out.append(el('p', 'hint-err', e.message || '设置失败'));
+      out.append(el('p', 'hint-err', (e as Error).message || '设置失败'));
     }
   };
 
@@ -1805,7 +1807,7 @@ function setupBox() {
     submit({ token: v });
   };
   ok.addEventListener('click', useTyped);
-  inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); useTyped(); } });
+  inp.addEventListener('keydown', (ev) => { if ((ev as KeyboardEvent).key === 'Enter') { ev.preventDefault(); useTyped(); } });
   gen.addEventListener('click', () => submit({ generate: true }));
   return box;
 }
@@ -1818,7 +1820,7 @@ const NOTIFY_STATE = { pending: [], failed: [], ok: [] };
 // 每种渠道要填哪些字段。界面上只显示相关的，避免「12 种渠道一屏 20 个框」。
 /* ---------- 通知工作台：渠道 = 怎么发，推送 = 什么时候发给谁 ---------- */
 
-const NOTIFY_KINDS = {
+const NOTIFY_KINDS: Record<string, string> = {
   webhook: 'webhook（通用 JSON）',
   wecom: '企业微信机器人',
   dingtalk: '钉钉（可加签）',
@@ -1835,7 +1837,7 @@ const NOTIFY_KINDS = {
 };
 
 // 每种类型在「连接」组里显示哪些字段
-const KIND_FIELDS = {
+const KIND_FIELDS: Record<string, string[]> = {
   webhook: ['url', 'headers'],
   wecom: ['url'],
   dingtalk: ['url', 'secret'],
@@ -1851,7 +1853,7 @@ const KIND_FIELDS = {
   smtp: ['host', 'port', 'tls', 'user', 'pass', 'from', 'to'],
 };
 
-const KIND_HINT = {
+const KIND_HINT: Record<string, string> = {
   serverchan: 'SendKey 在 Server酱 后台取（SCT 开头）。地址留空 = 官方 sctapi.ftqq.com。',
   wecom: '这条 URL 里的 key= 那段就是凭据 —— 换 token 就是换这一段。',
   slack: 'Slack incoming webhook 的整条 URL 就是凭据。',
@@ -1865,9 +1867,20 @@ const KIND_HINT = {
 };
 
 // 工作台状态（不落盘；切走再回来尽量保住选中项）
-const NOTIFY = { seg: 'routes', route: null, channel: null, data: null, json: false };
+/** 通知工作台的界面状态（一页一份）。 */
+interface NotifyState {
+  seg: string;
+  route: string | null;
+  channel: string | null;
+  /** 正在编辑的草稿（新建渠道/规则时用）。 */
+  draft: any;
+  /** `/api/notify` 的返回：channels / routes / outbox … */
+  data: { channels?: any[]; routes?: any[]; [k: string]: any } | null;
+  json: boolean;
+}
+const NOTIFY: NotifyState = { seg: 'routes', route: null, channel: null, draft: null, data: null, json: false };
 
-function splitList(text) {
+function splitList(text: string) {
   const out = [];
   for (const part of String(text || '').split(',')) {
     const v = part.trim();
@@ -1876,23 +1889,23 @@ function splitList(text) {
   return out;
 }
 
-function notifyKindLabel(k) {
+function notifyKindLabel(k: string): string {
   return NOTIFY_KINDS[k] || k;
 }
 
 // URL 里的凭据打码：key / token / access_token / sign 的值换成 ***，其余照旧（方便核对域名）。
 // 表格和预览都走它 —— 截图发出去不该带着别人的 SendKey。
-function notifyMask(u) {
+function notifyMask(u: any) {
   if (!u) return '';
   return String(u).replace(/([?&](?:key|token|access_token|sign|secret|sendkey|device_key)=)[^&]*/gi, '$1***');
 }
 
-function notifyEventLabel(e) {
-  const m = { task_ok: '任务成功', task_fail: '任务失败', circuit: '熔断', plugin: '插件喊话', system: '面板' };
+function notifyEventLabel(e: any) {
+  const m: Record<string, string> = { task_ok: '任务成功', task_fail: '任务失败', circuit: '熔断', plugin: '插件喊话', system: '面板' };
   return m[e] || e;
 }
 
-function notifyRouteSummary(r) {
+function notifyRouteSummary(r: any) {
   let when;
   if (r.at && r.at.cron) {
     when = '定时 ' + r.at.cron;
@@ -1904,7 +1917,7 @@ function notifyRouteSummary(r) {
   return when + ' → ' + (r.channel_name || r.channel);
 }
 
-function notifyChannelTarget(c) {
+function notifyChannelTarget(c: any) {
   if (c.kind === 'smtp') {
     return ((c.to || []).join(', ') + ' @ ' + (c.host || '') + ':' + (c.port || '')).trim();
   }
@@ -1923,7 +1936,7 @@ async function renderNotifyTab() {
     d = await api('/api/notify');
   } catch (e) {
     clear(list);
-    list.append(el('div', 'nrow-sub', e.message || '读不到通知配置'));
+    list.append(el('div', 'nrow-sub', (e as Error).message || '读不到通知配置'));
     return;
   }
   NOTIFY.data = d;
@@ -1934,8 +1947,8 @@ async function renderNotifyTab() {
   const routes = d.routes || [];
   const chans = d.channels || [];
   if (NOTIFY.seg === 'routes') {
-    if (!routes.some((r) => r.id === NOTIFY.route)) NOTIFY.route = routes.length ? routes[0].id : null;
-  } else if (!chans.some((c) => c.id === NOTIFY.channel)) {
+    if (!routes.some((r: any) => r.id === NOTIFY.route)) NOTIFY.route = routes.length ? routes[0].id : null;
+  } else if (!chans.some((c: any) => c.id === NOTIFY.channel)) {
     NOTIFY.channel = chans.length ? chans[0].id : null;
   }
   renderNotifySide();
@@ -1948,7 +1961,7 @@ function renderNotifySide() {
   if (!d) return;
   const list = $('notify-rows');
   clear(list);
-  for (const btn of document.querySelectorAll('#notify-seg .seg-item')) {
+  for (const btn of document.querySelectorAll<HTMLElement>('#notify-seg .seg-item')) {
     btn.setAttribute('aria-pressed', btn.dataset.seg === NOTIFY.seg ? 'true' : 'false');
   }
   const addBtn = $('notify-add');
@@ -1957,7 +1970,7 @@ function renderNotifySide() {
   const isSettings = NOTIFY.seg === 'settings';
   addBtn.classList.toggle('hidden', isSettings);
   list.classList.toggle('hidden', isSettings);
-  const foot = document.querySelector('.notify-side-foot');
+  const foot = document.querySelector<HTMLElement>('.notify-side-foot');
   if (foot) foot.classList.toggle('hidden', isSettings);
   if (NOTIFY.seg === 'routes') {
     for (const r of d.routes || []) {
@@ -2000,7 +2013,7 @@ function renderNotifySide() {
 }
 
 // 小工具：一行「标签 + 控件 +（可选）提示」
-function notifyLine(label, node, hint, wide) {
+function notifyLine(label: string, node: any, hint?: string | null, wide?: boolean) {
   const line = el('div', 'chan-line' + (wide ? ' wide' : ''));
   line.append(el('span', 'chan-label', label));
   line.append(node);
@@ -2008,11 +2021,11 @@ function notifyLine(label, node, hint, wide) {
   return line;
 }
 
-function notifyMultiSelect(initial, emptyText) {
+function notifyMultiSelect(initial: any, emptyText: string) {
   const input = el('input');
   input.type = 'hidden';
   input.value = (initial || []).join(',');
-  let other = null; // 另一侧的隐藏 input（互斥用）
+  let other: any = null; // 另一侧的隐藏 input（互斥用）
 
   const wrap = el('div', 'ms');
   const control = el('button', 'ms-control');
@@ -2033,9 +2046,9 @@ function notifyMultiSelect(initial, emptyText) {
   custom.append(customIn);
   pop.append(list, custom);
 
-  const read = (node) =>
+  const read = (node?: any) =>
     String((node || input).value || '').split(',').map((x) => x.trim()).filter(Boolean);
-  const write = (list2) => {
+  const write = (list2: any[]) => {
     input.value = list2.join(',');
     input.dispatchEvent(new Event('input', { bubbles: true }));
   };
@@ -2069,7 +2082,7 @@ function notifyMultiSelect(initial, emptyText) {
     }
   };
 
-  const boxes = {};
+  const boxes: Record<string, HTMLInputElement> = {};
   const rebuild = () => {
     const names = Array.from(new Set([
       ...(state.plugins || []).map((p) => p && p.name),
@@ -2117,8 +2130,8 @@ function notifyMultiSelect(initial, emptyText) {
     control.setAttribute('aria-expanded', 'false');
     document.removeEventListener('mousedown', onDoc, true);
   };
-  const onDoc = (ev) => {
-    if (!wrap.contains(ev.target)) close();
+  const onDoc = (ev: Event) => {
+    if (!(ev.target instanceof Node) || !wrap.contains(ev.target)) close();
   };
   const open = () => {
     rebuild();
@@ -2146,7 +2159,7 @@ function notifyMultiSelect(initial, emptyText) {
     paint();
   });
   wrap.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') close();
+    if ((ev as KeyboardEvent).key === 'Escape') close();
   });
   input.addEventListener('input', paint);
 
@@ -2155,11 +2168,11 @@ function notifyMultiSelect(initial, emptyText) {
   return {
     node: wrap,
     input,
-    setOther(node) { other = node; },
+    setOther(node: any) { other = node; },
   };
 }
 
-function notifyInput(value, placeholder, type) {
+function notifyInput(value: any, placeholder?: string, type?: string) {
   const i = el('input', 'input');
   i.type = type || 'text';
   i.placeholder = placeholder || '';
@@ -2167,7 +2180,7 @@ function notifyInput(value, placeholder, type) {
   return i;
 }
 
-function notifySelect(pairs, cur) {
+function notifySelect(pairs: any[], cur?: string) {
   const s = el('select', 'input');
   for (const pair of pairs) {
     const o = el('option', '', pair[1]);
@@ -2178,13 +2191,13 @@ function notifySelect(pairs, cur) {
   return s;
 }
 
-function notifyGroup(title) {
+function notifyGroup(title: string) {
   const g = el('div', 'chan-group');
   g.append(el('h4', '', title));
   return g;
 }
 
-function notifyEmpty(box, title, text, buttons) {
+function notifyEmpty(box: HTMLElement, title: string, text?: string, buttons: any[] = []) {
   const wrap = el('div', 'notify-empty');
   wrap.append(el('h3', '', title));
   wrap.append(el('p', '', text));
@@ -2212,7 +2225,7 @@ function renderNotifyMain() {
     return;
   }
   if (NOTIFY.seg === 'routes') {
-    const r = (d.routes || []).find((x) => x.id === NOTIFY.route);
+    const r = (d.routes || []).find((x: any) => x.id === NOTIFY.route);
     if (!r) {
       const add = el('button', 'btn btn-primary', '新建推送');
       add.type = 'button';
@@ -2234,7 +2247,7 @@ function renderNotifyMain() {
     }
     renderRouteEditor(box, r);
   } else {
-    const c = (d.channels || []).find((x) => x.id === NOTIFY.channel);
+    const c = (d.channels || []).find((x: any) => x.id === NOTIFY.channel);
     if (!c) {
       const add = el('button', 'btn btn-primary', '添加渠道');
       add.type = 'button';
@@ -2251,7 +2264,7 @@ function renderNotifyMain() {
   }
 }
 
-function notifyCheck(label, checked) {
+function notifyCheck(label: string, checked: boolean) {
   const wrap = el('label', 'chan-check');
   const i = el('input');
   i.type = 'checkbox';
@@ -2261,14 +2274,14 @@ function notifyCheck(label, checked) {
   return { node: wrap, input: i };
 }
 
-function notifyFoot(box, buttons) {
+function notifyFoot(box: HTMLElement, buttons: any[] = []) {
   const foot = el('div', 'chan-actions');
   for (const b of buttons) foot.append(b);
   box.append(foot);
   return foot;
 }
 
-function notifyBtn(text, kind, onClick) {
+function notifyBtn(text: string, kind?: string, onClick?: () => void) {
   const b = el('button', 'btn' + (kind ? ' ' + kind : ''), text);
   b.type = 'button';
   if (onClick) b.addEventListener('click', onClick);
@@ -2277,15 +2290,16 @@ function notifyBtn(text, kind, onClick) {
 
 // ---------------------------------------------------------------- 推送编辑器
 
-function renderRouteEditor(box, r) {
+function renderRouteEditor(box: HTMLElement, r: any) {
   const d = NOTIFY.data;
+  if (!d) return;
   const chans = d.channels || [];
 
   // ---- 基本 ----
   const g1 = notifyGroup('基本');
   const grid1 = el('div', 'chan-grid');
   const name = notifyInput(r.name || r.id, '比如 任务失败 → 手机');
-  const chanPairs = chans.map((c) => [c.id, (c.name || c.id) + ' · ' + notifyKindLabel(c.kind)]);
+  const chanPairs = chans.map((c: any) => [c.id, (c.name || c.id) + ' · ' + notifyKindLabel(c.kind)]);
   if (!r.channel_ok) chanPairs.unshift([r.channel, r.channel + '（渠道缺失！）']);
   const chan = notifySelect(chanPairs, r.channel);
   const en = notifyCheck('启用', r.enabled);
@@ -2333,7 +2347,7 @@ function renderRouteEditor(box, r) {
     ['plugin', '插件喊话'],
     ['system', '面板自身'],
   ];
-  const evInputs = {};
+  const evInputs: Record<string, HTMLInputElement> = {};
   for (const pair of EVENTS) {
     const c = notifyCheck(pair[1], (r.events || []).indexOf(pair[0]) >= 0);
     evInputs[pair[0]] = c.input;
@@ -2385,7 +2399,7 @@ function renderRouteEditor(box, r) {
   g2.append(atBox);
   box.append(g2);
 
-  const syncMode = (m) => {
+  const syncMode = (m: string) => {
     segEvents.setAttribute('aria-pressed', m === 'events' ? 'true' : 'false');
     segAt.setAttribute('aria-pressed', m === 'at' ? 'true' : 'false');
     eventsBox.classList.toggle('hidden', m === 'at');
@@ -2470,7 +2484,7 @@ function renderRouteEditor(box, r) {
   );
 }
 
-async function notifySaveRoute(r, f) {
+async function notifySaveRoute(r: any, f: any) {
   const body = {
     name: f.name || r.id,
     channel: f.channel,
@@ -2506,11 +2520,11 @@ async function notifySaveRoute(r, f) {
     notify('推送已保存', 'ok');
     await renderNotifyTab();
   } catch (e) {
-    notify(e.message || '保存失败', 'err');
+    notify((e as Error).message || '保存失败', 'err');
   }
 }
 
-async function notifyTestRoute(id) {
+async function notifyTestRoute(id: string) {
   try {
     const d = await api('/api/notify/routes/' + encodeURIComponent(id) + '/test', {
       method: 'POST',
@@ -2520,11 +2534,11 @@ async function notifyTestRoute(id) {
     notify(one.ok ? '试发成功' : '试发失败：' + (one.error || '未知原因'), one.ok ? 'ok' : 'err');
     await renderNotifyTab();
   } catch (e) {
-    notify(e.message || '试发失败', 'err');
+    notify((e as Error).message || '试发失败', 'err');
   }
 }
 
-async function notifyToggleRoute(r) {
+async function notifyToggleRoute(r: any) {
   try {
     await api('/api/notify/routes/' + encodeURIComponent(r.id) + '/toggle', {
       method: 'POST',
@@ -2532,11 +2546,11 @@ async function notifyToggleRoute(r) {
     });
     await renderNotifyTab();
   } catch (e) {
-    notify(e.message || '操作失败', 'err');
+    notify((e as Error).message || '操作失败', 'err');
   }
 }
 
-async function notifyDeleteRoute(r) {
+async function notifyDeleteRoute(r: any) {
   if (!(await askConfirm('删除推送「' + (r.name || r.id) + '」？渠道 ' + r.channel + ' 会保留。', '删除'))) return;
   try {
     await api('/api/notify/routes/' + encodeURIComponent(r.id), { method: 'DELETE' });
@@ -2544,7 +2558,7 @@ async function notifyDeleteRoute(r) {
     notify('推送已删除（渠道保留）', 'ok');
     await renderNotifyTab();
   } catch (e) {
-    notify(e.message || '删除失败', 'err');
+    notify((e as Error).message || '删除失败', 'err');
   }
 }
 
@@ -2553,7 +2567,7 @@ async function notifyDeleteRoute(r) {
 
 // 密钥控件：三态 —— 未设置（明文输入）/ 已设置 *** + [替换][清除] / 清除待保存。
 // 「留空 = 不改」和「清除」必须分开：前者是没动，后者是显式发空串。
-function notifySecretBox(has, placeholder) {
+function notifySecretBox(has: boolean, placeholder?: string) {
   const wrap = el('div', 'chan-secret');
   const st = { mode: has ? 'keep' : 'edit' };
   const input = notifyInput('', placeholder || '填上凭据', 'password');
@@ -2598,8 +2612,8 @@ function notifySecretBox(has, placeholder) {
   };
 }
 
-function notifyHeaderPairs(text) {
-  const out = {};
+function notifyHeaderPairs(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
   for (const line of String(text || '').split('\n')) {
     const i = line.indexOf(':');
     if (i <= 0) continue;
@@ -2610,11 +2624,11 @@ function notifyHeaderPairs(text) {
   return out;
 }
 
-function renderChannelEditor(box, c) {
+function renderChannelEditor(box: HTMLElement, c: any) {
   const isNew = !c.id;
   const kind = c.kind || 'wecom';
-  const fields = KIND_FIELDS[kind] || ['url'];
-  const vals = {};
+  const fields: string[] = KIND_FIELDS[kind] || ['url'];
+  const vals: Record<string, any> = {};
 
   // ---- 基本 ----
   const g1 = notifyGroup('基本');
@@ -2635,7 +2649,7 @@ function renderChannelEditor(box, c) {
   if (isNew) {
     kindSel.addEventListener('change', () => {
       // 换类型要换字段集合：存草稿再重画（已填的值留着）
-      const keep = { id: null, name: name.value, kind: kindSel.value, enabled: en.input.checked };
+      const keep: Record<string, any> = { id: null, name: name.value, kind: kindSel.value, enabled: en.input.checked };
       for (const k of Object.keys(vals)) {
         const v = vals[k];
         keep[k] = v && typeof v.value === 'function' ? v.value() : undefined;
@@ -2652,7 +2666,7 @@ function renderChannelEditor(box, c) {
   const grid2 = el('div', 'chan-grid');
   const hasSecret = !!c.has_secret || (kind === 'smtp' && !!c.has_pass);
 
-  const addField = (key) => {
+  const addField = (key: string) => {
     if (key === 'url') {
       const i = notifyInput(c.url || '', 'https://…');
       vals.url = i;
@@ -2798,13 +2812,13 @@ function renderChannelEditor(box, c) {
 
   // 被哪些推送引用
   if (!isNew) {
-    const refs = (NOTIFY.data.routes || []).filter((r) => r.channel === c.id);
+    const refs = ((NOTIFY.data && NOTIFY.data.routes) || []).filter((r: any) => r.channel === c.id);
     if (refs.length) {
       box.append(
         el(
           'p',
           'chan-refs',
-          '被 ' + refs.length + ' 条推送引用：' + refs.map((r) => r.name || r.id).join('、') + '（删之前先改它们）',
+          '被 ' + refs.length + ' 条推送引用：' + refs.map((r: any) => r.name || r.id).join('、') + '（删之前先改它们）',
         ),
       );
     }
@@ -2812,12 +2826,12 @@ function renderChannelEditor(box, c) {
 
   // ---- 底部动作 ----
   const collect = () => {
-    const out = {
+    const out: Record<string, any> = {
       name: name.value.trim() || c.id || '',
       enabled: en.input.checked,
       kind,
     };
-    const grab = (k) => {
+    const grab = (k: string) => {
       const v = vals[k];
       if (!v) return;
       if (k === 'secret' || k === 'pass') {

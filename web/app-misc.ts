@@ -73,6 +73,7 @@ async function notifyDeleteChannel(c: any) {
 
 function renderNotifySettings(box: any) {
   const d = NOTIFY.data;
+  if (!d) return;
   const g = notifyGroup('全局设置');
   const grid = el('div', 'chan-grid');
   const lvl = notifySelect(
@@ -119,7 +120,7 @@ function renderNotifySettings(box: any) {
 
 function notifyAdd() {
   if (NOTIFY.seg === 'routes') {
-    const chans = (NOTIFY.data.channels || []).filter((c: any) => c.enabled);
+    const chans = ((NOTIFY.data && NOTIFY.data.channels) || []).filter((c: any) => c.enabled);
     if (!chans.length) {
       notify('先添加一个渠道（推送要有投递端）', 'err');
       NOTIFY.seg = 'channels';
@@ -287,7 +288,7 @@ async function notifyTestAll() {
 function wireNotify() {
   for (const btn of document.querySelectorAll<HTMLElement>('#notify-seg .seg-item')) {
     btn.addEventListener('click', () => {
-      NOTIFY.seg = btn.dataset.seg;
+      NOTIFY.seg = btn.dataset.seg || 'routes';
       NOTIFY.draft = null;
       renderNotifySide();
       renderNotifyMain();
@@ -1738,7 +1739,7 @@ function setView(name: string) {
   // 进设置页时拉一次"装过哪些界面包"（`/api/state` 只带当前来源）。
   // 放在这里而不是 renderSettings 里：那边每 5 秒轮询都会重跑，会变成请求风暴；
   // 也不靠"上次试过的时间戳"来猜 —— 切页本来就该是最新的一份。
-  if (viewKey === 'settings') { loadUiPack(); checkUiPackUpdate(); }
+  if (viewKey === 'settings') { loadUiPack(); checkUiPackUpdate(false); }
   // 切走日志页就把它的 DOM 倒掉：那几百行只在它可见时才有用，
   // 留着就是让隐藏视图替整个页面背一份节点（回来时 renderLogs() 会按 state.logs 重建）。
   if (viewKey !== 'logs') {
@@ -2424,7 +2425,7 @@ function bind() {
 
   // 设置页签
   for (const b of document.querySelectorAll<HTMLElement>('[data-tab]')) {
-    b.addEventListener('click', () => setSettingsTab(b.dataset.tab));
+    b.addEventListener('click', () => setSettingsTab(b.dataset.tab || 'general'));
   }
   $('config-save').addEventListener('click', saveConfig);
   // 面板设置表单

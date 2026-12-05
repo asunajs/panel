@@ -68,6 +68,8 @@ interface PluginRow {
   title?: string;
   /** 按需加载：这次启动没装进内存。 */
   lazy?: boolean;
+  /** 清单要求的最低界面包版本（`ui_min`）。 */
+  min_ui?: string;
   /** 清单（`<name>.panel.json`）：标题、版本、声明式页面都在里面。 */
   manifest?: PluginManifest | null;
 }
@@ -128,12 +130,20 @@ interface FileRow {
 /** 一个脚本（`/api/scripts` 的一行）。 */
 interface ScriptRow {
   name: string;
+  /** 任务名（排程时显示用；缺省回落文件名）。 */
+  task?: string;
   title?: string;
   runtime?: string;
   cron?: string | null;
   budget_ms?: number;
   enabled?: boolean;
   last_run?: number | null;
+  /** 上一次运行的结果（ok / error / …）。 */
+  last_status?: string | null;
+  /** 下一次到点时刻（毫秒）；没排程就没有。 */
+  next_at?: number | null;
+  /** 文件还在不在（被删了但库里还记着 → 界面标「文件缺失」）。 */
+  exists?: boolean;
   runs?: number;
 }
 
@@ -193,9 +203,13 @@ interface PanelState {
   view: string;
   version: string;
   os: string;
-  ui: { source: string; version: string };
-  uiInstalled: unknown[];
-  uiLatest: unknown;
+  /** 当前界面资源来源：builtin（编在二进制里）/ pack（界面包）。 */
+  ui: Record<string, any>;
+  uiInstalled: Record<string, any>[];
+  /** 界面包更新检查的结果（available / version / url / size …）。 */
+  uiLatest: Record<string, any> | null;
+  /** 界面包列表读回来没有（避免重复请求）。 */
+  uiLoaded?: boolean;
   /** 一键更新的任务状态（phase: idle/downloading/ready/draining/restarting/failed）。 */
   updateJob: Record<string, any>;
   auth: boolean;
@@ -268,51 +282,6 @@ interface PanelState {
 // 先在这里按「参数宽松、返回值 any」声明；等它迁过来就把这一整块删掉。
 declare function openPluginSource(name: string): Promise<void>;
 declare function deletePlugin(name: string): Promise<void>;
-
-// app-settings.js 还没迁到 .ts（另一会话正在改它）。这些名字它定义、app-misc 在用 ——
-// 先按「参数宽松、返回值 any」声明，等 app-settings 迁过来就把这一整块删掉
-// （那时它们是真定义，类型检查自然接上）。
-declare var NOTIFY: any;
-declare var NOTIFY_KINDS: any;
-declare function changeTokenBox(): any;
-declare function checkUiPackUpdate(force?: any): any;
-declare function configError(msg?: any): any;
-declare function createPlugin(): any;
-declare function createScript(): any;
-declare function formatConfig(): any;
-declare function installUiPack(file?: any): any;
-declare function loadConfig(): any;
-declare function loadConfigEditor(): any;
-declare function loadPluginFiles(): any;
-declare function loadScripts(): any;
-declare function loadUiPack(): any;
-declare function notifyBtn(text?: any, kind?: any, onClick?: any): any;
-declare function notifyFoot(box?: any, buttons?: any): any;
-declare function notifyGroup(title?: any): any;
-declare function notifyInput(value?: any, placeholder?: any, type?: any): any;
-declare function notifyLine(label?: any, node?: any, hint?: any, wide?: any): any;
-declare function notifySelect(pairs?: any, cur?: any): any;
-declare function openNewPlugin(): any;
-declare function openNewScript(): any;
-declare function openScriptSource(name?: any): any;
-declare function panelConfirm(opts?: any): any;
-declare function renderNotifyMain(): any;
-declare function renderNotifySide(): any;
-declare function renderNotifyTab(): any;
-declare function renderScripts(): any;
-declare function renderUiPack(): any;
-declare function resetUiPack(): any;
-declare function runScript(name?: any): any;
-declare function runTest(): any;
-declare function saveConfig(): any;
-declare function saveConfigForm(): any;
-declare function savePluginSource(): any;
-declare function saveScriptSource(): any;
-declare function setSettingsTab(name?: any): any;
-declare function setupBox(): any;
-declare function splitList(text?: any): any;
-declare function srcGotoLine(): any;
-declare function srcPosRefresh(): any;
 
 const TOKEN_KEY = 'panel-llrt-token';
 const THEME_KEY = 'panel-llrt-theme';
@@ -690,6 +659,8 @@ interface ApiOpts {
   headers?: Record<string, string>;
   body?: unknown;
   signal?: AbortSignal;
+  /** 写操作：带上 `x-panel` 头（后端据此要求写权限）。method 不是 GET 时自动加。 */
+  write?: boolean;
 }
 
 /** 面板自己的 JSON 接口。返回 `any`：各端点的形状不一样，调用方按需收窄 ——
