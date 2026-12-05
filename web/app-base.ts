@@ -82,6 +82,8 @@ interface PluginManifest {
   config?: { fields?: unknown[]; actions?: unknown[] };
   views?: unknown[];
   warnings?: string[];
+  /** 面板打开时要调的插件路由（清单里声明的）。 */
+  on_panel_open?: string;
 }
 
 /** 一次运行（runs 表的一行）。 */
@@ -119,6 +121,8 @@ interface FileRow {
   entry?: string;
   nav?: { title: string; order: number } | null;
   declared_ui?: boolean;
+  /** 这个插件的界面是不是「系列共享」的那份（`<series>.webui/`）。 */
+  series_webui?: boolean;
 }
 
 /** 一个脚本（`/api/scripts` 的一行）。 */
@@ -192,7 +196,8 @@ interface PanelState {
   ui: { source: string; version: string };
   uiInstalled: unknown[];
   uiLatest: unknown;
-  updateJob: { phase: string };
+  /** 一键更新的任务状态（phase: idle/downloading/ready/draining/restarting/failed）。 */
+  updateJob: Record<string, any>;
   auth: boolean;
   plugins: PluginRow[];
   files: FileRow[];
@@ -241,32 +246,73 @@ interface PanelState {
   suspended?: string[];
   /** 有文件但没加载起来的插件：[{name, error}]。 */
   failed: { name: string; error?: string }[];
+  /** 保留策略（运行记录/日志各留多少条）。 */
+  retention?: Record<string, any>;
   /** 通知发件箱（外发渠道的待发/失败计数）。 */
   outbox?: Record<string, unknown>;
   /** 库文件大小等读数。 */
   db?: Record<string, unknown>;
+  /** 「面板已打开」钩子跑过没有（键是「插件 + 钩子路径」）。 */
+  panelHooksDone?: Set<string>;
+  /** 每个钩子试了几次（超过上限就不试了）。 */
+  panelHookTries?: Map<string, number>;
+  /** 检查更新的状态（6 小时缓存 + 手动触发）。 */
+  update: Record<string, any>;
+  /** 正在盯着的更新任务（重启后回来看进度用）。 */
+  updateWatching?: unknown;
   /** 刷新重入保护（第 190 轮）：慢网下一轮没回来时，5s 后的定时器直接跳过。 */
   refreshing?: boolean;
 }
 
-// 下面几个函数住在 app-views / app-misc 里（还没迁到 .ts）。先声明一下形状，
-// 等它们迁过来时把这里删掉 —— 那时就是真正的跨文件类型检查了。
-declare function pushThemeToFrame(): void;
-declare function refresh(): Promise<void>;
-declare function loadDashboard(): Promise<void>;
-// 下面这些住在 app-settings / app-misc（app-panels 已迁完，那几条声明已删）。
-declare function act(path: string, okMsg: string, body?: unknown): Promise<void>;
-declare function pluginWebMissing(name: string): boolean;
+// app-settings.js 还没迁到 .ts（另一会话正在改它）。它定义、别的文件在用的名字
+// 先在这里按「参数宽松、返回值 any」声明；等它迁过来就把这一整块删掉。
 declare function openPluginSource(name: string): Promise<void>;
-declare function makeDropdown(
-  box: HTMLElement,
-  opts: { value: string; label: string }[],
-  current: string,
-  onPick: (v: string) => void,
-): void;
-declare function loadRuns(reset?: boolean): Promise<void>;
 declare function deletePlugin(name: string): Promise<void>;
-declare function closeOpenDropdown(): void;
+
+// app-settings.js 还没迁到 .ts（另一会话正在改它）。这些名字它定义、app-misc 在用 ——
+// 先按「参数宽松、返回值 any」声明，等 app-settings 迁过来就把这一整块删掉
+// （那时它们是真定义，类型检查自然接上）。
+declare var NOTIFY: any;
+declare var NOTIFY_KINDS: any;
+declare function changeTokenBox(): any;
+declare function checkUiPackUpdate(force?: any): any;
+declare function configError(msg?: any): any;
+declare function createPlugin(): any;
+declare function createScript(): any;
+declare function formatConfig(): any;
+declare function installUiPack(file?: any): any;
+declare function loadConfig(): any;
+declare function loadConfigEditor(): any;
+declare function loadPluginFiles(): any;
+declare function loadScripts(): any;
+declare function loadUiPack(): any;
+declare function notifyBtn(text?: any, kind?: any, onClick?: any): any;
+declare function notifyFoot(box?: any, buttons?: any): any;
+declare function notifyGroup(title?: any): any;
+declare function notifyInput(value?: any, placeholder?: any, type?: any): any;
+declare function notifyLine(label?: any, node?: any, hint?: any, wide?: any): any;
+declare function notifySelect(pairs?: any, cur?: any): any;
+declare function openNewPlugin(): any;
+declare function openNewScript(): any;
+declare function openScriptSource(name?: any): any;
+declare function panelConfirm(opts?: any): any;
+declare function renderNotifyMain(): any;
+declare function renderNotifySide(): any;
+declare function renderNotifyTab(): any;
+declare function renderScripts(): any;
+declare function renderUiPack(): any;
+declare function resetUiPack(): any;
+declare function runScript(name?: any): any;
+declare function runTest(): any;
+declare function saveConfig(): any;
+declare function saveConfigForm(): any;
+declare function savePluginSource(): any;
+declare function saveScriptSource(): any;
+declare function setSettingsTab(name?: any): any;
+declare function setupBox(): any;
+declare function splitList(text?: any): any;
+declare function srcGotoLine(): any;
+declare function srcPosRefresh(): any;
 
 const TOKEN_KEY = 'panel-llrt-token';
 const THEME_KEY = 'panel-llrt-theme';
@@ -287,6 +333,7 @@ const state: PanelState = {
   uiLatest: null,
   /** 一键更新任务：idle / downloading / ready / draining / restarting / failed。 */
   updateJob: { phase: 'idle' },
+  update: {},
   auth: false,
   plugins: [],
   /** 插件目录里的文件（含未加载的：语法错的插件只能在界面里修）。 */

@@ -2,7 +2,7 @@
 // 视图切换与 main()。main() 必须是最后被调用的（它绑事件、起轮询）。
 // ---------------------------------------------------------------- 渠道动作
 
-async function notifySaveChannel(c, body) {
+async function notifySaveChannel(c: any, body: any) {
   try {
     if (c.id) {
       await api('/api/notify/channels/' + encodeURIComponent(c.id), {
@@ -19,11 +19,11 @@ async function notifySaveChannel(c, body) {
     }
     await renderNotifyTab();
   } catch (e) {
-    notify(e.message || '保存失败', 'err');
+    notify((e as Error).message || '保存失败', 'err');
   }
 }
 
-async function notifyTestChannel(c) {
+async function notifyTestChannel(c: any) {
   if (!c.id) {
     notify('先保存再试发', 'err');
     return;
@@ -37,11 +37,11 @@ async function notifyTestChannel(c) {
     notify(one.ok ? '试发成功' : '试发失败：' + (one.error || '未知原因'), one.ok ? 'ok' : 'err');
     await renderNotifyTab();
   } catch (e) {
-    notify(e.message || '试发失败', 'err');
+    notify((e as Error).message || '试发失败', 'err');
   }
 }
 
-async function notifyDuplicateChannel(c) {
+async function notifyDuplicateChannel(c: any) {
   if (!c.id) return;
   try {
     const d = await api('/api/notify/channels/' + encodeURIComponent(c.id) + '/duplicate', {
@@ -52,11 +52,11 @@ async function notifyDuplicateChannel(c) {
     notify('已复制为 ' + d.id + '，密钥一起带过来了 —— 改它的地址/密钥就得到另一条同类型渠道', 'ok');
     await renderNotifyTab();
   } catch (e) {
-    notify(e.message || '复制失败', 'err');
+    notify((e as Error).message || '复制失败', 'err');
   }
 }
 
-async function notifyDeleteChannel(c) {
+async function notifyDeleteChannel(c: any) {
   if (!c.id) return;
   if (!(await askConfirm('删除渠道「' + (c.name || c.id) + '」？被推送引用着的话会拒绝删除。', '删除'))) return;
   try {
@@ -65,13 +65,13 @@ async function notifyDeleteChannel(c) {
     notify('渠道已删除', 'ok');
     await renderNotifyTab();
   } catch (e) {
-    notify(e.message || '删除失败', 'err');
+    notify((e as Error).message || '删除失败', 'err');
   }
 }
 
 // ---------------------------------------------------------------- 全局设置
 
-function renderNotifySettings(box) {
+function renderNotifySettings(box: any) {
   const d = NOTIFY.data;
   const g = notifyGroup('全局设置');
   const grid = el('div', 'chan-grid');
@@ -106,7 +106,7 @@ function renderNotifySettings(box) {
       notify('全局设置已保存', 'ok');
       await renderNotifyTab();
     } catch (e) {
-      notify(e.message || '保存失败', 'err');
+      notify((e as Error).message || '保存失败', 'err');
     }
   });
   notifyFoot(box, [save]);
@@ -119,7 +119,7 @@ function renderNotifySettings(box) {
 
 function notifyAdd() {
   if (NOTIFY.seg === 'routes') {
-    const chans = (NOTIFY.data.channels || []).filter((c) => c.enabled);
+    const chans = (NOTIFY.data.channels || []).filter((c: any) => c.enabled);
     if (!chans.length) {
       notify('先添加一个渠道（推送要有投递端）', 'err');
       NOTIFY.seg = 'channels';
@@ -183,7 +183,7 @@ async function notifyToggleJson() {
       notify('JSON 语法没问题（保存时还会做语义校验）', 'ok');
     } catch (e) {
       err.classList.remove('hidden');
-      err.textContent = 'JSON 写坏了：' + e.message;
+      err.textContent = 'JSON 写坏了：' + (e as Error).message;
     }
   });
   const save = notifyBtn('保存', 'btn-primary', async () => {
@@ -192,7 +192,7 @@ async function notifyToggleJson() {
       obj = JSON.parse(ta.value);
     } catch (e) {
       err.classList.remove('hidden');
-      err.textContent = 'JSON 写坏了：' + e.message;
+      err.textContent = 'JSON 写坏了：' + (e as Error).message;
       return;
     }
     try {
@@ -206,7 +206,7 @@ async function notifyToggleJson() {
       await renderNotifyTab();
     } catch (e) {
       err.classList.remove('hidden');
-      err.textContent = e.message || '保存失败';
+      err.textContent = (e as Error).message || '保存失败';
     }
   });
   notifyFoot(box, [check, save]);
@@ -231,8 +231,8 @@ function renderNotifyOutbox() {
   }
   // 名字（表里只有 ch0 / ch0-default 这种内部 id）。
   // 发件箱存 id 是对的 —— 渠道能改名、规则能删，历史不该跟着变；显示时再查一次名字。
-  const chById = new Map((d.channels || []).map((c) => [c.id, c]));
-  const rtById = new Map((d.routes || []).map((r) => [r.id, r]));
+  const chById = new Map<string, any>((d.channels || []).map((c: any) => [c.id, c] as [string, any]));
+  const rtById = new Map<string, any>((d.routes || []).map((r: any) => [r.id, r] as [string, any]));
   const wrap = el('div', 'table-wrap');
   const table = el('table', 'table');
   const thead = el('thead');
@@ -275,17 +275,17 @@ function renderNotifyOutbox() {
 async function notifyTestAll() {
   try {
     const d = await api('/api/notify/test', { method: 'POST', body: {} });
-    const ok = (d.results || []).filter((x) => x.ok).length;
+    const ok = (d.results || []).filter((x: any) => x.ok).length;
     const bad = (d.results || []).length - ok;
     notify('试发：' + ok + ' 个成功' + (bad ? '，' + bad + ' 个失败' : ''), bad ? 'err' : 'ok');
     await renderNotifyTab();
   } catch (e) {
-    notify(e.message || '试发失败', 'err');
+    notify((e as Error).message || '试发失败', 'err');
   }
 }
 
 function wireNotify() {
-  for (const btn of document.querySelectorAll('#notify-seg .seg-item')) {
+  for (const btn of document.querySelectorAll<HTMLElement>('#notify-seg .seg-item')) {
     btn.addEventListener('click', () => {
       NOTIFY.seg = btn.dataset.seg;
       NOTIFY.draft = null;
@@ -309,19 +309,19 @@ function wireNotify() {
         notify('重试了 ' + (d.retried || 0) + ' 条', 'ok');
         await renderNotifyTab();
       } catch (e) {
-        notify(e.message || '重试失败', 'err');
+        notify((e as Error).message || '重试失败', 'err');
       }
     });
   }
 }
 
-async function testNotify(id) {
+async function testNotify(id: any) {
   try {
     const r = await api('/api/notify/test', { method: 'POST', body: id ? { channel: id } : {} });
-    const bad = (r.results || []).filter(x => !x.ok);
+    const bad = (r.results || []).filter((x: any) => !x.ok);
     notify(bad.length ? (bad[0].channel + ' 失败：' + bad[0].error) : '试发成功', bad.length ? 'err' : 'ok');
   } catch (e) {
-    notify(e.message || '试发失败', 'err');
+    notify((e as Error).message || '试发失败', 'err');
   }
   renderNotifyTab();
 }
@@ -331,7 +331,7 @@ async function retryNotify() {
     const r = await api('/api/notify/outbox/retry', { method: 'POST', body: {} });
     notify(r.retried ? ('已打回 ' + r.retried + ' 条，等下一次扫描') : '没有要重试的', 'ok');
   } catch (e) {
-    notify(e.message || '重试失败', 'err');
+    notify((e as Error).message || '重试失败', 'err');
   }
   renderNotifyTab();
 }
@@ -350,7 +350,7 @@ function migrateBox() {
     '没装 0.4 版的插件，它们的任务会先以占位形式列着，装上后自动接管。'));
 
   // 迁移内容勾选框（对应后端 Opts 的各项开关）
-  const MIGRATE_OPTS = [
+  const MIGRATE_OPTS: [string, string, boolean][] = [
     ['with_tasks', '任务与脚本任务', true],
     ['with_runs_history', '运行历史', true],
     ['with_notify', '通知渠道（迁完默认停用）', true],
@@ -358,7 +358,7 @@ function migrateBox() {
     ['with_scripts', '脚本文件目录', true],
     ['adopt_token', '接过旧令牌（仅当面板还没设口令；有口令则不覆盖）', false],
   ];
-  const optState = {};
+  const optState: Record<string, boolean> = {};
   const optsRow = el('div', 'actions migrate-opts');
   for (const [key, label, def] of MIGRATE_OPTS) {
     optState[key] = def;
@@ -384,7 +384,7 @@ function migrateBox() {
   const list = el('div', 'migrate-list');
   box.append(list);
 
-  const line = (c) => {
+  const line = (c: any) => {
     const item = el('div', 'migrate-item');
     const main = el('div', 'migrate-main');
     main.append(el('div', 'migrate-path', c.path));
@@ -408,7 +408,7 @@ function migrateBox() {
         item.remove();
         notify('已忽略：' + c.path);
       } catch (e) {
-        notify(e instanceof Unauthorized ? '需要令牌' : (e.message || '操作失败'), 'err');
+        notify(e instanceof Unauthorized ? '需要令牌' : ((e as Error).message || '操作失败'), 'err');
       }
     });
     acts.append(pv, go, ignore);
@@ -416,7 +416,7 @@ function migrateBox() {
     return item;
   };
 
-  async function runScan(path) {
+  async function runScan(path: string) {
     clear(list);
     scanBtn.disabled = true;
     try {
@@ -430,7 +430,7 @@ function migrateBox() {
       }
       for (const c of cs) list.append(line(c));
     } catch (e) {
-      notify(e instanceof Unauthorized ? '需要令牌' : (e.message || '扫描失败'), 'err');
+      notify(e instanceof Unauthorized ? '需要令牌' : ((e as Error).message || '扫描失败'), 'err');
     } finally {
       scanBtn.disabled = false;
     }
@@ -439,43 +439,43 @@ function migrateBox() {
   // 卡片一渲染就自动扫（安装时后端会自动检查并提示一次；这里让用户随时能看到候选）
   runScan('');
 
-  async function doPreview(path, item) {
+  async function doPreview(path: string, item: any) {
     try {
       const d = await api('/api/migrate/preview', { method: 'POST', body: { source: path } });
       const p = d.preview || {};
       const box2 = el('div', 'migrate-preview');
-      const ns = (p.namespaces || []).map((n) => n.name + ' ' + n.keys + ' 键').join('、');
+      const ns = (p.namespaces || []).map((n: any) => n.name + ' ' + n.keys + ' 键').join('、');
       box2.append(el('p', 'settings-note',
-        '会搬：state ' + (p.namespaces || []).reduce((a, n) => a + n.keys, 0) + ' 个键（' + (ns || '空') + '）· ' +
+        '会搬：state ' + (p.namespaces || []).reduce((a: number, n: any) => a + n.keys, 0) + ' 个键（' + (ns || '空') + '）· ' +
         '运行记录 ' + p.runs_rows + ' 行（目标已有 ' + p.target_runs + '）· 账号 ' +
         ((p.accounts || []).length) + ' 个' + ((p.orphan_bags || []).length ? '（另有 ' + p.orphan_bags.length + ' 个孤儿袋子默认不搬）' : '')));
       if ((p.tasks || []).length) {
-        const takeover = p.tasks.filter((x) => x.has_0_4).length;
+        const takeover = p.tasks.filter((x: any) => x.has_0_4).length;
         box2.append(el('p', 'settings-note',
           '插件任务 ' + p.tasks.length + ' 条（0.4 已有同名插件、迁完即接管的 ' + takeover +
           ' 条；其余是占位，装上 0.4 版后自动接管）· 脚本任务 ' + (p.script_jobs || []).length +
           ' 条 · 运行历史 ' + (p.runs_history || 0) + ' 条 · 通知渠道 ' + (p.push_channels || []).length + ' 条（迁完默认停用）'));
       }
       if ((p.plugins || []).length) {
-        const missing = p.plugins.filter((x) => !x.has_0_4).map((x) => x.name);
+        const missing = p.plugins.filter((x: any) => !x.has_0_4).map((x: any) => x.name);
         box2.append(el('p', 'settings-note' + (missing.length ? ' warn-note' : ''),
           missing.length
             ? '这些插件还没有 0.4 版，任务先以占位形式列着：' + missing.join('、')
             : '所有老插件都有 0.4 版，迁移后任务全部接管。'));
       }
       if ((p.plans || []).length) {
-        const on = p.plans.filter((x) => x.enabled).length;
+        const on = p.plans.filter((x: any) => x.enabled).length;
         box2.append(el('p', 'settings-note warn-note',
           '定时抢兑计划 ' + p.plans.length + ' 条（启用 ' + on + ' 条）—— 迁移后它们会按 cron 真的跑。' +
           '不想带着就不勾「任务与脚本任务」，或跑 CLI 加 --skip-schedules。'));
       }
       item.append(box2);
     } catch (e) {
-      notify(e instanceof Unauthorized ? '需要令牌' : (e.message || '预览失败'), 'err');
+      notify(e instanceof Unauthorized ? '需要令牌' : ((e as Error).message || '预览失败'), 'err');
     }
   }
 
-  async function doApply(path) {
+  async function doApply(path: string) {
     if (!(await askConfirm('把这个旧面板的状态搬进当前面板？\n写入前会自动快照；重复执行不会重复写。\n迁完要重启面板才生效。', '迁移'))) return;
     try {
       const d = await api('/api/migrate/apply', {
@@ -498,7 +498,7 @@ function migrateBox() {
       if (d.adopted_token) parts.push('旧令牌已接过');
       notify('迁移完成：' + parts.join('、') + (d.snapshot ? '（快照 ' + d.snapshot.split('/').pop() + '）' : '') + '。重启面板后生效', 'ok');
     } catch (e) {
-      notify(e instanceof Unauthorized ? '需要令牌' : (e.message || '迁移失败'), 'err');
+      notify(e instanceof Unauthorized ? '需要令牌' : ((e as Error).message || '迁移失败'), 'err');
     }
   }
 
@@ -533,11 +533,11 @@ async function runPanelOpenHooks() {
       state.panelHookTries.set(key, n);
       // 「插件正忙」不重试：钩子本身把插件占住了，重试只会再排 8 秒队、
       // 再刷一条 502 —— 插件慢是它自己的事，等下次打开面板再说。
-      const busy = e && (e.code === 'plugin_busy' || /正忙|没有响应/.test(e.message || ''));
+      const busy = (e as { code?: string }) && ((e as { code?: string }).code === 'plugin_busy' || /正忙|没有响应/.test((e as Error).message || ''));
       if (busy) state.panelHooksDone.add(key);
       // 其余失败前两次允许下一次 refresh 重试（插件可能还在装）；之后就不再骚扰。
       else if (n < 3) state.panelHooksDone.delete(key);
-      console.warn('panel-open hook failed:', p.name, e && e.message ? e.message : e);
+      console.warn('panel-open hook failed:', p.name, e && (e as Error).message ? (e as Error).message : e);
     }
   }
 }
@@ -550,7 +550,7 @@ async function runPanelOpenHooks() {
 
 /// 查一次（`force` = 用户手点「检查更新」）。失败只记在 `state.update.error`，
 /// 不弹条也不打扰 —— 断网/被墙是常态，一个版本提示不值得红一片。
-async function checkUpdate(force) {
+async function checkUpdate(force: boolean) {
   try {
     const d = await api('/api/update/check' + (force ? '?force=1' : ''));
     state.update = d || {};
@@ -558,7 +558,7 @@ async function checkUpdate(force) {
     // 还没登录/没令牌时是 401：这不是「查不到」，别看人一眼就报错
     state.update = e instanceof Unauthorized
       ? { current: state.version }
-      : { current: state.version, error: e.message || '查不到最新版本' };
+      : { current: state.version, error: (e as Error).message || '查不到最新版本' };
   }
   renderUpdate();
   return state.update;
@@ -566,17 +566,18 @@ async function checkUpdate(force) {
 
 /// 顶栏那个 pill + 设置页那块，都从这一处渲染。
 function renderUpdate() {
-  const u = state.update || {};
+  const u: Record<string, any> = state.update || {};
   const job = state.updateJob || { phase: 'idle' };
   const pillBtn = $('update-pill');
   if (pillBtn) {
     const panelShow = !!u.show || ['ready', 'draining', 'restarting', 'downloading'].includes(job.phase);
-    const ui = state.uiLatest || {};
+    const ui: Record<string, any> = (state.uiLatest as Record<string, any>) || {};
     const uiNew = !panelShow && ui.available && ui.version !== ((state.ui || {}).version || '');
     const show = panelShow || uiNew;
     pillBtn.classList.toggle('hidden', !show);
     if (show) {
-      const label = pillBtn.querySelector('.label');
+      const label = pillBtn.querySelector<HTMLElement>('.label');
+      if (!label) return;
       if (job.phase === 'ready') {
         label.textContent = '更新就绪 ' + (job.version || '');
         pillBtn.dataset.tip = '已下载并校验，点进去选择「重启以更新」或「稍后」';
@@ -675,9 +676,9 @@ function renderUpdate() {
   }
 
   // 本机就有构建产物时，先给「用本地构建」—— 自己编译的那台机器不该传上 GitHub 再下回来。
-  const local = Array.isArray(u.local) ? u.local.filter((x) => x && x.path) : [];
+  const local = Array.isArray(u.local) ? u.local.filter((x: any) => x && x.path) : [];
   if (local.length) {
-    const fresh = local.filter((x) => x.version && x.version !== (u.current || state.version));
+    const fresh = local.filter((x: any) => x.version && x.version !== (u.current || state.version));
     const box2 = el('div', 'cfg-inline');
     for (const cand of (fresh.length ? fresh : local).slice(0, 3)) {
       const b = el('button', 'btn btn-sm btn-primary',
@@ -725,7 +726,7 @@ function renderUpdate() {
   renderDashUpdate();
 }
 
-function updateDrainText(job) {
+function updateDrainText(job: any) {
   const parts = [];
   if ((job.active_tasks || []).length) parts.push('正在收尾 ' + job.active_tasks.length + ' 项');
   if ((job.loading_plugins || []).length) parts.push('加载插件 ' + job.loading_plugins.join('、'));
@@ -741,10 +742,10 @@ function updateDrainText(job) {
 function renderDashUpdate() {
   const panel = $('dash-update');
   if (!panel) return;
-  const u = state.update || {};
+  const u: Record<string, any> = state.update || {};
   const job = state.updateJob || { phase: 'idle' };
-  const local = Array.isArray(u.local) ? u.local.filter((x) => x && x.path) : [];
-  const localNew = local.filter((x) => x.version && String(x.version) !== String(u.current || state.version));
+  const local = Array.isArray(u.local) ? u.local.filter((x: any) => x && x.path) : [];
+  const localNew = local.filter((x: any) => x.version && String(x.version) !== String(u.current || state.version));
   const hasNews = !!u.has_update || localNew.length > 0 || ['ready', 'draining', 'restarting', 'downloading', 'failed'].includes(job.phase);
   panel.classList.toggle('hidden', !hasNews);
   if (!hasNews) return;
@@ -762,7 +763,7 @@ function renderDashUpdate() {
   if (!body) return;
   clear(body);
 
-  const line = (text) => el('p', 'settings-note', text);
+  const line = (text: string) => el('p', 'settings-note', text);
   const actions = el('div', 'cfg-inline');
 
   if (job.phase === 'draining' || job.phase === 'restarting' || job.phase === 'downloading') {
@@ -816,15 +817,15 @@ function renderDashUpdate() {
 }
 
 /** 从一段更新日志里取它自己的版本号（首行形如 0.9.7（2026-11-29））。 */
-function changelogVersionOf(text) {
+function changelogVersionOf(text: string) {
   const first = String(text || '').trim().split('\n')[0] || '';
   const m = /^(\d+\.\d+\.\d+)/.exec(first);
   return m ? m[1] : '';
 }
 
 /** 挑一段与目标版本对得上的说明；对不上就返回它的真实版本，让调用方标出来。 */
-function pickChangelog(version) {
-  const u = state.update || {};
+function pickChangelog(version: string) {
+  const u: Record<string, any> = state.update || {};
   const want = String(version || '').replace(/^v/, '');
   const cur = String(u.notes_current || '').trim();
   if (cur && changelogVersionOf(cur) === want) return { text: cur, version: want, exact: true };
@@ -841,7 +842,7 @@ function pickChangelog(version) {
  * 以前用 pre 原样贴：**粗体** 和反引号代码在纯文本里就是一堆符号，像没排完版（2026-11-29 截图）。
  * 只认三种：## 标题、- 列表、**粗体** / 反引号代码。不 innerHTML、不外链。
  */
-function openChangelog(title, text, note) {
+function openChangelog(title: string, text: string | null, note: string | null) {
   const box = $('changelog-body');
   const t = $('changelog-title');
   if (!box) return;
@@ -860,10 +861,10 @@ function openChangelog(title, text, note) {
 }
 
 /** 行级只认 ## 与 - ；行内只认粗体与反引号代码。反引号用 fromCharCode 取，源码里不写它。 */
-function renderChangelog(root, text) {
+function renderChangelog(root: HTMLElement, text: string) {
   const TICK = String.fromCharCode(96);
   const re = new RegExp('(\\*\\*[^*]+\\*\\*|' + TICK + '[^' + TICK + ']+' + TICK + ')');
-  const inline = (parent, s) => {
+  const inline = (parent: HTMLElement, s: string) => {
     for (const part of String(s).split(re)) {
       if (!part) continue;
       if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
@@ -916,7 +917,7 @@ function maybeAnnounceVersion() {
 }
 
 /** 用本机已有的二进制暂存更新（自己构建的那台机器走这条，不绕 GitHub）。 */
-async function stageLocal(path, version, btn) {
+async function stageLocal(path: string, version: string, btn: any) {
   if (btn) { btn.disabled = true; btn.textContent = '暂存中…'; }
   state.updateJob = { phase: 'downloading' };
   renderUpdate();
@@ -935,16 +936,16 @@ async function stageLocal(path, version, btn) {
     if (ok) await restartUpdate();
     else notify('本地构建已暂存，之后可随时回来点「重启以更新」', 'ok');
   } catch (e) {
-    state.updateJob = { phase: 'failed', error: e.message || '暂存失败' };
+    state.updateJob = { phase: 'failed', error: (e as Error).message || '暂存失败' };
     renderUpdate();
-    notify(e.message || '暂存失败', 'err');
+    notify((e as Error).message || '暂存失败', 'err');
   } finally {
     if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '用本地构建' + (version ? ' ' + version : ''); }
   }
 }
 
 /** 更新阶段一：只下载、校验、暂存；完成后问用户什么时候重启。 */
-async function downloadUpdate(btn) {
+async function downloadUpdate(btn: any) {
   if (btn) { btn.disabled = true; btn.textContent = '下载中…'; }
   state.updateJob = { phase: 'downloading' };
   renderUpdate();
@@ -963,9 +964,9 @@ async function downloadUpdate(btn) {
     if (ok) await restartUpdate();
     else notify('更新包已暂存，之后可随时回来点「重启以更新」', 'ok');
   } catch (e) {
-    state.updateJob = { phase: 'failed', error: e.message || '下载失败' };
+    state.updateJob = { phase: 'failed', error: (e as Error).message || '下载失败' };
     renderUpdate();
-    notify(e.message || '更新失败', 'err');
+    notify((e as Error).message || '更新失败', 'err');
   } finally {
     if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '下载更新'; }
   }
@@ -1026,7 +1027,7 @@ async function restartUpdate() {
     }
     notify('进程还没回来，请稍后手动刷新页面', 'err');
   } catch (e) {
-    notify(e.message || '更新失败', 'err');
+    notify((e as Error).message || '更新失败', 'err');
     try { state.updateJob = await api('/api/update/status'); renderUpdate(); } catch (_) {}
   } finally {
     state.updateWatching = false;
@@ -1040,25 +1041,25 @@ async function cancelUpdate() {
     renderUpdate();
     notify('已取消更新，恢复接收新任务', 'ok');
   } catch (e) {
-    notify(e.message || '取消失败', 'err');
+    notify((e as Error).message || '取消失败', 'err');
   }
 }
 
-async function skipUpdate(version) {
+async function skipUpdate(version: string) {
   try {
     await api('/api/update/skip', { method: 'POST', body: { version: version || '' } });
     state.update = { ...(state.update || {}), skipped: true, show: false };
     renderUpdate();
     toast('这个版本不再提示（换版本会重新提示）');
   } catch (e) {
-    notify(e.message || '记录失败', 'err');
+    notify((e as Error).message || '记录失败', 'err');
   }
 }
 
 /// 点顶栏那个 pill：直接滚到「设置 → 常规」的版本那块，省得用户找。
 function gotoUpdatePanel() {
   location.hash = '#settings';
-  const tab = document.querySelector('#view-settings [data-tab=general]');
+  const tab = document.querySelector<HTMLElement>('#view-settings [data-tab=general]');
   if (tab) tab.click();
   setTimeout(() => {
     const cur = $('update-current');
@@ -1067,7 +1068,7 @@ function gotoUpdatePanel() {
 }
 
 function renderSettings() {
-  const cfg = state.config;
+  const cfg: Record<string, any> | null = state.config as Record<string, any> | null;
   const info = $("settings-info");
   clear(info);
   info.append(kvList([
@@ -1168,7 +1169,7 @@ function renderSettings() {
   const steps = el("ol", "backup-steps");
   // 注意：append 对字符串是建文本节点、对元素是插入 —— 别再包一层 el('code')，
   // 那会把元素当文本塞进去，页面上显示成 [object HTMLElement]（这次自己踩的）。
-  const li = (parts) => {
+  const li = (parts: (string | Node)[]) => {
     const li = el("li", "");
     for (const p of parts) li.append(p);
     return li;
@@ -1230,14 +1231,14 @@ function renderNotify() {
     item.classList.add("notify-clickable");
     item.addEventListener("click", async () => {
       toggleNotify(false);
-      if (!n.read) await markRead([n.id]);
+      if (!n.read && n.id !== undefined) await markRead([n.id]);
       if (n.run_id) showRun(n.run_id);
     });
     list.append(item);
   }
 }
 
-function toggleNotify(force) {
+function toggleNotify(force?: boolean) {
   const pop = $("notify-pop");
   const open = force === undefined ? pop.classList.contains("hidden") : force;
   pop.classList.toggle("hidden", !open);
@@ -1250,7 +1251,7 @@ function toggleNotify(force) {
  * 本地状态跟着改（红点/未读底色立刻消失），再把服务端回的 unread 覆盖上去 ——
  * 不重新拉一遍列表：否则刚点开的那条会因为排序/刷新闪一下。
  */
-async function markRead(ids) {
+async function markRead(ids: number[] | null) {
   try {
     const d = await api("/api/notifications/read", {
       method: "POST",
@@ -1260,13 +1261,13 @@ async function markRead(ids) {
     state.notify = {
       unread: d.unread || 0,
       items: (state.notify.items || []).map((n) =>
-        ids === null || set.has(n.id) ? Object.assign({}, n, { read: true }) : n,
+        ids === null || (n.id !== undefined && set.has(n.id)) ? Object.assign({}, n, { read: true }) : n,
       ),
     };
     renderNotify();
     return true;
   } catch (e) {
-    notify(e instanceof Unauthorized ? "需要令牌" : (e.message || "标记已读失败"), 'err');
+    notify(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "标记已读失败"), 'err');
     return false;
   }
 }
@@ -1292,11 +1293,11 @@ async function exportBackup() {
     setTimeout(() => URL.revokeObjectURL(url), 4000);
     notify("已导出备份（" + (d.plugins || []).length + " 插件 / " + (d.scripts || []).length + " 脚本）", "ok");
   } catch (e) {
-    notify(e instanceof Unauthorized ? "需要令牌" : (e.message || "导出失败"), 'err');
+    notify(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "导出失败"), 'err');
   }
 }
 
-async function importBackup(file) {
+async function importBackup(file: File) {
   const text = await file.text();
   let data;
   try {
@@ -1319,7 +1320,7 @@ async function importBackup(file) {
     );
     await refresh();
   } catch (e) {
-    notify(e instanceof Unauthorized ? "需要令牌" : (e.message || "恢复失败"), 'err');
+    notify(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "恢复失败"), 'err');
   }
 }
 
@@ -1335,7 +1336,7 @@ async function importBackup(file) {
 /// 插件的界面文件（`<name>.webui/index.html`）在不在。
 /// 不在 = 侧栏入口点进去必然 404（JS 和配置都还在，只是界面被删了/没装上）——
 /// 所以侧栏和插件卡都要标出来：不标的话，点进去只会看到 404，像是没反应。
-function pluginWebMissing(name) {
+function pluginWebMissing(name: string) {
   // 有声明式页面（views / actions）的插件本来就不需要 .webui/ —— 别给它挂「缺界面」的
   // 警告点，那是给"该有界面却没文件"的插件用的。
   if (hasDeclaredUI(name)) return false;
@@ -1429,7 +1430,7 @@ function currentTheme() {
 
 /** 切主题时通知内嵌的插件页（没有监听也无害）。 */
 function pushThemeToFrame() {
-  const f = $('plugin-frame');
+  const f = $('plugin-frame') as HTMLIFrameElement;
   if (!f || !f.contentWindow) return;
   try {
     f.contentWindow.postMessage({ type: 'panel-theme', theme: currentTheme() }, location.origin);
@@ -1439,8 +1440,8 @@ function pushThemeToFrame() {
 }
 
 /** 打开某个插件的界面：同一个 iframe 复用，避免来回切时反复重建文档。 */
-function openPluginView(name) {
-  const f = $('plugin-frame');
+function openPluginView(name: string) {
+  const f = $('plugin-frame') as HTMLIFrameElement;
   if (!f) return;
   // 尾斜杠别漏：插件页的 style.css / boot.js 是相对路径（见 src/web.rs 的 plugin_webui_redirect）
   const want = '/plugins/' + encodeURIComponent(name) + '/?embed=1&theme=' + currentTheme();
@@ -1450,7 +1451,7 @@ function openPluginView(name) {
   let cur = '';
   try {
     const w = f.contentWindow;
-    cur = w.location.pathname + w.location.search;
+    if (w) cur = w.location.pathname + w.location.search;
   } catch {
     cur = f.getAttribute('src') || ''; // about:blank / 还没加载：退回看属性
   }
@@ -1467,11 +1468,12 @@ function openPluginView(name) {
  *  插件里写的「回面板」链接），把这次导航提到最外层 —— 「面板套面板」永远不是用户要的。
  *  错误页那边已经加了 target="_top"；这里兜住其它路子。 */
 function guardPluginFrame() {
-  const f = $('plugin-frame');
+  const f = $('plugin-frame') as HTMLIFrameElement;
   if (!f) return;
   f.addEventListener('load', () => {
     try {
       const w = f.contentWindow;
+      if (!w) return;
       const u = w.location;
       if (u.origin !== location.origin) return;
       if (u.pathname.indexOf('/plugins/') === 0 || u.pathname === 'blank') return;
@@ -1492,7 +1494,7 @@ function guardPluginFrame() {
  * 给一个能点删除的列表等于把「误删凭据」变成一个手滑的距离。这里只碰这三处，
  * 而且插件/脚本的删除一律先进回收站。
  */
-const FILES = { data: null, busy: false };
+const FILES: { data: Record<string, any> | null; busy: boolean } = { data: null, busy: false };
 
 const FILES_AREAS = [
   { key: 'plugins', title: '插件目录', what: '插件本体、清单、界面' },
@@ -1513,7 +1515,7 @@ async function loadFiles() {
     renderFiles();
   } catch (e) {
     clear(box);
-    box.append(el('p', 'settings-note', '读不到：' + (e.message || e)));
+    box.append(el('p', 'settings-note', '读不到：' + ((e as Error).message || e)));
   }
 }
 
@@ -1538,7 +1540,7 @@ function renderFiles() {
     const acts = el('div', 'head-actions');
 
     // 「清理可清理的 N 项」：只对**面板判定为残留**的那些动手，正常插件一个都不碰。
-    const stale = items.filter((x) => x.removable && area.key !== 'trash');
+    const stale = items.filter((x: any) => x.removable && area.key !== 'trash');
     if (area.key === 'trash') {
       if (items.length) {
         const b = el('button', 'btn btn-sm btn-danger', '清空回收站（' + items.length + '）');
@@ -1547,7 +1549,7 @@ function renderFiles() {
         acts.append(b);
       }
     } else if (stale.length) {
-      const b = el('button', 'btn btn-sm', '清理残留（' + stale.length + ' 项 · ' + humanBytes(stale.reduce((n, x) => n + x.bytes, 0)) + '）');
+      const b = el('button', 'btn btn-sm', '清理残留（' + stale.length + ' 项 · ' + humanBytes(stale.reduce((n: number, x: any) => n + x.bytes, 0)) + '）');
       b.type = 'button';
       b.title = '只清面板判定为残留的：旧形状拷贝、备份、孤儿清单、缓存目录';
       b.addEventListener('click', () => cleanupStale(area.key, stale));
@@ -1581,7 +1583,7 @@ function renderFiles() {
   }
 }
 
-function fileRow(areaKey, it) {
+function fileRow(areaKey: string, it: any) {
   const tr = el('tr');
   tr.dataset.name = it.name;
   // 名字：残留的加个小字理由，正常的不加（否则一屏全是字）
@@ -1622,7 +1624,7 @@ function fileRow(areaKey, it) {
   return tr;
 }
 
-async function deleteOne(area, it) {
+async function deleteOne(area: any, it: any) {
   const hard = area === 'trash';
   const ok = await panelConfirm({
     title: hard ? '彻底删除' : '移进回收站',
@@ -1637,13 +1639,13 @@ async function deleteOne(area, it) {
 }
 
 /** 批量清残留：逐个删，任何一失败就停下并说明（别把「清了一半」显示成全清）。 */
-async function cleanupStale(area, stale) {
-  const bytes = stale.reduce((n, x) => n + x.bytes, 0);
+async function cleanupStale(area: any, stale: any[]) {
+  const bytes = stale.reduce((n: number, x: any) => n + x.bytes, 0);
   const ok = await panelConfirm({
     title: '清理残留',
     text:
       '要清 ' + stale.length + ' 项（' + humanBytes(bytes) + '）：' +
-      stale.map((x) => x.name).join('、') +
+      stale.map((x: any) => x.name).join('、') +
       '。它们都是面板判定为「用不上」的旧形状拷贝 / 备份 / 孤儿文件，会进回收站，能恢复。',
     okLabel: '清理',
     danger: true,
@@ -1655,7 +1657,7 @@ async function cleanupStale(area, stale) {
       await api('/api/files/delete', { method: 'POST', body: { area, name: it.name } });
       done++;
     } catch (e) {
-      notify('清到 ' + it.name + ' 停了：' + (e.message || e), 'err');
+      notify('清到 ' + it.name + ' 停了：' + ((e as Error).message || e), 'err');
       break;
     }
   }
@@ -1663,10 +1665,10 @@ async function cleanupStale(area, stale) {
   await loadFiles();
 }
 
-async function purgeAllTrash(items) {
+async function purgeAllTrash(items: any[]) {
   const ok = await panelConfirm({
     title: '清空回收站',
-    text: '回收站里 ' + items.length + ' 项（' + humanBytes(items.reduce((n, x) => n + x.bytes, 0)) + '）会全部永久删除，恢复不了。',
+    text: '回收站里 ' + items.length + ' 项（' + humanBytes(items.reduce((n: number, x: any) => n + x.bytes, 0)) + '）会全部永久删除，恢复不了。',
     okLabel: '清空',
     danger: true,
   });
@@ -1677,7 +1679,7 @@ async function purgeAllTrash(items) {
       await api('/api/files/delete', { method: 'POST', body: { area: 'trash', name: it.name } });
       done++;
     } catch (e) {
-      notify('清到 ' + it.name + ' 停了：' + (e.message || e), 'err');
+      notify('清到 ' + it.name + ' 停了：' + ((e as Error).message || e), 'err');
       break;
     }
   }
@@ -1685,18 +1687,18 @@ async function purgeAllTrash(items) {
   await loadFiles();
 }
 
-async function restoreTrash(it) {
+async function restoreTrash(it: any) {
   try {
     const d = await api('/api/files/restore', { method: 'POST', body: { name: it.name } });
     notify('已恢复到 ' + (d.area || '?') + ' / ' + (d.restored || it.name), 'ok');
     await loadFiles();
     await refresh();
   } catch (e) {
-    notify(e.message || '恢复失败', 'err');
+    notify((e as Error).message || '恢复失败', 'err');
   }
 }
 
-async function filesPost(path, body) {
+async function filesPost(path: string, body: any) {
   if (FILES.busy) return;
   FILES.busy = true;
   try {
@@ -1704,7 +1706,7 @@ async function filesPost(path, body) {
     await loadFiles();
     await refresh();
   } catch (e) {
-    notify(e.message || '操作失败', 'err');
+    notify((e as Error).message || '操作失败', 'err');
     await loadFiles();
   } finally {
     FILES.busy = false;
@@ -1713,7 +1715,7 @@ async function filesPost(path, body) {
 
 // ---------------------------------------------------------------- 视图
 
-const VIEWS = {
+const VIEWS: Record<string, string[]> = {
   dashboard: ['仪表盘', '引擎运行状态与最近活动'],
   plugins: ['插件', '已加载的插件与启停操作'],
   scripts: ['脚本', '第三方脚本：sh / node / bun / python3 / php / 二进制…，手动跑或按计划跑'],
@@ -1724,7 +1726,7 @@ const VIEWS = {
   settings: ['设置', '面板信息、配置与安全'],
 };
 
-function setView(name) {
+function setView(name: string) {
   // `plugin:<name>` 是插件自己的界面：一个 iframe，标题用插件注册的那个。
   // `plugin/<name>` 也认（旧版 href 就是斜杠写的，深链进来不能扑空），统一成冒号形式。
   if (typeof name === 'string' && name.startsWith('plugin/')) name = 'plugin:' + name.slice(7);
@@ -1743,10 +1745,10 @@ function setView(name) {
     const lv = $('logs-view');
     if (lv) clear(lv);
   }
-  for (const node of document.querySelectorAll('.view')) {
+  for (const node of document.querySelectorAll<HTMLElement>('.view')) {
     node.classList.toggle('hidden', node.dataset.view !== viewKey);
   }
-  for (const a of document.querySelectorAll('.nav-item')) {
+  for (const a of document.querySelectorAll<HTMLElement>('.nav-item')) {
     const mine = isPlugin ? a.dataset.pluginView === name.slice(7) : a.dataset.view === name;
     if (mine) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -1757,7 +1759,7 @@ function setView(name) {
     // 没写 .webui/ 但声明了 views/actions 的插件，这一格由**面板**渲染
     // （表单 + 按钮 + 数据块）；有界面的插件照旧走 iframe。
     const declared = useDeclaredPage(plugin);
-    const frame = $('plugin-frame');
+    const frame = $('plugin-frame') as HTMLIFrameElement;
     const host = $('plugin-declared');
     if (frame) frame.classList.toggle('hidden', declared);
     if (host) host.classList.toggle('hidden', !declared);
@@ -1837,7 +1839,7 @@ async function refresh() {
     runPanelOpenHooks();
   } catch (e) {
     if (e instanceof Unauthorized) { showGate(true, state.token ? '令牌无效' : '需要令牌'); return; }
-    banner('读取面板状态失败：' + (e.message || e) + '（自动重试中）');
+    banner('读取面板状态失败：' + ((e as Error).message || e) + '（自动重试中）');
     setConn(false);
   } finally {
     state.refreshing = false;
@@ -1874,7 +1876,9 @@ async function loadRuns(reset = true) {
       // 否则「同一秒里的两条」「同样 500ms 的两条」会重复或漏掉。
       if (sort.key === 'id') qs.push('before=' + last.id);
       else {
-        const v = sort.key === 'dur' ? (last.ended_at ? last.ended_at - last.started_at : -1) : last[sort.key];
+        const v = sort.key === 'dur'
+          ? (last.ended_at ? last.ended_at - last.started_at : -1)
+          : (last as unknown as Record<string, unknown>)[sort.key];
         qs.push('after_v=' + encodeURIComponent(String(v)) + '&after_id=' + last.id);
       }
     }
@@ -1915,7 +1919,7 @@ function render() {
   });
 }
 
-async function act(path, okMsg, body) {
+async function act(path: string, okMsg: string, body?: any) {
   try {
     // body 可选：采纳建议要 POST {"expr": null}，而大多数动作不带 body
     const d = await api(path, body === undefined ? { method: 'POST' } : { method: 'POST', body });
@@ -1926,7 +1930,7 @@ async function act(path, okMsg, body) {
     if (state.view === 'runs') await loadRuns();
   } catch (e) {
     if (e instanceof Unauthorized) { showGate(true, '令牌无效或已过期'); return; }
-    notify(e.message || '操作失败', 'err');
+    notify((e as Error).message || '操作失败', 'err');
   }
 }
 
@@ -1936,8 +1940,8 @@ async function act(path, okMsg, body) {
  *
  * 要精细查询请用 sqlite3；界面上的筛选只管「看」，不管「导出」——那套筛选导出已经删掉。
  */
-function exportCsv(which) {
-  window.location = '/api/export.csv?table=' + (which === 'runs' ? 'runs' : 'logs');
+function exportCsv(which: string) {
+  window.location.href = '/api/export.csv?table=' + (which === 'runs' ? 'runs' : 'logs');
 }
 
 // ---------------------------------------------------------------- 运行告警
@@ -1947,7 +1951,7 @@ function exportCsv(which) {
  * 为什么要有它：磁盘满 / 日志写不进库这类事**没法落库**（库本身就是坏的），
  * 只留终端上的一句话，人看不到。这里最多显示 3 条，多的折成「还有 N 条」。
  */
-function renderAlerts(alerts) {
+function renderAlerts(alerts: any[]) {
   const bar = $('alerts-bar');
   if (!bar) return;
   const list = Array.isArray(alerts) ? alerts : [];
@@ -1985,9 +1989,9 @@ function renderAlerts(alerts) {
 // ---------------------------------------------------------------- 自绘控件
 
 /** 搜索框：自带清空按钮（浏览器给 type=search 那个 ✕ 各家长得都不一样，已关掉）。 */
-function wireSearch(inputId, setValue, rerender) {
-  const input = $(inputId);
-  const clearBtn = document.querySelector('[data-clear="' + inputId + '"]');
+function wireSearch(inputId: string, setValue: (v: string) => void, rerender: () => void) {
+  const input = $(inputId) as HTMLInputElement;
+  const clearBtn = document.querySelector<HTMLElement>('[data-clear="' + inputId + '"]');
   const syncClear = () => { if (clearBtn) clearBtn.hidden = !input.value; };
   input.addEventListener("input", () => {
     setValue(input.value.trim());
@@ -2006,7 +2010,9 @@ function wireSearch(inputId, setValue, rerender) {
   syncClear();
 }
 
-let openDropdown = null;
+/** 下拉的宿主：挂了 `__close`（收起）和 `__menu`（portal 菜单，挂在 body 上）。 */
+type DropdownBox = HTMLElement & { __close?: () => void; __menu?: HTMLElement | null };
+let openDropdown: DropdownBox | null = null;
 
 /** 关掉当前打开的自绘下拉。重画表单 / 关弹窗之前必须调：菜单挂在 body 上，
  *  宿主节点一删它就成了孤儿 —— 还看得见，但点了没反应。 */
@@ -2023,7 +2029,7 @@ const CHEV = '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentC
  * Chrome/Safari/Firefox 和不同 DPI 的设备上完全不一样，样式也管不住。
  * opts: [{ value, label, count }]，value="" 表示「全部」。
  */
-function makeDropdown(box, opts, current, onPick) {
+function makeDropdown(box: DropdownBox, opts: any[], current: string, onPick: (v: string) => void) {
   // 菜单开着的时候**不重建**：重建会把用户眼前那个菜单变成孤儿（还在 body 上，
   // 但已经和新按钮脱钩），点了也没反应 —— 先关掉，下一轮再建。
   if (openDropdown === box) box.__close && box.__close();
@@ -2032,7 +2038,7 @@ function makeDropdown(box, opts, current, onPick) {
   box.__menu = null;
   if (openDropdown && openDropdown !== box) openDropdown.__close && openDropdown.__close();
   clear(box);
-  const chosen = opts.find((o) => o.value === current) || opts[0];
+  const chosen = opts.find((o: any) => o.value === current) || opts[0];
   const btn = el("button", "dropdown-btn");
   btn.type = "button";
   btn.setAttribute("aria-haspopup", "listbox");
@@ -2050,7 +2056,7 @@ function makeDropdown(box, opts, current, onPick) {
   menu.hidden = true;
   let active = -1;
 
-  const items = opts.map((o, i) => {
+  const items = opts.map((o: any, i: number) => {
     const li = el("li", "dropdown-item");
     li.setAttribute("role", "option");
     li.setAttribute("aria-selected", String(o.value === current));
@@ -2074,7 +2080,7 @@ function makeDropdown(box, opts, current, onPick) {
       // 单选下拉要**立刻**反映选中项：调用方不一定重画整个表单 ——
       // 计划表单只刷新「短句/预览」那块，不更新触发器就会「选完看着还是旧值」。
       label.textContent = o.label;
-      items.forEach((x, idx) => x.setAttribute("aria-selected", String(idx === i)));
+      items.forEach((x: any, idx: number) => x.setAttribute("aria-selected", String(idx === i)));
       close();
     });
     li.addEventListener("mouseenter", () => setActive(i));
@@ -2082,9 +2088,9 @@ function makeDropdown(box, opts, current, onPick) {
     return li;
   });
 
-  function setActive(i) {
+  function setActive(i: number) {
     active = i;
-    items.forEach((li, idx) => li.setAttribute("data-active", String(idx === i)));
+    items.forEach((li: any, idx: number) => li.setAttribute("data-active", String(idx === i)));
   }
   function open() {
     if (openDropdown && openDropdown !== box) openDropdown.__close && openDropdown.__close();
@@ -2107,7 +2113,7 @@ function makeDropdown(box, opts, current, onPick) {
     }
     box.dataset.open = "true";
     btn.setAttribute("aria-expanded", "true");
-    setActive(Math.max(0, opts.findIndex((o) => o.value === current)));
+    setActive(Math.max(0, opts.findIndex((o: any) => o.value === current)));
     document.addEventListener("mousedown", onOutside, true);
   }
   function close() {
@@ -2118,12 +2124,12 @@ function makeDropdown(box, opts, current, onPick) {
     btn.setAttribute("aria-expanded", "false");
     document.removeEventListener("mousedown", onOutside, true);
   }
-  function onOutside(ev) {
+  function onOutside(ev: Event) {
     // 菜单是 portal（挂在 body 上，fixed 定位），所以 box.contains 对它恒为 false ——
     // 只判 box 的话，**按下菜单项的那一刻就把菜单摘掉了**，click 永远发不到 li 上：
     // 表现就是「下拉能开、点不动」。菜单自己也得算「里面」。
-    if (box.contains(ev.target)) return;
-    if (menu.contains(ev.target)) return;
+    if (ev.target instanceof Node && box.contains(ev.target)) return;
+    if (ev.target instanceof Node && menu.contains(ev.target)) return;
     close();
   }
 
@@ -2171,11 +2177,12 @@ function renderFilterDropdowns() {
     }
     // sig 里必须带上「当前选中值」：不带的话选完这一项，opts 没变 ⇒ sig 没变 ⇒ 直接跳过重建，
     // 按钮标题就停在旧值上（选了 hello，标题还是「全部插件」）。
-    const sig = view + "|" + state.fp[view] + "|" + opts.map((o) => o.value + ":" + o.count).join(",");
+    const fp = state.fp as unknown as Record<string, string>;
+    const sig = view + "|" + fp[view] + "|" + opts.map((o: any) => o.value + ":" + o.count).join(",");
     if (box.dataset.sig === sig && box.querySelector(".dropdown-btn")) continue;
     box.dataset.sig = sig;
-    makeDropdown(box, opts, state.fp[view], (v) => {
-      state.fp[view] = v;
+    makeDropdown(box, opts, (state.fp as unknown as Record<string, string>)[view], (v: string) => {
+      (state.fp as unknown as Record<string, string>)[view] = v;
       renderFilterDropdowns();
       if (view === "tasks") renderTasks();
       else loadRuns(true);
@@ -2186,7 +2193,7 @@ function renderFilterDropdowns() {
 /** 自绘提示气泡：不用 title（原生提示延迟、不可样式化、触摸设备上根本不出现）。 */
 let tipTimer = 0;
 
-function showTip(target) {
+function showTip(target: Element) {
   const text = target.getAttribute("data-tip");
   const node = $("tip");
   if (!text || !node) return;
@@ -2212,19 +2219,19 @@ function hideTip() {
 
 function bindTips() {
   document.addEventListener("mouseover", (ev) => {
-    const t = ev.target.closest && ev.target.closest("[data-tip]");
+    const t = ev.target instanceof Element ? ev.target.closest('[data-tip]') : null;
     if (!t) return;
     clearTimeout(tipTimer);
     tipTimer = setTimeout(() => showTip(t), 140);
   });
   document.addEventListener("mouseout", (ev) => {
-    if (ev.target.closest && ev.target.closest("[data-tip]")) {
+    if (ev.target instanceof Element && ev.target.closest('[data-tip]')) {
       clearTimeout(tipTimer);
       hideTip();
     }
   });
   document.addEventListener("focusin", (ev) => {
-    const t = ev.target.closest && ev.target.closest("[data-tip]");
+    const t = ev.target instanceof Element ? ev.target.closest('[data-tip]') : null;
     if (t) showTip(t);
   });
   document.addEventListener("focusout", hideTip);
@@ -2232,7 +2239,7 @@ function bindTips() {
 }
 
 /** 窄屏侧栏是浮层：open 时同时挂遮罩、把汉堡按钮的 aria-expanded 同步过去。 */
-function setSidebar(open) {
+function setSidebar(open: boolean) {
   $('sidebar').classList.toggle('open', open);
   $('sidebar-backdrop').hidden = !open;
   $('nav-toggle').setAttribute('aria-expanded', String(open));
@@ -2256,7 +2263,7 @@ function bind() {
 
   // 文件管理页的刷新：这一页不进 5 秒轮询（递归求大小很贵），
   // 所以给一个显式的刷新按钮 —— 在终端里删了东西之后要能立刻看到。
-  const frefresh = $('files-refresh');
+  const frefresh = $('files-refresh') as HTMLButtonElement;
   if (frefresh) {
     frefresh.addEventListener('click', async () => {
       frefresh.disabled = true;
@@ -2279,7 +2286,7 @@ function bind() {
   });
 
   $('refresh-btn').addEventListener('click', async () => {
-    const btn = $('refresh-btn');
+    const btn = $('refresh-btn') as HTMLButtonElement;
     btn.classList.add('spinning');
     btn.disabled = true;
     try {
@@ -2314,9 +2321,9 @@ function bind() {
 
   $('gate-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const value = $('token').value.trim();
+    const value = ($('token') as HTMLInputElement).value.trim();
     if (!value) return;
-    $('token').value = '';
+    ($('token') as HTMLInputElement).value = '';
     try {
       // 用令牌换一张 HttpOnly 会话票：之后所有请求（含浏览器导航）都靠它，
       // 令牌本身不再落 localStorage、也不进 URL。
@@ -2334,23 +2341,23 @@ function bind() {
       refresh();
       streamLogs();
     } catch (e) {
-      showGate(true, e instanceof Unauthorized ? '令牌不对' : (e.message || '连不上面板'));
+      showGate(true, e instanceof Unauthorized ? '令牌不对' : ((e as Error).message || '连不上面板'));
     }
   });
 
   // 搜索（自绘清空按钮）
-  wireSearch('plugins-search', (v) => { state.q.plugins = v; }, renderPlugins);
-  wireSearch('tasks-search', (v) => { state.q.tasks = v; }, renderTasks);
+  wireSearch('plugins-search', (v: string) => { state.q.plugins = v; }, renderPlugins);
+  wireSearch('tasks-search', (v: string) => { state.q.tasks = v; }, renderTasks);
   // 运行记录的搜索：**先本地过一遍**（打字立刻有反馈），250ms 后再问服务端要准确结果。
   // 只做本地那一步的话，搜到的是「已加载的 50 条里有没有」，不是「有没有」。
   let runsSearchTimer = 0;
-  wireSearch('runs-search', (v) => {
+  wireSearch('runs-search', (v: string) => {
     state.q.runs = v;
     clearTimeout(runsSearchTimer);
     runsSearchTimer = setTimeout(() => loadRuns(true), 250);
   }, renderRuns);
   $('fu-ok').addEventListener('click', () => {
-    const v = $('fu-token').value.trim();
+    const v = ($('fu-token') as HTMLInputElement).value.trim();
     if (v.length < 8) { toast('至少 8 个字符'); $('fu-token').focus(); return; }
     submitFirstRun({ token: v });
   });
@@ -2366,20 +2373,20 @@ function bind() {
   $('runs-export').addEventListener('click', () => exportCsv('runs'));
   $('log-export').addEventListener('click', () => exportCsv('logs'));
   $('runs-only-failed').addEventListener('change', (ev) => {
-    state.onlyFailed = ev.target.checked;
+    state.onlyFailed = (ev.target as HTMLInputElement).checked;
     renderRuns();
   });
 
   // 排序
   for (const view of ['tasks', 'runs']) {
-    for (const th of document.querySelectorAll('#view-' + view + ' th[data-sort]')) {
+    for (const th of document.querySelectorAll<HTMLElement>('#view-' + view + ' th[data-sort]')) {
       th.addEventListener('click', () => {
-        const key = th.dataset.sort;
-        const cur = state.sort[view];
+        const key = th.dataset.sort || '';
+        const cur = (state.sort as Record<string, { key: string; dir: number }>)[view];
         // 换列时的默认方向：数值列（#/开始/耗时/预算/下次运行）先给大的 —— 点「耗时」
         // 想看的通常是「最慢的是哪次」，不是「最快的那 50 条」；文本列先给 A→Z。
         const numeric = ['id', 'started_at', 'dur', 'budget_ms', 'next_at', 'runs'].includes(key);
-        state.sort[view] = { key, dir: cur.key === key ? -cur.dir : (numeric ? -1 : 1) };
+        (state.sort as Record<string, { key: string; dir: number }>)[view] = { key, dir: cur.key === key ? -cur.dir : (numeric ? -1 : 1) };
         if (view === 'tasks') renderTasks();
         else loadRuns(true);
       });
@@ -2387,10 +2394,10 @@ function bind() {
   }
 
   // 日志
-  for (const btn of document.querySelectorAll('.seg-item[data-level]')) {
+  for (const btn of document.querySelectorAll<HTMLElement>('.seg-item[data-level]')) {
     btn.addEventListener('click', () => {
       state.logLevel = btn.dataset.level || '';
-      for (const other of document.querySelectorAll('.seg-item[data-level]')) {
+      for (const other of document.querySelectorAll<HTMLElement>('.seg-item[data-level]')) {
         other.setAttribute('aria-pressed', String(other === btn));
       }
       searchLogs(true);
@@ -2398,25 +2405,25 @@ function bind() {
   }
   // 来源：面板 / 插件 / 脚本 / HTTP。选了就走服务端查询（和等级一样），
   // 否则只能筛到内存里那几百条，「HTTP 到底堆了多少」根本看不出来。
-  for (const btn of document.querySelectorAll('.seg-item[data-source]')) {
+  for (const btn of document.querySelectorAll<HTMLElement>('.seg-item[data-source]')) {
     btn.addEventListener('click', () => {
       state.logSource = btn.dataset.source || '';
-      for (const other of document.querySelectorAll('.seg-item[data-source]')) {
+      for (const other of document.querySelectorAll<HTMLElement>('.seg-item[data-source]')) {
         other.setAttribute('aria-pressed', String(other === btn));
       }
       searchLogs(true);
     });
   }
-  wireSearch('log-search', (v) => { state.logQuery = v; }, () => searchLogs(true));
+  wireSearch('log-search', (v: string) => { state.logQuery = v; }, () => searchLogs(true));
   $('log-pause').addEventListener('click', (ev) => {
     state.logsPaused = !state.logsPaused;
-    ev.target.textContent = state.logsPaused ? '继续' : '暂停';
+    (ev.target as HTMLElement).textContent = state.logsPaused ? '继续' : '暂停';
     if (!state.logsPaused) renderLogs();
   });
   $('log-clear').addEventListener('click', () => { state.logs = []; state.logRows = []; state.logMode = false; renderLogs(); });
 
   // 设置页签
-  for (const b of document.querySelectorAll('[data-tab]')) {
+  for (const b of document.querySelectorAll<HTMLElement>('[data-tab]')) {
     b.addEventListener('click', () => setSettingsTab(b.dataset.tab));
   }
   $('config-save').addEventListener('click', saveConfig);
@@ -2432,12 +2439,12 @@ function bind() {
       notify('配置已从磁盘重新载入（' + humanBytes(d.bytes) + '）', 'ok');
     } catch (e) {
       // 文件坏了：内存里的旧配置不动，编辑器里仍显示出问题的文本，方便就地改
-      configError(e instanceof Unauthorized ? '需要令牌' : (e.message || '重新读取失败'));
+      configError(e instanceof Unauthorized ? '需要令牌' : ((e as Error).message || '重新读取失败'));
     }
     await loadConfigEditor();
   });
   $('config-copy').addEventListener('click', async () => {
-    const text = $('config-editor').value;
+    const text = ($('config-editor') as HTMLInputElement).value;
     if (!text) return notify('没有可复制的内容', 'err');
     try {
       await navigator.clipboard.writeText(text);
@@ -2448,9 +2455,9 @@ function bind() {
   });
 
   // 抽屉页签 + 源码保存
-  for (const b of document.querySelectorAll('[data-drawer-tab]')) {
+  for (const b of document.querySelectorAll<HTMLElement>('[data-drawer-tab]')) {
     b.addEventListener('click', () => {
-      const tab = b.dataset.drawerTab;
+      const tab = b.dataset.drawerTab || '';
       setDrawerTab(tab);
       if (tab === 'source' && state.drawerPlugin) openPluginSource(state.drawerPlugin);
       if (tab === 'config' && state.drawerPlugin) openPluginConfig(state.drawerPlugin);
@@ -2476,39 +2483,40 @@ function bind() {
   $('notify-pop').addEventListener('click', (ev) => ev.stopPropagation());
   document.addEventListener('click', () => { if (!$('notify-pop').classList.contains('hidden')) toggleNotify(false); });
   $('restore-file').addEventListener('change', async (ev) => {
-    const f = ev.target.files && ev.target.files[0];
-    ev.target.value = '';
+    const inp = ev.target as HTMLInputElement;
+    const f = inp.files && inp.files[0];
+    inp.value = '';
     if (f) await importBackup(f);
   });
   $('new-script-ok').addEventListener('click', createScript);
   // 表单负责写 JSON，这里只负责把 JSON 落成调度表达式（见 submitTaskSchedule）
   $('task-action-save').addEventListener('click', submitTaskSchedule);
-  $('task-action-reset').addEventListener('click', () => saveTaskSchedule(null));
+  $('task-action-reset').addEventListener('click', () => saveTaskSchedule(''));
   // 页签：点 + ←/→（只在弹窗里、且焦点不在输入控件上时接管，别抢表单的方向键）
-  for (const b of document.querySelectorAll('[data-ta-tab]')) {
-    b.addEventListener('click', () => setTaskTab(b.dataset.taTab));
+  for (const b of document.querySelectorAll<HTMLElement>('[data-ta-tab]')) {
+    b.addEventListener('click', () => setTaskTab(b.dataset.taTab || ''));
   }
   $('task-action').addEventListener('keydown', (ev) => {
     if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
-    const tag = (ev.target && ev.target.tagName) || '';
+    const tag = (ev.target instanceof Element && ev.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
     const order = ['run', 'plan', 'more'];
     const next = order[(order.indexOf(taskActionTab) + (ev.key === 'ArrowRight' ? 1 : order.length - 1)) % order.length];
     ev.preventDefault();
     setTaskTab(next);
-    const tabBtn = document.querySelector('[data-ta-tab="' + next + '"]');
+    const tabBtn = document.querySelector<HTMLElement>('[data-ta-tab="' + next + '"]');
     if (tabBtn) tabBtn.focus();
   });
   $('new-script-name').addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') { ev.preventDefault(); createScript(); }
   });
   $('new-script').addEventListener('click', (ev) => {
-    if (ev.target.dataset.close) $('new-script').classList.add('hidden');
+    if (ev.target instanceof HTMLElement && ev.target.dataset.close) $('new-script').classList.add('hidden');
   });
   $('script-run').addEventListener('click', () => {
     if (state.drawerScript) runScript(state.drawerScript);
   });
-  wireSearch('scripts-search', (v) => { state.q.scripts = v; }, renderScripts);
+  wireSearch('scripts-search', (v: string) => { state.q.scripts = v; }, renderScripts);
 
   // 新建插件
   $('plugin-new').addEventListener('click', openNewPlugin);
@@ -2519,9 +2527,9 @@ function bind() {
   if ($('update-check')) $('update-check').addEventListener('click', () => checkUpdate(true));
   if ($('update-local-go')) {
     $('update-local-go').addEventListener('click', () => {
-      const p = ($('update-local-input').value || '').trim();
+      const p = (($('update-local-input') as HTMLInputElement).value || '').trim();
       if (!p) { notify('先填一个本机二进制的路径', 'err'); $('update-local-input').focus(); return; }
-      stageLocal(p, null, $('update-local-go'));
+      stageLocal(p, '', $('update-local-go') as HTMLButtonElement);
     });
   }
   if ($('update-pill')) $('update-pill').addEventListener('click', gotoUpdatePanel);
@@ -2536,9 +2544,10 @@ function bind() {
   // 界面包：上传 → 装上（不启用）；「启用」在列表那一行上单独点
   $('ui-install').addEventListener('click', () => $('ui-upload').click());
   $('ui-upload').addEventListener('change', () => {
-    const f = $('ui-upload').files && $('ui-upload').files[0];
+    const up = $('ui-upload') as HTMLInputElement;
+    const f = up.files && up.files[0];
     if (f) installUiPack(f);
-    $('ui-upload').value = '';
+    ($('ui-upload') as HTMLInputElement).value = '';
   });
   $('ui-reset').addEventListener('click', resetUiPack);
   $('new-plugin-ok').addEventListener('click', createPlugin);
@@ -2546,12 +2555,12 @@ function bind() {
     if (ev.key === 'Enter') { ev.preventDefault(); createPlugin(); }
   });
   $('new-plugin').addEventListener('click', (ev) => {
-    if (ev.target.dataset.close) $('new-plugin').classList.add('hidden');
+    if (ev.target instanceof HTMLElement && ev.target.dataset.close) $('new-plugin').classList.add('hidden');
   });
 
   // 抽屉 / 弹窗关闭
-  $('drawer').addEventListener('click', (ev) => { if (ev.target.dataset.close) closeDrawer(); });
-  $('confirm').addEventListener('click', (ev) => { if (ev.target.dataset.close) settleConfirm(false); });
+  $('drawer').addEventListener('click', (ev) => { if (ev.target instanceof HTMLElement && ev.target.dataset.close) closeDrawer(); });
+  $('confirm').addEventListener('click', (ev) => { if (ev.target instanceof HTMLElement && ev.target.dataset.close) settleConfirm(false); });
   $('confirm-ok').addEventListener('click', () => settleConfirm(true));
 
   // 其余弹窗的「取消 / 点遮罩」统一在这里收。
@@ -2569,9 +2578,9 @@ function bind() {
     return true;
   };
   document.addEventListener('click', (ev) => {
-    const t = ev.target;
-    if (!t || !t.dataset || !t.dataset.close) return;
-    const m = t.closest && t.closest('.modal');
+    const t = ev.target instanceof Element ? ev.target : null;
+    if (!t || !(t as HTMLElement).dataset.close) return;
+    const m = t.closest('.modal');
     if (!m || SELF_MANAGED_MODALS.has(m.id)) return;
     m.classList.add('hidden');
   });
@@ -2655,18 +2664,18 @@ main();
  *
  * 返回 `{name, overwrite}`；取消返回 null。
  */
-function askClash(info) {
+function askClash(info: any): Promise<{ name: string; overwrite: boolean } | null> {
   $('clash-text').textContent =
     info.kind === 'script'
       ? 'scripts/' + info.name + ' 已存在（' + humanBytes(info.existingSize || 0) + '）。要覆盖它、还是换个名字上传？'
       : 'plugins/' + info.name + ' 已存在（' + humanBytes(info.existingSize || 0) + '）。要覆盖它、还是换个名字上传？';
   const field = $('clash-rename-field');
-  const input = $('clash-name');
+  const input = $('clash-name') as HTMLInputElement;
   field.classList.add('hidden');
   input.value = suggestName(info.name);
   $('clash').classList.remove('hidden');
   return new Promise((resolve) => {
-    const done = (v) => {
+    const done = (v: { name: string; overwrite: boolean } | null) => {
       $('clash').classList.add('hidden');
       $('clash-overwrite').removeEventListener('click', onOverwrite);
       $('clash-rename').removeEventListener('click', onRename);
@@ -2691,15 +2700,15 @@ function askClash(info) {
     $('clash-overwrite').addEventListener('click', onOverwrite);
     $('clash-rename').addEventListener('click', onRename);
     $('clash').querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', onCancel));
-    const onInputKey = (ev) => {
-      if (ev.key === 'Enter') { ev.preventDefault(); onRename(); }
+    const onInputKey = (ev: Event) => {
+      if ((ev as KeyboardEvent).key === 'Enter') { ev.preventDefault(); onRename(); }
     };
     input.addEventListener('keydown', onInputKey);
   });
 }
 
 /** 重命名建议：`x.js` → `x-2.js`（再撞就 -3、-4…；只看当前列表，够用）。 */
-function suggestName(name) {
+function suggestName(name: string) {
   const m = /^(.*?)(\.js)$/i.exec(name);
   const base = m ? m[1] : name;
   const ext = m ? m[2] : '.js';
@@ -2712,8 +2721,8 @@ function suggestName(name) {
   }
   return base + '-new' + ext;
 }
-async function uploadFile(inputId, url, okPrefix) {
-  const input = $(inputId);
+async function uploadFile(inputId: string, url: any, okPrefix: any) {
+  const input = $(inputId) as HTMLInputElement;
   const file = input.files && input.files[0];
   if (!file) return;
   const kind = url.includes('scripts') ? 'script' : 'plugin';
@@ -2731,7 +2740,7 @@ async function uploadFile(inputId, url, okPrefix) {
         const choice = await askClash({
           kind,
           name: name,
-          existingSize: hit.bytes || 0,
+          existingSize: (hit as { bytes?: number }).bytes || 0,
         });
         if (!choice) { toast('已取消上传'); return; }
         name = choice.name;
@@ -2745,8 +2754,10 @@ async function uploadFile(inputId, url, okPrefix) {
       url + '?name=' + encodeURIComponent(name) + (overwrite ? '&overwrite=1' : ''),
       {
         method: 'POST',
-        headers: Object.assign({ 'x-panel': '1', 'content-type': 'application/octet-stream' },
-          state.token ? { 'x-panel-token': state.token } : {}),
+        headers: Object.assign(
+          { 'x-panel': '1', 'content-type': 'application/octet-stream' } as Record<string, string>,
+          state.token ? { 'x-panel-token': state.token } : {},
+        ),
         body: buf,
       },
     );
@@ -2766,7 +2777,7 @@ async function uploadFile(inputId, url, okPrefix) {
     // 必须说清楚，否则用户以为「装好了」，点插件才发现是空的。
     const blocked = d.blocked || [];
     if (blocked.length) {
-      msg += '；但没加载：' + blocked.map((b) => b.name + '（' + b.why + '）').join('，');
+      msg += '；但没加载：' + blocked.map((b: any) => b.name + '（' + b.why + '）').join('，');
       notify(msg + (d.zip ? '（zip）' : ''), 'err');
     } else {
       notify(msg + (d.zip ? '（zip）' : ''), 'ok');
@@ -2774,7 +2785,7 @@ async function uploadFile(inputId, url, okPrefix) {
     await refresh();
     if (kind === 'script') await loadScripts();
   } catch (e) {
-    notify(e.message || '上传失败', 'err');
+    notify((e as Error).message || '上传失败', 'err');
   } finally {
     input.value = '';
   }
@@ -2805,6 +2816,6 @@ async function restartPanel() {
     notify("正在重启，3 秒后自动刷新…");
     setTimeout(() => location.reload(), 3000);
   } catch (e) {
-    notify(e instanceof Unauthorized ? "需要令牌" : (e.message || "重启失败"), 'err');
+    notify(e instanceof Unauthorized ? "需要令牌" : ((e as Error).message || "重启失败"), 'err');
   }
 }
