@@ -86,6 +86,18 @@ const jsOut = path.join(out, 'panel.min.js');
 writeFileSync(jsOut, js);
 rmSync(entry, { force: true });
 
+// 单独成文件的产物：`/schedule.js` 与 `/highlight.js` 是**服务给浏览器的资源**
+// （ui-kit.html 直接引 /highlight.js；插件页的 `<p-code>` 也靠它），
+// 而它们的源现在是 .ts —— 浏览器不会擦类型，所以必须落一份编译后的 .js。
+// 这两个文件同样是**提交进仓库**的产物（构建机不装 node），由 check-web-build 比对。
+for (const base of ['schedule', 'highlight']) {
+  const src = resolvePart(base);
+  if (!src.endsWith('.ts')) continue;
+  const code = readPart(src);
+  const header = '// 由 tools/web/build.mjs 从 ' + path.basename(src) + ' 生成，别直接改这个文件。\n';
+  writeFileSync(path.join(out, base + '.js'), header + code);
+}
+
 const cssSrc = readFileSync(path.join(webSrc, 'app.css'));
 const { code: css } = transform({ filename: 'app.css', code: cssSrc, minify: true });
 const cssOut = path.join(out, 'panel.min.css');
@@ -93,4 +105,5 @@ writeFileSync(cssOut, css);
 
 const rawJs = JS_PARTS.reduce((n, f) => n + readFileSync(f).length, 0);
 console.log('JS  ' + JS_PARTS.map((f) => path.basename(f)).join(' + ') + ': ' + kb(rawJs) + ' → ' + kb(js.length));
+console.log('单文件  schedule.js / highlight.js（从 .ts 擦类型生成）');
 console.log('CSS app.css: ' + kb(cssSrc.length) + ' → ' + kb(css.length));

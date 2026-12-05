@@ -26,7 +26,10 @@ trap 'rm -rf "$TMP"' EXIT
 ( cd tools/web && PANEL_WEB_OUT="$TMP" node build.mjs >/dev/null 2>&1 ) \
   || { bad '重建失败（node build.mjs 报错）'; exit "$FAIL"; }
 
-for f in panel.min.js panel.min.css; do
+# schedule.js / highlight.js 也是产物：它们的源是 .ts（第 226 轮迁移），
+# 浏览器不会擦类型，所以落盘的是 build.mjs 编译出来的 .js —— 忘了重建就是
+# 「改了 .ts、页面还是旧逻辑」，和 panel.min.js 同一类事故。
+for f in panel.min.js panel.min.css schedule.js highlight.js; do
   if [ ! -f "web/$f" ]; then
     bad "web/$f 不存在（跑 tools/web/build.mjs）"
   elif cmp -s "$TMP/$f" "web/$f"; then
