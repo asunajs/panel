@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use tokio::sync::Notify;
 
 /// 一次运行的身份 + 取消信号。
-#[derive(rquickjs::JsLifetime)]
+#[cfg_attr(feature = "llrt", derive(rquickjs::JsLifetime))]
 pub struct Invocation {
     stopped: AtomicBool,
     /// 是不是**人**点的「停止」（而不是重载/卸载顺手停的）。

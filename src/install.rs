@@ -485,6 +485,7 @@ mod tests {
     }
 
     /// 老面板 `market.rs` 那条用例的 0.4 版本：擦类型、保 import、留 enum/async。
+#[cfg(feature = "llrt")]
     #[test]
     fn ts_to_js_strips_types_and_keeps_imports() {
         let source = br#"

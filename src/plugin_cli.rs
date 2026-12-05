@@ -42,6 +42,19 @@ pub async fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// 语法检查：带引擎就直接编译一遍；不带引擎只能说清楚「跳过了」。
+///
+/// 为什么不在不带引擎时假装成功：`panel plugin check` 是发布前的门禁，静默通过等于把
+/// 语法错放到用户机器上（2026-12-05 拆产物时定下的口径）。
+#[cfg(feature = "llrt")]
+fn check_syntax(source: &str, name: &str) -> Result<(), String> {
+    crate::engine::check_syntax(source, name)
+}
+
+#[cfg(not(feature = "llrt"))]
+fn check_syntax(_source: &str, _name: &str) -> Result<(), String> {
+    Err(crate::engine_stub::unavailable())
+}
 fn template_js(name: &str) -> String {
     format!(
         r#"// {name} —— 面板插件。保存后点「重载」即可生效（不需要重启面板）。
@@ -208,7 +221,7 @@ fn check(args: &[String]) -> Result<(), String> {
 
     let mut problems: Vec<String> = Vec::new();
     // 1) 语法（只编译不执行）
-    if let Err(e) = crate::engine::check_syntax(&src, stem) {
+    if let Err(e) = check_syntax(&src, stem) {
         problems.push(e);
     }
     // 2) 面向 0.4：不许留 0.3 兼容分支（docs/plugin-contract.md 的 R5）
@@ -404,6 +417,7 @@ mod tests {
         }
     }
 
+#[cfg(feature = "llrt")]
     #[test]
     fn check_syntax_reports_real_problems() {
         let good = "import host from 'panel:host';\nawait host.register_cron('t', '@every 1h');\n";

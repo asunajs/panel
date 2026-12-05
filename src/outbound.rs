@@ -234,7 +234,7 @@ pub async fn fetch_json_with(
         })
         .unwrap_or_default();
 
-    let client = llrt_core::modules::https::HTTP_CLIENT
+    let client = llrt_http::HTTP_CLIENT
         .as_ref()
         .map_err(|e| format!("HTTP 客户端不可用: {e}"))?
         .clone();
@@ -793,6 +793,6 @@ async fn fetch_native_json(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "llrt"))]
 #[path = "outbound_tests.rs"]
 mod tests;

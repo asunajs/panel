@@ -52,19 +52,27 @@ async fn main() -> Result<(), String> {
         Some("token") => return panel_lib::token_cli::run(&args[1..]),
         // 一次性进程跑一条任务（见 childrun.rs）。放在**取单实例锁之前**：
         // 它不监听端口、不碰 data/panel.lock，几十个并发起来也不该互相挡。
+        // 这三个子命令要直接跑 JS —— 只有带引擎的构建才有（`panel-js` 产物）。
+        // 面板本体不带引擎，所以这里在不带引擎时给一句人话而不是「未知参数」。
+        #[cfg(feature = "llrt")]
         Some("__run") => {
             let code = panel_lib::childrun::run(&args[1..], false).await?;
             std::process::exit(code);
         }
-        // WebUI 的一次请求：同样是一次性进程（见 panel_lib::childrun::web 的注释）。
+        #[cfg(feature = "llrt")]
         Some("__web") => {
             let code = panel_lib::childrun::web(&args[1..]).await?;
             std::process::exit(code);
         }
-        // 声明：面板进程不加载插件，靠这个子命令拿「注册了什么」。
+        #[cfg(feature = "llrt")]
         Some("__declare") => {
             let code = panel_lib::childrun::declare(&args[1..]).await?;
             std::process::exit(code);
+        }
+        #[cfg(not(feature = "llrt"))]
+        Some(cmd @ ("__run" | "__web" | "__declare")) => {
+            eprintln!("{}：这一版 panel 不带 JS 引擎（子命令 {cmd} 由外置运行时 panel-js 提供）。", panel_lib::panelversion::current());
+            std::process::exit(2);
         }
         Some("net") => return panel_lib::gh::check_cli().await,
         Some("migrate") => return panel_lib::migrate::run(&args[1..]),
@@ -128,6 +136,7 @@ async fn main() -> Result<(), String> {
         ));
     }
 
+    #[cfg(feature = "llrt")]
     panel_lib::engine::global_inits();
 
     let db = Db::open(&data_dir.join("panel.db"))?;

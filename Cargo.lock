@@ -3699,6 +3699,7 @@ dependencies = [
  "http",
  "http-body-util",
  "llrt_core",
+ "llrt_http",
  "llrt_timers",
  "native-tls",
  "nix",

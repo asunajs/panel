@@ -260,7 +260,7 @@ pub fn ensure_host_module(plugin_dir: &std::path::Path, runtime: &str) -> Result
     //   · 其它（node / bun / …）：host 在 runner 的 host 核心（tools/runner/host.mjs）里，
     //     通过 /api/_runner/* 回调面板；插件目录与 data 目录通常不在一棵树下，用绝对路径。
     let body = if runtime == "llrt" {
-        let list = crate::hostapi::OP_NAMES.join(", ");
+        let list = crate::hostops::OP_NAMES.join(", ");
         format!(
             "// 由面板生成 —— 不要手改（每次声明/派发都会按运行时覆写）。\n\
              //\n\
@@ -387,14 +387,14 @@ pub async fn declare(
 ///
 /// 形状（declare.mjs / childrun::declare 都按这个）：
 /// `{ crons:[{name,cron,budget_ms,opts}], handlers:[{name,budget_ms,opts}], sidebar:{...} }`
-pub fn regs_of(plugin: &str, v: &Value) -> Vec<crate::hostapi::Registration> {
+pub fn regs_of(plugin: &str, v: &Value) -> Vec<crate::registration::Registration> {
     let mut out = Vec::new();
     let default_budget = crate::scheduler::default_budget_ms();
     for c in v.get("crons").and_then(Value::as_array).cloned().unwrap_or_default() {
         let Some(name) = c.get("name").and_then(Value::as_str) else { continue };
         let Some(cron) = c.get("cron").and_then(Value::as_str) else { continue };
         let opts = c.get("opts").cloned().unwrap_or(Value::Null);
-        out.push(crate::hostapi::Registration::Cron {
+        out.push(crate::registration::Registration::Cron {
             plugin: plugin.to_string(),
             name: name.to_string(),
             cron: cron.to_string(),
@@ -406,7 +406,7 @@ pub fn regs_of(plugin: &str, v: &Value) -> Vec<crate::hostapi::Registration> {
     for h in v.get("handlers").and_then(Value::as_array).cloned().unwrap_or_default() {
         let Some(name) = h.get("name").and_then(Value::as_str) else { continue };
         let opts = h.get("opts").cloned().unwrap_or(Value::Null);
-        out.push(crate::hostapi::Registration::Handler {
+        out.push(crate::registration::Registration::Handler {
             plugin: plugin.to_string(),
             name: name.to_string(),
             budget_ms: h.get("budget_ms").and_then(Value::as_u64).unwrap_or(default_budget),
@@ -417,7 +417,7 @@ pub fn regs_of(plugin: &str, v: &Value) -> Vec<crate::hostapi::Registration> {
     // WebUI 两半：register_web（插件自带接口）与 sidebar（侧栏入口）。
     // 少了这两条，node 插件会被判成「没有界面」，侧栏也不出现。
     if v.get("web").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
-        out.push(crate::hostapi::Registration::Web { plugin: plugin.to_string() });
+        out.push(crate::registration::Registration::Web { plugin: plugin.to_string() });
     }
     if let Some(title) = v.get("sidebar").and_then(|x| x.get("title")).and_then(Value::as_str) {
         let order = v
@@ -425,7 +425,7 @@ pub fn regs_of(plugin: &str, v: &Value) -> Vec<crate::hostapi::Registration> {
             .and_then(|x| x.get("order"))
             .and_then(Value::as_i64)
             .unwrap_or(0);
-        out.push(crate::hostapi::Registration::Sidebar {
+        out.push(crate::registration::Registration::Sidebar {
             plugin: plugin.to_string(),
             title: title.to_string(),
             order,
@@ -447,16 +447,16 @@ pub async fn sqlite(
     let op = body.get("op").and_then(Value::as_str).unwrap_or("query");
     let sql = body.get("sql").and_then(Value::as_str).unwrap_or("").to_string();
     let params = body.get("params").cloned().unwrap_or(Value::Null);
-    let binds = match crate::hostapi::params_from_json(&params) {
+    let binds = match crate::hostops::params_from_json(&params) {
         Ok(v) => v,
         Err(e) => {
             return Err(ApiError::new(axum::http::StatusCode::BAD_REQUEST, "bad_request", e))
         }
     };
     let out = if op == "exec" {
-        crate::hostapi::db_exec(st.db.clone(), sql, binds).await
+        crate::hostops::db_exec(st.db.clone(), sql, binds).await
     } else {
-        crate::hostapi::db_query(st.db.clone(), sql, binds).await
+        crate::hostops::db_query(st.db.clone(), sql, binds).await
     };
     match out {
         Ok(text) => Ok(ok(serde_json::from_str(&text).unwrap_or(Value::Null))),

@@ -45,6 +45,11 @@ llrt_core = {  optional = true, path = "vendor/llrt/llrt_core", default-features
 # 同一个 path 依赖，和 llrt_core 内部用的是同一份。
 llrt_timers = {  optional = true, path = "vendor/llrt/modules/llrt_timers" }
 
+# HTTP 客户端（hyper + rustls）**不随引擎走**：面板的出站、通知渠道都用它，
+# 而它本身不含 JS 运行时（llrt_core 里只是 re-export）。这样「不带引擎的 panel」
+# 仍有一份和插件侧一致的 TLS/连接池配置，不用另写一套（2026-12-05）。
+llrt_http = { path = "vendor/llrt/modules/llrt_http", default-features = false, features = ["tls-ring", "webpki-roots"] }
+
 rquickjs = {  optional = true, version = "0.14", default-features = false, features = [
   "futures",
   "parallel",
@@ -178,7 +183,7 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 [features]
 # 引擎（LLRT/rquickjs）。**面板本体不带**：它只给外置运行时产物 `panel-js` 用，
 # 用户按需下载，面板二进制不编这一大坨（2026-12-05）。
-default = ["llrt"]
+default = []
 llrt = ["dep:llrt_core", "dep:llrt_timers", "dep:rquickjs"]
 # musl 静态发布用（.github/workflows/release.yml）：把 OpenSSL 静态编进二进制，
 # 否则产物带 NEEDED 段、丢到别的设备跑不了。只在 Linux 目标上启用

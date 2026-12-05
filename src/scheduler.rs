@@ -32,8 +32,13 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::cron::{apply_jitter, Schedule};
 use crate::db::Db;
-use crate::engine::Plugin;
-use crate::hostapi::{HostHandle, Registration};
+#[cfg(feature = "llrt")]
+use crate::engine::{catch_panic, Plugin};
+#[cfg(not(feature = "llrt"))]
+use crate::engine_stub::{catch_panic, Plugin};
+#[cfg(feature = "llrt")]
+use crate::hostapi::HostHandle;
+use crate::registration::Registration;
 use crate::log::{Level, LogHub};
 
 /// 默认 CPU/墙钟预算。
@@ -727,7 +732,7 @@ pub enum Cmd {
     /// 子进程声明回来的注册（`panel __declare`）：按普通注册走一遍。
     Declare {
         plugin: String,
-        regs: Vec<crate::hostapi::Registration>,
+        regs: Vec<crate::registration::Registration>,
         adopt: bool,
         reply: oneshot::Sender<usize>,
     },
@@ -869,7 +874,7 @@ impl Scheduler {
     pub async fn declare(
         &self,
         plugin: &str,
-        regs: Vec<crate::hostapi::Registration>,
+        regs: Vec<crate::registration::Registration>,
         adopt: bool,
     ) -> Result<usize, String> {
         let (tx, rx) = oneshot::channel();
@@ -1367,6 +1372,8 @@ struct Inner {
     adopt_mode: std::collections::HashSet<String>,
     tasks: Vec<Task>,
     tx: mpsc::UnboundedSender<Cmd>,
+    // 只有带引擎的进程内加载会用它（不带引擎时不编译那条路）。
+    #[cfg_attr(not(feature = "llrt"), allow(dead_code))]
     reg: mpsc::UnboundedSender<Registration>,
     /// 面板级配置的热快照。取一次只 clone 一个 `Arc`，所以既能扛住热路径，
     /// 又能在界面保存配置后立刻生效（见 src/config_store.rs）。
@@ -2580,7 +2587,19 @@ impl Inner {
     /// **读盘不在 actor 里**（性能 review）：1MB 的插件、或者数据目录挂在
     /// NAS / 移动盘上，一次 read 就是几毫秒到几十毫秒 —— 这段时间整个调度循环停摆，
     /// 所有 /api/state、到点派发、界面接口全排队。所以「读源码」和「是不是目录式插件」
-    /// 那两个 stat 都挪进下面已经 spawn 出去的加载任务（spawn_blocking）。
+    /// 这一版面板不带 JS 引擎：进程内加载这条路不存在（调用方会拿到一句人话）。
+    #[cfg(not(feature = "llrt"))]
+    fn spawn_load(
+        &mut self,
+        _name: String,
+        _source: Option<String>,
+        _adopt: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    ) {
+        let _ = reply.send(Err(crate::engine_stub::unavailable()));
+    }
+
+    #[cfg(feature = "llrt")]    /// 那两个 stat 都挪进下面已经 spawn 出去的加载任务（spawn_blocking）。
     fn spawn_load(
         &mut self,
         name: String,
@@ -2814,6 +2833,7 @@ impl Inner {
         }
     }
 
+    #[cfg_attr(not(feature = "llrt"), allow(dead_code))]
     fn reg_sender(&self) -> mpsc::UnboundedSender<Registration> {
         self.reg.clone()
     }
@@ -3898,7 +3918,7 @@ impl Inner {
                 "early": early,
                 "lead_ms": lead_ms
             });
-            let error = crate::engine::catch_panic(plugin.dispatch(&handler_name, &evt, budget))
+            let error = catch_panic(plugin.dispatch(&handler_name, &evt, budget))
                 .await
                 .err();
             // 先还名额再收尾：收尾要写库/发通知，不该占着 JS 通道。
@@ -3931,7 +3951,7 @@ impl Inner {
         l.busy = true;
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let out = crate::engine::catch_panic(p.call_json(&handler, &evt, budget_ms)).await;
+            let out = catch_panic(p.call_json(&handler, &evt, budget_ms)).await;
             let _ = reply.send(out);
             let _ = tx.send(Cmd::WebDone { plugin });
         });
@@ -4146,7 +4166,7 @@ impl Inner {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "llrt"))]
 #[path = "scheduler_tests.rs"]
 mod tests;
 /// 插件能不能动这条任务：自己的，或者**同组**（插件名第一个 -/_ 之前那段相同）。

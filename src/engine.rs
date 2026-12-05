@@ -825,6 +825,6 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "llrt"))]
 #[path = "engine_tests.rs"]
 mod tests;

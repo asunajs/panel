@@ -4,7 +4,8 @@
 # 为什么需要这条守卫：这是「一条任务 = 一个进程」的地基。
 # 它坏掉的表现是「任务跑了但界面看不到」或「失败了却记 ok」，两种都很难从日志发现。
 #
-# 用法：bash scripts/check-child-run.sh   （要先 cargo build）
+# 用法：bash scripts/check-child-run.sh   （要先 `cargo build --features llrt`）
+# 注意：`__run` 只在带引擎的构建里（panel-js 那份）；面板本体不带引擎，跑不了这个子命令。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 BIN="${PANEL_BIN:-$PWD/target/debug/panel}"

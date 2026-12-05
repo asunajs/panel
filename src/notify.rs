@@ -1599,7 +1599,7 @@ fn priority_word(level: &str) -> &'static str {
 /// 真正发出去。超时 5s（和原来的 webhook 一致），非 2xx 算失败。
 async fn post_http(req: &HttpReq) -> Result<(), String> {
     use http_body_util::{BodyExt, Full};
-    let client = llrt_core::modules::https::HTTP_CLIENT
+    let client = llrt_http::HTTP_CLIENT
         .as_ref()
         .map_err(|e| format!("HTTP 客户端不可用: {e}"))?
         .clone();
@@ -2276,6 +2276,6 @@ pub async fn mark_read(db: &Db, ids: Option<Vec<i64>>) -> Result<(), String> {
 #[path = "notify_tests.rs"]
 mod notify_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "llrt"))]
 #[path = "notify_outbox_tests.rs"]
 mod outbox_tests;

@@ -3,6 +3,11 @@
 //! 为什么要拆库：引擎不该编进面板本体 —— 它是**外置运行时**（panel-js，按需下载），
 //! 而调度器、WebUI、数据库这些两边都要用（2026-12-05）。
 
+// 不带引擎的构建里，有些字段/方法只被「进程内运行」那条路用到（那条路不编译）。
+// 它们留在结构里是为了两种构建共用同一份调度器代码；在这里一次性放宽 dead_code，
+// 而不是散落一堆 #[cfg_attr] —— 散着加最容易漏（2026-12-05）。
+#![cfg_attr(not(feature = "llrt"), allow(dead_code))]
+
 use std::path::PathBuf;
 
 pub mod alerts;
@@ -11,14 +16,20 @@ pub mod backup;
 pub mod backup_crypto;
 pub mod config;
 pub mod config_store;
+#[cfg(feature = "llrt")]
 pub mod childrun;
 pub mod cron;
 pub mod db;
 pub mod disk;
+#[cfg(not(feature = "llrt"))]
+pub mod engine_stub;
+#[cfg(feature = "llrt")]
 pub mod engine;
 pub mod fsx;
 pub mod gh;
+#[cfg(feature = "llrt")]
 pub mod hostapi;
+pub mod hostops;
 pub mod install;
 pub mod instance;
 pub mod log;
@@ -32,12 +43,14 @@ pub mod pluginfs;
 pub mod plugin_data;
 pub mod ui_pack;
 pub mod ui_cli;
+#[cfg(feature = "llrt")]
 pub mod zlibsync;
 pub mod jsslots;
 pub mod ratelimit;
 pub mod retention;
 pub mod invocation;
 pub mod runner;
+pub mod registration;
 pub mod runs;
 pub mod panelversion;
 pub mod platform;

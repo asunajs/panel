@@ -1122,6 +1122,8 @@ struct TestRunBody {
 const MAX_TEST_CODE: usize = 256 * 1024;
 
 /// 试跑用的假插件名：日志归到它名下，一眼能看出不是真插件。
+// 试跑用的假插件名（只有带引擎的构建会用到）。
+#[cfg_attr(not(feature = "llrt"), allow(dead_code))]
 const TEST_PLUGIN: &str = "__test__";
 
 /// `POST /api/test/js` —— 在**一次性上下文**里跑一段源码，输出回到这个框。
@@ -1149,52 +1151,68 @@ async fn api_test_js(
             ),
         ));
     }
-    let budget = b.budget_ms.unwrap_or(2000).clamp(100, 10_000);
-
-    // 正在执行的插件数量：同时只跑一个。速率限流挡「狂点」，这个挡「排队」——
-    // 排队的那几个即使 HTTP 已经超时，也照样占着执行预算。
-    let Ok(_permit) = st.limits.test_gate.try_acquire() else {
-        let mut resp =
-            (StatusCode::TOO_MANY_REQUESTS, "引擎正在跑另一个试跑，等它跑完再来\n").into_response();
-        resp.headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
-        return Ok(resp);
-    };
-
-    let inv = Arc::new(crate::engine::Invocation::default());
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let handle = crate::hostapi::HostHandle {
-        plugin: TEST_PLUGIN.to_string(),
-        inv,
-        log: st.log.clone(),
-        db: st.db.clone(),
-        reg: tx,
-        config: st.config.clone(),
-        // 试跑没有任务表：set_job_* 会直接报错
-        sched: None,
-        jobs: None,
-        data_dir: st.data_dir.clone(),
-        // 试跑不是某个插件目录里的文件，plugin_dir() 回 null
-        plugin_root: None,
-    };
-
-    let started = std::time::Instant::now();
-    let out = crate::engine::Plugin::run_test(&b.code, handle, budget).await;
-    let ms = started.elapsed().as_millis() as u64;
-    // 试跑不该注册任务/处理器：注册了就是写错了，要吵出来
-    let mut error = out.error;
-    if error.is_none() && rx.try_recv().is_ok() {
-        error = Some("试跑不能注册任务或处理器（register_cron / register_handler）".to_string());
+    // 这一版面板不带 JS 引擎：试跑需要直接执行 JS，明确拒绝而不是假装跑了。
+    #[cfg(not(feature = "llrt"))]
+    {
+        let _ = (&b, &st);
+        // 这里必须 return：块是语句而不是函数尾表达式。
+        #[allow(clippy::needless_return)]
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "no_engine",
+            crate::engine_stub::unavailable(),
+        ));
     }
-    Ok(Json(json!({
-        "ok": error.is_none(),
-        "lines": out.lines,
-        "error": error,
-        "ms": ms,
-        "budget_ms": budget,
-    }))
-    .into_response())
-}
+
+    #[cfg(feature = "llrt")]
+    {        let budget = b.budget_ms.unwrap_or(2000).clamp(100, 10_000);
+
+        // 正在执行的插件数量：同时只跑一个。速率限流挡「狂点」，这个挡「排队」——
+        // 排队的那几个即使 HTTP 已经超时，也照样占着执行预算。
+        let Ok(_permit) = st.limits.test_gate.try_acquire() else {
+            let mut resp =
+                (StatusCode::TOO_MANY_REQUESTS, "引擎正在跑另一个试跑，等它跑完再来\n").into_response();
+            resp.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
+            return Ok(resp);
+        };
+
+        let inv = Arc::new(crate::engine::Invocation::default());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let handle = crate::hostapi::HostHandle {
+            plugin: TEST_PLUGIN.to_string(),
+            inv,
+            log: st.log.clone(),
+            db: st.db.clone(),
+            reg: tx,
+            config: st.config.clone(),
+            // 试跑没有任务表：set_job_* 会直接报错
+            sched: None,
+            jobs: None,
+            data_dir: st.data_dir.clone(),
+            // 试跑不是某个插件目录里的文件，plugin_dir() 回 null
+            plugin_root: None,
+        };
+
+        let started = std::time::Instant::now();
+        let out = crate::engine::Plugin::run_test(&b.code, handle, budget).await;
+        let ms = started.elapsed().as_millis() as u64;
+        // 试跑不该注册任务/处理器：注册了就是写错了，要吵出来
+        let mut error = out.error;
+        if error.is_none() && rx.try_recv().is_ok() {
+            error = Some("试跑不能注册任务或处理器（register_cron / register_handler）".to_string());
+        }
+        Ok(Json(json!({
+            "ok": error.is_none(),
+            "lines": out.lines,
+            "error": error,
+            "ms": ms,
+            "budget_ms": budget,
+        }))
+        .into_response())
+    }
+    }
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SetupBody {
@@ -4041,7 +4059,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "llrt"))]
 #[path = "web_tests.rs"]
 mod router_tests;
 // ---------------------------------------------------------------- 插件文件（增删改查）
@@ -5833,6 +5851,7 @@ async fn call_plugin_web(
     name: &str,
     handler: &str,
     evt: serde_json::Value,
+    #[cfg_attr(not(feature = "llrt"), allow(dead_code))]
     budget_ms: u64,
 ) -> Result<serde_json::Value, String> {
     if cfg!(test) {

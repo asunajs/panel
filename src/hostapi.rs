@@ -6,6 +6,7 @@
 //! 契约与限额见 docs/host-api.md。
 
 use std::sync::Arc;
+
 use std::time::Duration;
 
 use llrt_core::{
@@ -14,59 +15,22 @@ use llrt_core::{
     prelude::{Async, Func},
     Ctx, Error, Exception, Function, IntoJs, Object, Result, Value,
 };
-use serde_json::{json, Map, Value as Json};
+use serde_json::Value as Json;
 use tokio::sync::mpsc;
 
 use crate::db::Db;
 use crate::engine::{invocation, Invocation};
 use crate::log::{Level, LogHub};
 
+// 这几样跟 JS 无关，但外置运行时的回调端点也要用 —— 真源在 hostops（不带引擎也存在）。
+pub(crate) use crate::hostops::{db_exec, db_query, json_to_sql};
+pub(crate) use crate::hostops::OP_NAMES;
+// 这几样跟 JS 无关，但外置运行时的回调端点也要用 —— 真源在 hostops（不带引擎也存在）。
+
 /// 响应体上限。超了截断并置 `truncated`，不静默丢尾巴。
 /// 查询结果行数上限（低配设备上不让一个 `SELECT *` 把内存吃光）。
-const ROW_CAP: usize = 1000;
-/// 重定向跳数上限，**每跳重判 SSRF**。
-
-#[derive(Debug, Clone)]
-pub enum Registration {
-    Cron {
-        plugin: String,
-        name: String,
-        cron: String,
-        budget_ms: u64,
-        /// 交给 handler 的 payload.params（形状由插件定，面板只原样存/交回）。
-        params: Option<Json>,
-        /// 在 cron 目标前多久唤醒（毫秒）。
-        lead_ms: u64,
-    },
-    Handler {
-        plugin: String,
-        name: String,
-        /// 手动任务的执行预算（毫秒）。0.4.1 起 `register_handler` 的第三个参数，
-        /// 不给就是默认 30 秒 —— 长链路任务要在注册时显式声明。
-        budget_ms: u64,
-        /// 注册成「默认暂停」（`register_handler(n, fn, budget, {paused:true})`）：
-        /// 只留手动入口，定时不跑。和注册是同一个动作，所以不会跟 `set_job_paused` 抢顺序。
-        paused: bool,
-        /// 内部任务（`{hidden:true}`）：能按名字跑，但**不在任务页露面**。
-        /// 插件把一次性调用当内部实现时用它 —— 否则任务页会多出一行没人看得懂的东西。
-        hidden: bool,
-    },
-    /// 插件自己带 HTTP 路由（`register_web`）：宿主把 `/plugins/<name>/*` 里
-    /// 没命中静态文件的请求交给它，handler 名固定 `__route`。
-    Web {
-        plugin: String,
-    },
-    /// 侧边栏入口（`host.sidebar({title, order})`）：
-    /// 插件带界面的，要在面板左侧栏里有一格 —— 否则用户只能去「插件 → 详情 → 开界面」
-    /// 找它（旧面板用 `register_nav` 干这件事，插件里那句 `[nav] 这个面板没有侧栏注册`
-    /// 就是当年留下的坑）。
-    Sidebar {
-        plugin: String,
-        title: String,
-        /// 越小越靠上；同值按插件名排。
-        order: i64,
-    },
-}
+// Registration 的真源在 crate::registration（不带引擎也要用）；这里只做转发。
+pub use crate::registration::Registration;
 
 /// 挂在 Ctx userdata 上的宿主句柄。全是 'static 字段，没有 JS 值。
 #[derive(Clone, rquickjs::JsLifetime)]
@@ -165,43 +129,7 @@ const WRAP: &str = r#"(raw) => {
   };
 }"#;
 
-pub(crate) const OP_NAMES: [&str; 32] = [
-    // log 是 info 的别名：老插件有 `import { log }`（cmcc 就是），少这个导出整个插件加载失败。
-    "log",
-    "debug",
-    "info",
-    "warn",
-    "error",
-    "notify",
-    "sleep",
-    "config",
-    "self_config",
-    "plugin_dir",
-    "plugin_data_dir",
-    "sqlite_query",
-    "sqlite_exec",
-    "fetch",
-    "http_fetch",
-    "sqlite_query_sync",
-    "sqlite_exec_sync",
-    "register_cron",
-    "register_handler",
-    "register_web",
-    "sidebar",
-    "ws_open",
-    "ws_send",
-    "ws_recv",
-    "ws_close",
-    "set_job_paused",
-    "set_job_summary",
-    "set_job_blockers",
-    "set_job_schedule",
-    "smtp_send",
-    "panel_version",
-    "panel_at_least",
-];
-
-    /// 把 **Web 版 fetch** 装到全局（裸名 `fetch(input, init?)`）。
+/// 把 **Web 版 fetch** 装到全局（裸名 `fetch(input, init?)`）。
 ///
 /// LLRT 自带的全局 fetch 在 engine.rs 被摘掉（它直连 HTTP_CLIENT，不经 SSRF 门/预算）；
 /// 这里装的是面板的实现，但**契约是标准 Web 的**：返回真正的
@@ -512,41 +440,8 @@ async fn op_sleep(ctx: Ctx<'_>, ms: f64) -> Result<f64> {
     }
 }
 
-fn json_to_sql(v: &Json) -> rusqlite::types::Value {
-    use rusqlite::types::Value as S;
-    match v {
-        Json::Null => S::Null,
-        Json::Bool(b) => S::Integer(i64::from(*b)),
-        Json::Number(n) => n
-            .as_i64()
-            .map(S::Integer)
-            .unwrap_or_else(|| S::Real(n.as_f64().unwrap_or(0.0))),
-        Json::String(s) => S::Text(s.clone()),
-        // 数组/对象按 JSON 文本存，读回来是字符串 —— 不假装 SQLite 有 JSON 列类型
-        other => S::Text(other.to_string()),
-    }
-}
 
-fn sql_to_json(v: rusqlite::types::ValueRef<'_>) -> Json {
-    use rusqlite::types::ValueRef as R;
-    match v {
-        R::Null => Json::Null,
-        R::Integer(i) => json!(i),
-        R::Real(f) => json!(f),
-        R::Text(t) => Json::String(String::from_utf8_lossy(t).into_owned()),
-        R::Blob(b) => Json::String(format!("<blob {} bytes>", b.len())),
-    }
-}
 
-/// 参数是 JSON 文本（见 [`WRAP`]）。空/`null` 都是「无参数」。
-/// 把 JSON 形式的绑定参数变成 rusqlite 的值（runner 端点也用这一份）。
-pub fn params_from_json(v: &Json) -> std::result::Result<Vec<rusqlite::types::Value>, String> {
-    Ok(match v {
-        Json::Array(a) => a.iter().map(json_to_sql).collect(),
-        Json::Null => vec![],
-        other => vec![json_to_sql(other)],
-    })
-}
 fn params_of(v: Option<String>, ctx: &Ctx<'_>) -> Result<Vec<rusqlite::types::Value>> {
     let Some(text) = v else { return Ok(vec![]) };
     let parsed: Json =
@@ -558,36 +453,6 @@ fn params_of(v: Option<String>, ctx: &Ctx<'_>) -> Result<Vec<rusqlite::types::Va
     })
 }
 
-/// SQL 查询（纯 Rust，同步风格插件和 async op 共用）。
-pub async fn db_query(
-    db: crate::db::Db,
-    sql: String,
-    binds: Vec<rusqlite::types::Value>,
-) -> std::result::Result<String, String> {
-    db.call(move |conn| {
-        let mut stmt = conn.prepare(&sql).map_err(|e| format!("SQL 准备失败: {e}"))?;
-        let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
-        let mut rows = stmt
-            .query(rusqlite::params_from_iter(binds.iter()))
-            .map_err(|e| format!("SQL 查询失败: {e}"))?;
-        let mut out = Vec::new();
-        let mut truncated = false;
-        while let Some(row) = rows.next().map_err(|e| format!("读行失败: {e}"))? {
-            if out.len() >= ROW_CAP {
-                truncated = true;
-                break;
-            }
-            let mut m = Map::new();
-            for (i, name) in cols.iter().enumerate() {
-                let v = row.get_ref(i).map_err(|e| format!("取列失败: {e}"))?;
-                m.insert(name.clone(), sql_to_json(v));
-            }
-            out.push(Json::Object(m));
-        }
-        Ok(json!({ "rows": out, "truncated": truncated }).to_string())
-    })
-    .await
-}
 
 async fn op_sqlite_query(ctx: Ctx<'_>, sql: String, params: Undefined<String>) -> Result<String> {
     let h = host(&ctx)?;
@@ -606,35 +471,6 @@ fn op_sqlite_query_sync(ctx: Ctx<'_>, sql: String, params: Undefined<String>) ->
     .map_err(|e| err(&ctx, e))
 }
 
-/// SQL 执行（纯 Rust，和 async op 共用）。
-pub async fn db_exec(
-    db: crate::db::Db,
-    sql: String,
-    binds: Vec<rusqlite::types::Value>,
-) -> std::result::Result<String, String> {
-    db.call(move |conn| {
-        // ⚠ 不能用 execute() 的返回值当 changes，也不能无条件读 last_insert_rowid()：
-        // 两者都是**连接级**状态。execute() 内部读的是 sqlite3_changes，而 DDL
-        // （CREATE TABLE 之类）不会重置它 —— 于是返回值是**上一条语句**的残留（实测：
-        // CREATE TABLE 报 changes:1 / rowid:2，那是前一条 LogHub 日志 INSERT 的）。
-        // 连接是和 LogHub 共用的，日志写入随时插进来，所以这个污染不是偶发。
-        // 改法：changes 用 total_changes() 的差值（对 DDL 是 0，对 DML 准确）；
-        // rowid 只在它**真的变了**的时候给，否则给 null —— 不撒一个看起来像数的谎。
-        let before_rowid = conn.last_insert_rowid();
-        let before_total = conn.total_changes();
-        conn.execute(&sql, rusqlite::params_from_iter(binds.iter()))
-            .map_err(|e| format!("SQL 执行失败: {e}"))?;
-        let changes = conn.total_changes() - before_total;
-        let after_rowid = conn.last_insert_rowid();
-        let rowid = if after_rowid != before_rowid {
-            json!(after_rowid)
-        } else {
-            Json::Null
-        };
-        Ok(json!({ "changes": changes, "last_insert_rowid": rowid }).to_string())
-    })
-    .await
-}
 
 async fn op_sqlite_exec(ctx: Ctx<'_>, sql: String, params: Undefined<String>) -> Result<String> {
     let h = host(&ctx)?;
