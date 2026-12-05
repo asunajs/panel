@@ -3659,7 +3659,9 @@ impl Inner {
         self.children.insert(run_id, child.clone());
         let tx = self.tx.clone();
         let log = self.log.clone();
-        let bin = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("panel"));
+        // llrt 用外置那份（<data>/runtime/llrt）；node/bun 用 PATH 里的名字。
+        // 两者都走 runtime_path，下面按运行时分支拼命令。
+        let _panel_exe = std::env::current_exe().ok();
         let evt_text = evt.to_string();
         let tok_env = token.clone().unwrap_or_default();
         tokio::spawn(async move {
@@ -3683,7 +3685,7 @@ impl Inner {
                     c
                 }
                 _ => {
-                    let mut c = tokio::process::Command::new(&bin);
+                    let mut c = tokio::process::Command::new(crate::config::runtime_path(&cfg_json, &runtime, None));
                     c.arg("__run")
                         .arg(&child.plugin)
                         .arg(&child.handler)

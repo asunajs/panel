@@ -343,7 +343,10 @@ pub async fn declare(
     // 两种运行时都要先把 host 实现落到插件根：插件的入口就是 import './panel-host.mjs'。
     ensure_plugin_host(plugins_dir, plugin, runtime)?;
     let mut cmd = if runtime == "llrt" {
-        let exe = std::env::current_exe().map_err(|e| format!("找不到自己的可执行文件: {e}"))?;
+        // llrt 是**外置运行时**：<data>/runtime/llrt。只有它没装时才回落到面板自带那份
+        // （过渡期）。两者命令行完全一样，所以这里只换可执行文件。
+        let cfg = crate::config::load(data_dir).unwrap_or(Value::Null);
+        let exe = std::path::PathBuf::from(crate::config::runtime_path(&cfg, "llrt", None));
         let mut c = tokio::process::Command::new(exe);
         c.arg("__declare").arg(plugin);
         c
