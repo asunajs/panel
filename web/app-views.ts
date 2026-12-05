@@ -1,20 +1,20 @@
 // 面板控制台 · 视图与表格：卡片、表格、计划表单、任务操作弹窗。
 // ---------------------------------------------------------------- 卡片
 
-function card(label, value, note, small) {
+function card(label: string, value: string | number, note?: string, unit?: string): HTMLElement {
   const c = el('div', 'card');
   // 记下这张卡是哪一项：5s 轮询时靠它原地改数字（见 setCard）。
   c.dataset.k = label;
   c.append(el('div', 'card-label', label));
   const v = el('div', 'card-value', value);
-  if (small) v.append(el('small', '', small));
+  if (unit) v.append(el('small', '', unit));
   c.append(v);
   c.append(el('div', 'card-note', note || ''));
   return c;
 }
 
 /** 卡片已经在场时只改数字：这些值每 5s 都在变，但没必要每轮把整棵卡片树重造一遍。 */
-function setCard(box, label, value, note, small) {
+function setCard(box: HTMLElement, label: string, value: string | number, note?: string, unit?: string): boolean {
   const c = box.querySelector('.card[data-k="' + label + '"]');
   if (!c) return false;
   const v = c.querySelector('.card-value');
@@ -28,12 +28,12 @@ function setCard(box, label, value, note, small) {
     } else {
       v.insertBefore(document.createTextNode(want), v.firstChild);
     }
-    const unit = v.querySelector('small');
-    if (small) {
-      if (unit) setText(unit, small);
-      else v.append(el('small', '', small));
-    } else if (unit) {
-      unit.remove();
+    const unitEl = v.querySelector('small');
+    if (unit) {
+      if (unitEl) setText(unitEl, unit);
+      else v.append(el('small', '', unit));
+    } else if (unitEl) {
+      unitEl.remove();
     }
   }
   const n = c.querySelector('.card-note');
@@ -41,7 +41,7 @@ function setCard(box, label, value, note, small) {
   return true;
 }
 
-function skeletonCards(box, n) {
+function skeletonCards(box: HTMLElement, n: number): void {
   for (let i = 0; i < n; i++) {
     const c = el('div', 'card');
     c.append(el('div', 'skeleton'));
@@ -66,7 +66,7 @@ function renderCards() {
   const tripped = state.tasks.filter((t) => t.tripped).length;
   const jsNote = s.js_memory_bytes === null
     ? (s.js_memory_total ? '这次没取到：插件正忙，runtime 锁在它手里' : '还没有已加载的插件')
-    : s.js_memory_measured < s.js_memory_total
+    : (s.js_memory_measured ?? 0) < (s.js_memory_total ?? 0)
       ? s.js_memory_measured + '/' + s.js_memory_total + ' 个 runtime（在跑的不计入）'
       : '各 runtime 合计';
   const heartbeat = s.heartbeat_ms === undefined ? '—' : s.heartbeat_ms.toFixed(1);
@@ -149,11 +149,11 @@ function renderHealthCards() {
 
 // ---------------------------------------------------------------- 表格
 
-function pill(cls, text) {
+function pill(cls: string, text: string): HTMLElement {
   return el('span', 'pill ' + cls, text);
 }
 
-function runPill(status) {
+function runPill(status: string): HTMLElement {
   if (status === 'ok') return pill('pill-ok', '成功');
   if (status === 'running') return pill('pill-accent', '运行中');
   // 被重载/卸载打断：既不是成功也不是失败，别用红色吓人。
@@ -161,7 +161,7 @@ function runPill(status) {
   return pill('pill-err', '失败');
 }
 
-function taskPill(t) {
+function taskPill(t: TaskRow): HTMLElement {
   // 顺序即优先级：一行里可能同时挂着「已启用」和「已删除」。
   // 「已启用」的语义是「到点会跑」—— 删除的、待采纳的都不会跑，不能这么说。
   if (t.deleted) return pill('pill', '已删除');
@@ -181,12 +181,12 @@ function taskPill(t) {
 }
 
 /** 任务的**历史**运行次数。老接口没有这个字段时退回本进程计数（别显示成 0 骗人）。 */
-function runTotal(t) {
+function runTotal(t: TaskRow): number {
   return Number(t && t.runs_total) || 0;
 }
 
 /** 带 data-label 的单元格：窄屏时 ::before 会把它当行内标签显示。 */
-function td(label, cls, text) {
+function td(label: string, cls?: string, text?: string | number): HTMLElement {
   const cell = el('td', cls, text);
   cell.dataset.label = label;
   return cell;
@@ -200,7 +200,7 @@ function defaultBudgetMs() {
   return Number.isFinite(n) && n > 0 ? n : 300000;
 }
 
-function actionsCell(ops) {
+function actionsCell(ops: [string, () => void, string?][]): HTMLElement {
   const td = el('td', 'right');
   const wrap = el('div', 'actions');
   for (const [label, fn, danger] of ops) {
@@ -218,10 +218,10 @@ function actionsCell(ops) {
  * 已删除只留「恢复」（运行记录、日志都还在，恢复后接着算）；待采纳只留「采纳 / 删除」
  * （它还没被调度，为它多造一条路径不值）。「加载插件」这类预热动作归 ⋯ 里的运行页。
  */
-function taskRowActions(t) {
+function taskRowActions(t: TaskRow): HTMLElement {
   const cell = el('td', 'right');
   const wrap = el('div', 'actions');
-  const mk = (label, fn, cls, title) => {
+  const mk = (label: string, fn: () => void, cls?: string, title?: string): HTMLButtonElement => {
     const b = el('button', 'btn btn-sm' + (cls ? ' ' + cls : ''), label);
     b.type = 'button';
     if (title) b.title = title;
@@ -245,7 +245,7 @@ function taskRowActions(t) {
   return cell;
 }
 
-function rowMessage(text, span, hint) {
+function rowMessage(text: string, span: number, hint?: string): HTMLElement {
   const tr = el('tr');
   const td = el('td');
   td.colSpan = span;
@@ -257,8 +257,8 @@ function rowMessage(text, span, hint) {
   return tr;
 }
 
-function sortHeaders(view) {
-  const ths = document.querySelectorAll('#view-' + view + ' th[data-sort]');
+function sortHeaders(view: string): void {
+  const ths = document.querySelectorAll<HTMLElement>('#view-' + view + ' th[data-sort]');
   const sort = state.sort[view];
   for (const th of ths) {
     if (th.dataset.sort === sort.key) {
@@ -285,8 +285,8 @@ function renderFirstRun() {
   if (firstRunBuilt) return;
   firstRunBuilt = true;
 
-  const code = (t) => el('code', '', t);
-  const step = (parts) => {
+  const code = (t: string): HTMLElement => el('code', '', t);
+  const step = (parts: (string | Node)[]): HTMLElement => {
     const li = el('li');
     for (const p of parts) li.append(typeof p === 'string' ? document.createTextNode(p) : p);
     return li;
@@ -300,7 +300,7 @@ function renderFirstRun() {
   // 「现在缺什么」摆最前面：新用户最想知道的是「下一步点哪里」，
   // 而不是先读三步说明。口令这一项尤其重要 —— 没设的时候别人打开就能用。
   const ready = el('div', 'ready-row');
-  const chip = (ok, label, action) => {
+  const chip = (ok: boolean, label: string, action?: { label: string; fn: () => void }): HTMLElement => {
     const box = el('span', 'ready-chip' + (ok ? ' ok' : ''));
     box.append(el('span', 'ready-dot', ok ? '✓' : '!'));
     box.append(el('span', '', label));
@@ -368,12 +368,12 @@ async function scanPlugins() {
     d = await api('/api/plugins/scan');
   } catch (e) {
     clear(box);
-    box.append(el('p', 'hint-err', e instanceof Unauthorized ? '需要令牌' : (e.message || '扫描失败')));
+    box.append(el('p', 'hint-err', e instanceof Unauthorized ? '需要令牌' : (e instanceof Error ? e.message : '扫描失败')));
     return;
   }
   clear(box);
-  const names = (arr) => (arr || []).map((x) => x.name).join('、');
-  const line = (label, arr, cls) => {
+  const names = (arr?: { name: string }[]): string => (arr || []).map((x) => x.name).join('、');
+  const line = (label: string, arr?: { name: string }[], cls?: string): void => {
     if (!arr || !arr.length) return;
     const p = el('p', 'scan-line' + (cls ? ' ' + cls : ''));
     p.append(el('strong', '', label + ' ' + arr.length + ' 个：'), names(arr));
@@ -384,7 +384,7 @@ async function scanPlugins() {
   // （用到就装 / 闲时唤醒装回来的插件从来没人记指纹），用户看到「新增 3 个：
   // mcloud-daily…」会以为这三个是新装的，其实一直在跑。现在每次加载都记指纹，
   // 启动时也会把磁盘上现有的全部记一遍，所以这一档不该再出现，直接去掉。
-  const newToLoad = (d.new || []).filter((x) => !x.loaded);
+  const newToLoad = (d.new || []).filter((x: { name: string; loaded?: boolean }) => !x.loaded);
   line('新增（未加载）', newToLoad);
   line('改过', d.changed);
   line('目录里没了（还记着）', d.removed);
@@ -409,7 +409,7 @@ async function scanPlugins() {
           await api('/api/plugins/' + encodeURIComponent(x.name) + '/reinstall', { method: 'POST' });
           okN += 1;
         } catch (e) {
-          notify(x.name + ' 加载失败：' + (e.message || ''), 'err');
+          notify(x.name + ' 加载失败：' + (e instanceof Error ? e.message : ''), 'err');
         }
       }
       if (okN) notify('已热加载 ' + okN + ' 个插件（不用重启）', 'ok');
@@ -420,12 +420,12 @@ async function scanPlugins() {
   const reload = el('button', 'btn btn-sm', '重载改过的插件');
   reload.type = 'button';
   reload.addEventListener('click', async () => {
-    const todo = (d.changed || []).map((x) => x.name);
+    const todo = (d.changed || []).map((x: { name: string }) => x.name);
     for (const n of todo) {
       try {
         await api('/api/plugins/' + encodeURIComponent(n) + '/reload', { method: 'POST' });
       } catch (e) {
-        notify(n + ' 重载失败：' + (e.message || ''), 'err');
+        notify(n + ' 重载失败：' + (e instanceof Error ? e.message : ''), 'err');
       }
     }
     if (todo.length) notify('已重载 ' + todo.length + ' 个插件', 'ok');
@@ -443,7 +443,7 @@ function renderPlugins() {
   // 数据没变就别重建（见 sameAsLast）：插件卡是一整棵子树，每 5s 扔了重造纯属给 GC 添活。
   if (sameAsLast('plugins', [state.plugins, state.disabled, state.suspended, state.failed, state.files, q])) return;
   const rows = state.plugins.filter((p) => matches(p.name, q) || matches(p.title || '', q));
-  $('plugins-count').textContent = state.plugins.length;
+  $('plugins-count').textContent = String(state.plugins.length);
   clear(grid);
   // 空态判定不能只看已加载列表：停用的插件（files 里有、没加载）也要能显示出来，
   // 否则「全部停用」之后页面只剩一句「还没有加载任何插件」，启用入口就没了
@@ -452,7 +452,7 @@ function renderPlugins() {
     emptyState(grid, '还没有加载任何插件', '把 .js 放进 plugins/ 目录后刷新页面');
     return;
   }
-  const off = (state.disabled || []).filter((n) => matches(n, q));
+  const off = (state.disabled || []).filter((n: string) => matches(n, q));
   if (!rows.length && !off.length) { emptyState(grid, '没有匹配的插件'); return; }
 
   // 按「系列」分组（从旧面板搬过来）：插件现实里成系列（mcloud-* / bilibili-*），
@@ -463,7 +463,7 @@ function renderPlugins() {
   // —— 每来一个独立插件就多一个「xx 系列（1）」的标题，标题比卡片还多。单个的并进末尾
   // 一组「独立插件」，那组没有组级批量按钮（成员不同源，一起动没有意义）。
   const loadedNames = new Set(state.plugins.map((p) => p.name));
-  const groupOf = (name, group) => group || name;
+  const groupOf = (name: string, group?: string): string => group || name;
   const groupCount = new Map();
   for (const p of rows) {
     const g = groupOf(p.name, p.group);
@@ -476,12 +476,12 @@ function renderPlugins() {
   }
   const SOLO = '\u0000solo';
   /** 真实组名 → 分组键：成员 ≥2 用组名，否则并进 SOLO。 */
-  const keyOf = (name, group) => {
+  const keyOf = (name: string, group?: string): string => {
     const g = groupOf(name, group);
     return (groupCount.get(g) || 0) >= 2 ? g : SOLO;
   };
-  const sections = new Map();
-  const slot = (key) => {
+  const sections = new Map<string, { sec: HTMLElement; inner: HTMLElement; title: HTMLElement }>();
+  const slot = (key: string): { sec: HTMLElement; inner: HTMLElement; title: HTMLElement } => {
     let s = sections.get(key);
     if (s) return s;
     const sec = el('section', 'plugin-group');
@@ -545,7 +545,7 @@ function renderPlugins() {
       cardEl.append(chips);
     }
     const acts = el('div', 'plugin-actions');
-    const mk = (label, fn, danger) => {
+    const mk = (label: string, fn: () => void, danger?: boolean): HTMLButtonElement => {
       const b = el('button', 'btn btn-sm' + (danger ? ' btn-danger' : ''), label);
       b.type = 'button';
       b.addEventListener('click', (ev) => { ev.stopPropagation(); fn(); });
@@ -584,14 +584,14 @@ function renderPlugins() {
     meta.append(el('span', '', humanBytes(f.bytes)));
     meta.append(el('span', '', '·'));
     // 没加载起来的时候要能说出**为什么** —— 只有「未加载」三个字等于让人去翻日志。
-    const why = (state.failed || []).find((x) => x.name === f.name);
+    const why = (state.failed || []).find((x: { name: string; error?: string }) => x.name === f.name);
     meta.append(el('span', '', offNow ? '禁用了，不加载（重启也不加载）' : (why ? '没加载起来' : '还没加载')));
     if (!offNow && why) {
       cardEl.append(el('p', 'plugin-error', why.error));
     }
     cardEl.append(meta);
     const acts = el('div', 'plugin-actions');
-    const mk = (label, fn, danger) => {
+    const mk = (label: string, fn: () => void, danger?: boolean): HTMLButtonElement => {
       const b = el('button', 'btn btn-sm' + (danger ? ' btn-danger' : ''), label);
       b.type = 'button';
       b.addEventListener('click', (ev) => { ev.stopPropagation(); fn(); });
@@ -599,7 +599,7 @@ function renderPlugins() {
     };
     const btns = [];
     if (offNow) btns.push(mk('启用', () => act('/api/plugins/' + encodeURIComponent(f.name) + '/enable', '已启用 ' + f.name)));
-    btns.push(mk('编辑源码', () => { state.drawerPlugin = f.name; openDrawer('插件 ' + f.name, 'err'); openPluginSource(f.name); }));
+    btns.push(mk('编辑源码', () => { state.drawerPlugin = f.name; openDrawer('插件 ' + f.name, true); openPluginSource(f.name); }));
     if (!offNow) btns.push(mk('尝试加载', () => act('/api/plugins/' + encodeURIComponent(f.name) + '/reload', '已尝试加载 ' + f.name)));
     btns.push(mk('删除', () => deletePlugin(f.name), true));
     acts.append(...btns);
@@ -621,7 +621,7 @@ function renderPlugins() {
  * 从旧面板搬来的两条：①**不做「全部停用」** —— 那是破坏性的，逐条停用有确认流程，
  * 批量那条路不该绕过它；②每个都单独发请求，失败的列出来（一个失败不影响其它）。
  */
-async function groupAct(group, kind) {
+async function groupAct(group: string, kind: string): Promise<void> {
   const loaded = state.plugins.filter((p) => (p.group || p.name) === group).map((p) => p.name);
   const disabled = state.files
     .filter((f) => (f.group || f.name) === group && (state.disabled || []).includes(f.name))
@@ -639,7 +639,7 @@ async function groupAct(group, kind) {
       });
     } catch (e) {
       if (e instanceof Unauthorized) { showGate(true, '令牌无效或已过期'); return; }
-      fails.push(n + '（' + (e.message || '失败') + '）');
+      fails.push(n + '（' + (e instanceof Error ? e.message : '失败') + '）');
     }
   }
   const ok = names.length - fails.length;
@@ -653,7 +653,7 @@ async function groupAct(group, kind) {
   await refresh();
 }
 /** 计划列显示什么：结构化计划渲染成短句，cron 原样显示。 */
-function cronLabel(cron) {
+function cronLabel(cron: string): string {
   if (!cron) return '';
   const s = String(cron);
   if (s.startsWith('json:') || s.startsWith('{')) {
@@ -667,7 +667,7 @@ function cronLabel(cron) {
 }
 
 /** 正在改哪条任务（弹窗共用一份）。 */
-let scheduleTarget = null;
+let scheduleTarget: TaskRow | null = null;
 
 // ---------------------------------------------------------------- 计划表单
 //
@@ -676,12 +676,12 @@ let scheduleTarget = null;
 //   · 短句是渲染结果，不提供编辑入口；
 //   · 用户默认不写表达式；表达式只是「频率类型」里的一档，原样交给调度器。
 // 表单值就是 JSON 本身，这里没有额外的转换层。
-let schedJson = null;
+let schedJson: Sched | null = null;
 /** 高级选项是否展开：重画表单时要把这个状态带过去，否则一勾选就自己收起来。 */
 let schedAdvOpen = false;
 
 /** 表单里可用的类型（顺序即下拉顺序）。 */
-function schedTypes() {
+function schedTypes(): [string, string][] {
   return [
     ['interval', '每隔一段时间'],
     ['daily', '每天'],
@@ -695,11 +695,11 @@ function schedTypes() {
 }
 
 /** 「多计划」里每条子计划的类型（不许嵌套）。 */
-function schedSubTypes() {
+function schedSubTypes(): [string, string][] {
   return schedTypes().filter(([v]) => v !== 'multi');
 }
 
-function schedDefault(type) {
+function schedDefault(type: string): Sched {
   const tz = PanelSchedule.defaultTimezone();
   switch (type) {
     case 'interval': return { type, every: 1, unit: 'hour', anchor: null, jitter: null, timezone: tz };
@@ -722,11 +722,11 @@ function schedDefault(type) {
 // 现在全进这一个弹窗，按「会改变什么」分三页：
 //   运行 = 动作；计划 = 就地的 cron 编辑器（不再另开弹窗）；详情 = 原来塞在 title 里的东西。
 
-let taskActionTarget = null;
+let taskActionTarget: TaskRow | null = null;
 let taskActionTab = 'run';
 
 /** 打开任务操作弹窗。tab 省略时：待采纳的任务直接开在计划页，其余开在运行页。 */
-function openTaskPanel(t, tab) {
+function openTaskPanel(t: TaskRow, tab?: string): void {
   taskActionTarget = t;
   const title = $('task-action-title');
   clear(title);
@@ -754,7 +754,7 @@ function openTaskPanel(t, tab) {
   const card = $('task-action').querySelector('.modal-card');
   if (card) {
     card.setAttribute('tabindex', '-1');
-    card.focus();
+    (card as HTMLElement).focus();
   }
 }
 
@@ -763,16 +763,16 @@ function closeTaskPanel() {
   taskActionTarget = null;
 }
 
-function setTabBadge(id, n) {
+function setTabBadge(id: string, n: number): void {
   const b = $(id);
   if (!b) return;
   b.textContent = String(n || '');
   b.classList.toggle('hidden', !n);
 }
 
-function setTaskTab(name) {
+function setTaskTab(name: string): void {
   taskActionTab = name;
-  for (const b of document.querySelectorAll('[data-ta-tab]')) {
+  for (const b of document.querySelectorAll<HTMLElement>('[data-ta-tab]')) {
     b.setAttribute('aria-selected', String(b.dataset.taTab === name));
   }
   for (const p of ['run', 'plan', 'more']) {
@@ -790,7 +790,7 @@ function setTaskTab(name) {
 }
 
 /** 「运行」页：会改状态的动作。每条带一句人话，不指望 tooltip。 */
-function renderTaskRunPane(t) {
+function renderTaskRunPane(t: TaskRow): void {
   const box = $('task-action-run');
   clear(box);
   if (t.in_flight && t.run_started) {
@@ -800,7 +800,7 @@ function renderTaskRunPane(t) {
   const list = el('div', 'act-list');
   // 只有**标签本身**是按钮，说明文字不接点击（可点击范围太宽容易误触）。
   // 原来整行都是一颗大按钮，右侧一大片空白也算命中区 —— 想点别处却执行了「恢复」「删除」。
-  const item = (label, hint, fn, danger) => {
+  const item = (label: string, hint: string, fn: () => void, danger?: boolean): void => {
     const row = el('div', 'act-row' + (danger ? ' act-danger' : ''));
     const b = el('button', 'act', label);
     b.type = 'button';
@@ -809,7 +809,7 @@ function renderTaskRunPane(t) {
     list.append(row);
   };
   // 动作一律先关弹窗再派发：refresh() 会重建整张表，弹窗留着就是对着旧行说话
-  const then = (fn) => () => { closeTaskPanel(); fn(); };
+  const then = (fn: () => void) => (): void => { closeTaskPanel(); fn(); };
   item('执行', '立刻跑一次；插件正忙就排在它后面', then(() => runTask(t)));
   item(t.enabled ? '暂停' : '恢复',
     t.enabled ? '停掉定时；手动「执行」照旧可用' : '恢复定时；从当前时间重新算下一拍',
@@ -830,13 +830,13 @@ function renderTaskRunPane(t) {
 }
 
 /** 「详情」页：这些以前要么在 title 里，要么挤在状态列把行撑高。 */
-function renderTaskMorePane(t) {
+function renderTaskMorePane(t: TaskRow): void {
   const box = $('task-action-more');
   clear(box);
   const dl = el('dl', 'ta-kv');
-  const kv = (k, v, mono) => {
+  const kv = (k: string, v: unknown, mono?: boolean): void => {
     dl.append(el('dt', '', k));
-    dl.append(el('dd', mono ? 'mono' : '', v));
+    dl.append(el('dd', mono ? 'mono' : '', v === null || v === undefined ? '—' : String(v)));
   };
   kv('插件', t.plugin, true);
   kv('任务', t.name, true);
@@ -876,8 +876,8 @@ function renderTaskMorePane(t) {
 }
 
 /** 详情页的出口：日志页搜索框直接填上插件名（同一个 state，不是另开一份筛选）。 */
-function jumpToLogs(plugin) {
-  const input = $('log-search');
+function jumpToLogs(plugin: string): void {
+  const input = $('log-search') as HTMLInputElement;
   if (input) input.value = plugin;
   state.logQuery = plugin;
   if (typeof searchLogs === 'function') searchLogs(true);
@@ -885,7 +885,7 @@ function jumpToLogs(plugin) {
 }
 
 /** 计划页的数据准备：打开时算一次（之后用户改的是这份 schedJson）。 */
-function prepareScheduleEdit(t) {
+function prepareScheduleEdit(t: TaskRow): void {
   scheduleTarget = t;
   const form = $('sched-form');
   clear(form);
@@ -907,7 +907,7 @@ function prepareScheduleEdit(t) {
     }
   } else {
     const back = PanelSchedule.fromCron(cur);
-    schedJson = back.ok ? back.json : { type: 'expr', expr: cur, timezone: PanelSchedule.defaultTimezone() };
+    schedJson = back.ok && back.json ? back.json : { type: 'expr', expr: cur, timezone: PanelSchedule.defaultTimezone() };
   }
   schedAdvOpen = false;
   const hint = $('task-action-hint');
@@ -923,7 +923,7 @@ function prepareScheduleEdit(t) {
  * tasks.budget_ms 只由「插件注册」和「采纳建议」写，而注册要等插件重新加载。
  * 这一行直接改**生效值**，落库，插件重载和面板重启都不回退（和改计划同一个口径）。
  */
-function budgetRow(t) {
+function budgetRow(t: TaskRow): HTMLElement {
   const wrap = el('div', 'sched-budget');
   const row = el('label', 'field-inline');
   row.append(el('span', 'muted', '单次预算'));
@@ -952,8 +952,10 @@ function budgetRow(t) {
 }
 
 /** 计划页填的预算（秒 → 毫秒）；没填/没变就是 null。 */
-function budgetFromForm(t) {
-  const inp = document.querySelector('#sched-form .sched-budget-input');
+/** 计划页填的预算（秒 → 毫秒）。返回 `{ ms, changed }`；填得不对再带 `bad`。 */
+interface BudgetEdit { ms: number | null; changed: boolean; bad?: boolean }
+function budgetFromForm(t: TaskRow): BudgetEdit {
+  const inp = document.querySelector<HTMLInputElement>('#sched-form .sched-budget-input');
   if (!inp) return { ms: null, changed: false };
   const n = Number(inp.value);
   if (!Number.isFinite(n) || n < 1) return { ms: null, changed: false, bad: true };
@@ -962,7 +964,7 @@ function budgetFromForm(t) {
 }
 
 /** 一行「标签 + 控件」。 */
-function schedRow(label, ...ctl) {
+function schedRow(label: string, ...ctl: Node[]): HTMLElement {
   const row = el('label', 'field-inline');
   row.append(el('span', 'muted', label));
   for (const c of ctl) row.append(c);
@@ -979,13 +981,13 @@ function schedRow(label, ...ctl) {
  *
  * 签名和调用点不变：opts 还是 [[value, label], ...]。
  */
-function schedSelect(opts, value, onPick) {
+function schedSelect(opts: [string | number, string][], value: string | number | null | undefined, onPick: (v: string) => void): HTMLElement {
   // matchMedia 而不是 innerWidth：窗口拖窄/旋屏时会重画表单，判断要跟着变
   if (window.matchMedia('(max-width: 720px)').matches) {
     const s = el('select', 'modal-input');
     for (const [v, t] of opts) {
       const o = el('option', '', t);
-      o.value = v;
+      o.value = String(v);
       if (String(v) === String(value)) o.selected = true;
       s.append(o);
     }
@@ -1002,7 +1004,7 @@ function schedSelect(opts, value, onPick) {
   return box;
 }
 
-function schedTime(value, onPick, allowEmpty) {
+function schedTime(value: string | null | undefined, onPick: (v: string | null) => void, allowEmpty?: boolean): HTMLElement {
   const i = el('input', 'modal-input');
   i.type = 'time';
   i.value = value || '';
@@ -1011,7 +1013,7 @@ function schedTime(value, onPick, allowEmpty) {
   return i;
 }
 
-function schedNumber(value, min, onPick) {
+function schedNumber(value: number | undefined, min: number, onPick: (v: number) => void): HTMLElement {
   const i = el('input', 'modal-input');
   i.type = 'number';
   i.min = String(min);
@@ -1023,12 +1025,12 @@ function schedNumber(value, min, onPick) {
 
 /** 重建整个表单（改动后重画，代价很小：十几个节点）。 */
 /** 按类型渲染「基础字段」。plan 是被编辑的那条计划，set 改它，rebuild 重画整表。 */
-function planRows(plan, set, rebuild) {
+function planRows(plan: Sched, set: (patch: Partial<Sched>) => void, rebuild: () => void): HTMLElement[] {
   const rows = [];
   if (plan.type === 'interval') {
     rows.push(schedRow('每隔',
       schedNumber(plan.every, 1, (v) => set({ every: v })),
-      schedSelect([['minute', '分钟'], ['hour', '小时'], ['day', '天'], ['week', '周']], plan.unit, (v) => set({ unit: v }))));
+      schedSelect([['minute', '分钟'], ['hour', '小时'], ['day', '天'], ['week', '周']], plan.unit, (v) => set({ unit: v as SchedUnit }))));
     rows.push(schedRow('锚点（可空）', schedTime(plan.anchor, (v) => set({ anchor: v }), true)));
   } else if (plan.type === 'daily') {
     rows.push(schedRow('时间', schedTime(plan.at, (v) => set({ at: v || '09:00' }))));
@@ -1049,7 +1051,7 @@ function planRows(plan, set, rebuild) {
     rows.push(schedRow('星期', wrap));
     rows.push(schedRow('时间', schedTime(plan.at, (v) => set({ at: v || '09:00' }))));
   } else if (plan.type === 'monthly') {
-    const opts = [];
+    const opts: [string | number, string][] = [];
     for (let d = 1; d <= 31; d++) opts.push([d, d + ' 号']);
     opts.push(['last', '最后一天']);
     rows.push(schedRow('日期', schedSelect(opts, plan.day, (v) => set({ day: v === 'last' ? 'last' : Number(v) }))));
@@ -1057,7 +1059,7 @@ function planRows(plan, set, rebuild) {
   } else if (plan.type === 'window') {
     const b = plan.between || ['09:00', '18:00'];
     rows.push(schedRow('周期',
-      schedSelect([['day', '每天'], ['week', '每周']], plan.every, (v) => set({ every: v }))));
+      schedSelect([['day', '每天'], ['week', '每周']], plan.every, (v) => set({ every: v as 'day' | 'week' }))));
     rows.push(schedRow('窗口',
       schedTime(b[0], (v) => set({ between: [v || '09:00', b[1]] })),
       el('span', 'muted', '到'),
@@ -1071,13 +1073,14 @@ function planRows(plan, set, rebuild) {
     rows.push(schedRow('时刻', i));
   } else {
     // 表达式：多行文本框 + 识别状态；未识别**不阻断保存**
+    const pe = plan as SchedExpr;
     const ta = el('textarea', 'modal-input mono');
     ta.rows = 2;
-    ta.value = plan.expr || '';
+    ta.value = pe.expr || '';
     ta.placeholder = '0 9 * * * ／ 30 8 * * 1,3,5 ／ @every 3d ／ @daily';
-    ta.addEventListener('input', () => { plan.expr = ta.value; refreshSchedDerived(); });
+    ta.addEventListener('input', () => { pe.expr = ta.value; refreshSchedDerived(); });
     rows.push(schedRow('表达式', ta));
-    const st = el('p', 'hint sched-expr-state');
+    const st = el('p', 'hint sched-expr-state') as HTMLElement & { __plan?: Sched };
     st.__plan = plan;
     rows.push(st);
   }
@@ -1085,12 +1088,12 @@ function planRows(plan, set, rebuild) {
 }
 
 /** 抖动 / 随机选择。多计划里每条都要能看见，所以不折叠。 */
-function planAdvancedRows(plan, refresh) {
+function planAdvancedRows(plan: Sched, refresh: () => void): HTMLElement[] {
   const rows = [];
   if (plan.type !== 'window') {
-    const kOf = (u) => ({ m: 60e3, s: 1000, h: 3600e3 }[u]);
+    const kOf = (u: 'm' | 's' | 'h'): number => ({ m: 60e3, s: 1000, h: 3600e3 }[u]);
     let jMs = PanelSchedule.parseDur(plan.jitter) || 600e3;
-    let unit = jMs % 3600e3 === 0 ? 'h' : jMs % 60e3 === 0 ? 'm' : 's';
+    let unit: 's' | 'm' | 'h' = jMs % 3600e3 === 0 ? 'h' : jMs % 60e3 === 0 ? 'm' : 's';
 
     const cb = el('input');
     cb.type = 'checkbox';
@@ -1117,10 +1120,11 @@ function planAdvancedRows(plan, refresh) {
     num.addEventListener('input', applyJitter);
     num.addEventListener('change', applyJitter);
     const unitSel = schedSelect([['m', '分钟'], ['s', '秒'], ['h', '小时']], unit, (u) => {
-      unit = u;
-      const n = Math.max(1, Math.round(jMs / kOf(u)));
+      unit = u as 's' | 'm' | 'h';
+      const uu = u as 's' | 'm' | 'h';
+      const n = Math.max(1, Math.round(jMs / kOf(uu)));
       num.value = String(n);
-      jMs = n * kOf(u);
+      jMs = n * kOf(uu);
       plan.jitter = n + u;
       refresh();
     });
@@ -1150,30 +1154,33 @@ function planAdvancedRows(plan, refresh) {
 }
 
 /** 多计划：可增删的列表，触发时刻取各条的并集。 */
-function renderMultiEditor(box) {
-  const j = schedJson;
+function renderMultiEditor(box: HTMLElement): void {
+  const j = schedJson as SchedMulti | null;
+  if (!j) return;
   if (!Array.isArray(j.items)) j.items = [];
+  // 收成非空局部：后面每处都 `j.items` 会让 TS 反复提醒「可能是 undefined」
+  const items: Sched[] = j.items;
 
-  j.items.forEach((it, i) => {
+  items.forEach((it, i) => {
     const block = el('div', 'sched-item');
     const head = el('div', 'sched-item-head');
     head.append(el('span', 'muted', '第 ' + (i + 1) + ' 条'));
     head.append(schedSelect(schedSubTypes(), it.type, (v) => {
       const fresh = schedDefault(v);
       fresh.timezone = it.timezone || j.timezone;
-      j.items[i] = fresh;
+      items[i] = fresh;
       renderScheduleForm();
     }));
     const del = el('button', 'btn btn-sm', '删除');
     del.type = 'button';
     del.title = '删掉这一条';
-    del.addEventListener('click', () => { j.items.splice(i, 1); renderScheduleForm(); });
+    del.addEventListener('click', () => { items.splice(i, 1); renderScheduleForm(); });
     head.append(del);
     block.append(head);
 
-    const set = (patch) => { Object.assign(j.items[i], patch); refreshSchedDerived(); };
-    for (const r of planRows(j.items[i], set, renderScheduleForm)) block.append(r);
-    for (const r of planAdvancedRows(j.items[i], refreshSchedDerived)) block.append(r);
+    const set = (patch: Partial<Sched>) => { Object.assign(items[i], patch); refreshSchedDerived(); };
+    for (const r of planRows(items[i], set, renderScheduleForm)) block.append(r);
+    for (const r of planAdvancedRows(items[i], refreshSchedDerived)) block.append(r);
     box.append(block);
   });
 
@@ -1182,7 +1189,7 @@ function renderMultiEditor(box) {
   add.addEventListener('click', () => {
     const fresh = schedDefault('daily');
     fresh.timezone = j.timezone;
-    j.items.push(fresh);
+    items.push(fresh);
     renderScheduleForm();
   });
   box.append(add);
@@ -1194,6 +1201,7 @@ function renderScheduleForm() {
   const box = $('sched-form');
   clear(box);
   const j = schedJson;
+  if (!j) return;
 
   // 顶层：频率类型（唯一的必选项）
   box.append(schedRow('执行频率',
@@ -1210,12 +1218,15 @@ function renderScheduleForm() {
   if (j.type === 'multi') {
     renderMultiEditor(box);
   } else {
-    const set = (patch) => { Object.assign(schedJson, patch); refreshSchedDerived(); };
+    const set = (patch: Partial<Sched>): void => {
+      Object.assign(schedJson as Sched, patch);
+      refreshSchedDerived();
+    };
     for (const r of planRows(j, set, renderScheduleForm)) box.append(r);
 
     // 高级选项（折叠，默认收起）。展开状态记在 schedAdvOpen —— 重画时带过去，
     // 否则一勾选折叠就自己收起来。里面的控件不重画整表，只更新派生区。
-    const adv = el('details', 'sched-adv');
+    const adv = el('details', 'sched-adv') as HTMLDetailsElement;
     adv.open = schedAdvOpen;
     adv.addEventListener('toggle', () => { schedAdvOpen = adv.open; });
     adv.append(el('summary', '', '高级选项'));
@@ -1263,10 +1274,10 @@ function refreshSchedDerived() {
   }
 
   // 表达式模式：识别状态（多计划里可能有好几条表达式）
-  for (const st of document.querySelectorAll('.sched-expr-state')) {
+  for (const st of document.querySelectorAll<HTMLElement & { __plan?: Sched }>('.sched-expr-state')) {
     const plan = st.__plan;
     if (!plan) continue;
-    const ok = PanelSchedule.parseCron(plan.expr);
+    const ok = PanelSchedule.parseCron((plan as SchedExpr).expr);
     st.textContent = ok ? '已识别' : '未识别（将原样交给调度器，不阻断保存）';
     st.classList.toggle('err-text', !ok);
   }
@@ -1291,12 +1302,14 @@ function refreshSchedDerived() {
 }
 
 /** 保存：把 JSON 落成调度表达式。对不上就明说，绝不塞一个近似值。 */
-async function submitTaskSchedule() {
-  const vs = PanelSchedule.validate(schedJson).filter((v) => v.level === 'error');
+async function submitTaskSchedule(): Promise<void> {
+  const cur = schedJson;
+  if (!cur) return;
+  const vs = PanelSchedule.validate(cur).filter((v) => v.level === 'error');
   if (vs.length) { refreshSchedDerived(); return; }
   const tid = scheduleTarget ? scheduleTarget.plugin + '/' + scheduleTarget.name : 'preview';
-  const pv = PanelSchedule.nextRuns(schedJson, 5, { taskId: tid });
-  if (!pv.ok && schedJson.type !== 'expr') {
+  const pv = PanelSchedule.nextRuns(cur, 5, { taskId: tid });
+  if (!pv.ok && cur.type !== 'expr') {
     const hint = $('task-action-hint');
     hint.textContent = pv.reason || '该规则不会触发，请检查';
     hint.classList.add('err-text');
@@ -1304,18 +1317,18 @@ async function submitTaskSchedule() {
   }
   // 落库：表达式原样交出去；结构化计划存成 `json:{...}` —— 调度器认得，
   // 而且**和预览同一份数据**，所以「接下来 5 次」就是实际会跑的时刻。
-  const expr = schedJson.type === 'expr' && !schedJson.jitter
-    ? String(schedJson.expr || '').trim()
-    : 'json:' + JSON.stringify(schedJson);
+  const expr = cur.type === 'expr' && !cur.jitter
+    ? String((cur as SchedExpr).expr || '').trim()
+    : 'json:' + JSON.stringify(cur);
   await saveTaskSchedule(expr);
 }
 
 /** 计划的一句话标签（中文、短）：只给提示条用；页面上的短句仍走 PanelSchedule.toSentence。 */
-function planShortLabel(plan) {
+function planShortLabel(plan: Sched): string {
   const j = plan || schedJson;
   if (!j) return '';
-  const day = (d) => (PanelSchedule.DAY_LABEL && PanelSchedule.DAY_LABEL[d]) || d;
-  const unit = (u) => (PanelSchedule.UNIT_LABEL && PanelSchedule.UNIT_LABEL[u]) || u || '';
+  const day = (d: SchedDay): string => (PanelSchedule.DAY_LABEL && PanelSchedule.DAY_LABEL[d]) || d;
+  const unit = (u: SchedUnit | undefined): string => (u && PanelSchedule.UNIT_LABEL[u]) || u || '';
   const tail = j.jitter ? ' ±' + j.jitter : '';
   switch (j.type) {
     case 'daily': return '每天 ' + (j.at || '') + tail;
@@ -1329,10 +1342,10 @@ function planShortLabel(plan) {
   }
 }
 
-async function saveTaskSchedule(expr) {
+async function saveTaskSchedule(expr: string): Promise<void> {
   if (!scheduleTarget) return;
   const target = scheduleTarget;
-  const btn = $('task-action-save');
+  const btn = $('task-action-save') as HTMLButtonElement;
   btn.disabled = true;
   try {
     // 预算先算：它要是填坏了，计划也别存一半（两个请求、一次点击，要么都成要么都别动）
@@ -1367,7 +1380,7 @@ async function saveTaskSchedule(expr) {
   } catch (e) {
     if (e instanceof Unauthorized) { showGate(true, '令牌无效或已过期'); return; }
     const hint = $('task-action-hint');
-    hint.textContent = e.message || '保存失败';
+    hint.textContent = e instanceof Error ? e.message : '保存失败';
     hint.classList.add('err-text');
   } finally {
     btn.disabled = false;
@@ -1383,7 +1396,8 @@ function renderTasks() {
   if (sameAsLast('tasks', [state.tasks, state.pending, state.showDeleted, q, state.fp.tasks, state.sort.tasks, state.disabled])) return;
   // 弹窗开着的任务没了（插件重载后不再注册 / 换名）：弹窗跟着关 ——
   // 留着它就是在对一条不存在的任务说「保存」。
-  if (taskActionTarget && !state.tasks.some((x) => x.plugin === taskActionTarget.plugin && x.name === taskActionTarget.name)) {
+  const cur = taskActionTarget;
+  if (cur && !state.tasks.some((x) => x.plugin === cur.plugin && x.name === cur.name)) {
     closeTaskPanel();
   }
   // 已删除的任务默认不出现：它们还在库里（墓碑），只是不调度。
@@ -1502,7 +1516,7 @@ function renderTasks() {
     tr.append(td('跑过', 'num', '—'));
     const st = td('状态');
     const p2 = pill('pill-warn', '排队 第 ' + q.position + ' 位');
-    p2.title = '已等 ' + elapsedLabel(q.waited_ms) + '；插件同一时刻只跑一条，前面那条收尾它就开跑';
+    p2.title = '已等 ' + elapsedLabel(q.waited_ms ?? 0) + '；插件同一时刻只跑一条，前面那条收尾它就开跑';
     st.append(p2);
     tr.append(st);
     tr.append(actionsCell([]));
@@ -1512,12 +1526,12 @@ function renderTasks() {
 }
 
 /** 秒表文案：mm:ss（超过一小时给 h:mm:ss）。 */
-function elapsedLabel(ms) {
+function elapsedLabel(ms: number): string {
   const total = Math.max(0, Math.round(Number(ms) / 1000));
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const sec = total % 60;
-  const two = (n) => String(n).padStart(2, '0');
+  const two = (n: number): string => String(n).padStart(2, '0');
   return h ? h + ':' + two(m) + ':' + two(sec) : two(m) + ':' + two(sec);
 }
 
@@ -1528,7 +1542,7 @@ function elapsedLabel(ms) {
  * 用户点完只看到一行红字，事情没发生。现在服务端回 {queued:true, position}，
  * 就把「排在第几位」说出来。
  */
-async function runTask(t) {
+async function runTask(t: TaskRow): Promise<void> {
   try {
     const d = await api(taskPath(t, 'run'), { method: 'POST' });
     if (d && d.queued) {
@@ -1539,7 +1553,7 @@ async function runTask(t) {
     await refresh();
   } catch (e) {
     if (e instanceof Unauthorized) { showGate(true, '令牌无效或已过期'); return; }
-    notify(e.message || '执行失败', 'err');
+    notify(e instanceof Error ? e.message : '执行失败', 'err');
   }
 }
 
@@ -1549,7 +1563,7 @@ async function runTask(t) {
  * 为什么不直接 DELETE 完事：插件下次注册还会带上这条，抹了库就会「复活」。
  * 服务端打墓碑（deleted_at），这里只需要说清「删了还能恢复」。
  */
-async function deleteTask(t) {
+async function deleteTask(t: TaskRow): Promise<void> {
   if (!(await askConfirm('删掉任务 ' + t.plugin + '/' + t.name + '？\n它不会再自动跑；插件重新加载也不会把它带回来。\n运行记录和日志都留着，任务页「显示已删除」里可以恢复。', '删除'))) return;
   try {
     await api('/api/tasks/' + encodeURIComponent(t.plugin) + '/' + encodeURIComponent(t.name), { method: 'DELETE' });
@@ -1557,11 +1571,11 @@ async function deleteTask(t) {
     await refresh();
   } catch (e) {
     if (e instanceof Unauthorized) { showGate(true, '令牌无效或已过期'); return; }
-    notify(e.message || '删除失败', 'err');
+    notify(e instanceof Error ? e.message : '删除失败', 'err');
   }
 }
 
-function taskPath(t, verb) {
+function taskPath(t: TaskRow, verb?: string): string {
   return '/api/tasks/' + encodeURIComponent(t.plugin) + '/' + encodeURIComponent(t.name) + '/' + verb;
 }
 
@@ -1656,7 +1670,7 @@ function renderDashLogs() {
     const main = el('div', 'mini-main');
     const title = el('div', 'mini-title');
     title.append(el('span', 'level level-' + (l.level || 'info'), l.level || 'info'));
-    title.append(el('span', 'dim', l.plugin));
+    title.append(el('span', 'dim', l.plugin ?? ''));
     main.append(title, el('div', 'mini-sub', l.message));
     row.append(main, el('div', 'mini-right', relTime(l.ts)));
     list.append(row);

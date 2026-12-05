@@ -58,7 +58,7 @@ interface SchedMonthly extends SchedBase {
   type: 'monthly'; day?: number | 'last'; randomPick?: boolean; at?: string;
 }
 interface SchedWindow extends SchedBase {
-  type: 'window'; every?: number | 'week'; between?: string[]; count?: number;
+  type: 'window'; every?: number | 'day' | 'week'; between?: string[]; count?: number;
 }
 interface SchedOnce extends SchedBase { type: 'once'; at?: string }
 interface SchedExpr extends SchedBase { type: 'expr'; expr?: string }
@@ -110,6 +110,9 @@ interface PanelScheduleApi {
 }
 
 interface Window { PanelSchedule: PanelScheduleApi }
+/** 全局入口：`global.PanelSchedule = api` 只是赋值，不产生类型；这里声明一次，
+ *  别的 .ts（app-views 等）才能 `PanelSchedule.normalize(...)` 并且被检查。 */
+declare var PanelSchedule: PanelScheduleApi;
 
 (function (global: Window) {
   'use strict';

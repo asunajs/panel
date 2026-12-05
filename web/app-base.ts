@@ -16,6 +16,171 @@
 // `state` 里没把握的字段（服务端 JSON）先标 `unknown`：读的地方必须自己收窄，
 // 比 `any` 强 —— `any` 会把拼错的字段名也放过去。
 
+// ---------------------------------------------------------------- 领域形状
+//
+// 真源是 Rust 侧的序列化结构（`src/scheduler.rs` 的 TaskView / PluginView，
+// `src/web.rs` 的 runs / files 组装处）。这里只声明**界面真正读到**的字段：
+// 少写一个，tsc 会在用到的地方报错，补上就行 —— 比写 `Record<string, unknown>`
+// 然后到处 `as any` 强得多（那样拼错字段名永远不会报）。
+
+/** 一个定时任务（`/api/state` 的 tasks[]）。 */
+interface TaskRow {
+  plugin: string;
+  name: string;
+  cron: string;
+  cron_override: string | null;
+  cron_base: string;
+  suggest_budget_ms: number;
+  budget_override: number | null;
+  pending_adopt: boolean;
+  summary: string | null;
+  blockers: string[];
+  lead_ms: number;
+  params: unknown;
+  manual: boolean;
+  budget_ms: number;
+  enabled: boolean;
+  deleted: boolean;
+  next_at: number;
+  tripped: boolean;
+  trips: number;
+  in_flight: boolean;
+  run_started: number | null;
+  runs: number;
+  runs_total: number;
+  last_run: number | null;
+  last_error: string | null;
+  /** 按需加载的占位任务（插件还没装进内存）。 */
+  lazy?: boolean;
+  /** 一次性调用造出来的临时任务（不进主表，单独折叠）。 */
+  ephemeral?: boolean;
+}
+
+/** 一个插件（`/api/state` 的 plugins[]）。 */
+interface PluginRow {
+  name: string;
+  group: string;
+  busy: boolean;
+  tasks: number;
+  has_web: boolean;
+  nav: { title: string; order: number } | null;
+  /** 清单里的标题（列表接口合并过，卡片优先用它）。 */
+  title?: string;
+  /** 清单（`<name>.panel.json`）：标题、版本、声明式页面都在里面。 */
+  manifest?: PluginManifest | null;
+}
+
+/** 清单里界面用得到的部分。 */
+interface PluginManifest {
+  title?: string;
+  version?: string;
+  description?: string;
+  order?: number;
+  nav?: { title: string; order: number } | null;
+  config?: { fields?: unknown[]; actions?: unknown[] };
+  views?: unknown[];
+  warnings?: string[];
+}
+
+/** 一次运行（runs 表的一行）。 */
+interface RunRow {
+  id: number;
+  plugin: string;
+  task: string;
+  started_at: number;
+  ended_at: number | null;
+  status: string;
+  error: string | null;
+}
+
+/** 一条日志。 */
+interface LogRow {
+  id?: number | null;
+  ts: number;
+  level: string;
+  message: string;
+  plugin?: string | null;
+  run_id?: number | null;
+  source?: string | null;
+}
+
+/** 插件目录里的一个文件（`/api/plugins/files` 的 files[]）。 */
+interface FileRow {
+  name: string;
+  group: string;
+  version: string;
+  bytes: number;
+  modified_ms: number | null;
+  loaded: boolean;
+  webui: boolean;
+  multi?: boolean;
+  entry?: string;
+  nav?: { title: string; order: number } | null;
+  declared_ui?: boolean;
+}
+
+/** 一个脚本（`/api/scripts` 的一行）。 */
+interface ScriptRow {
+  name: string;
+  title?: string;
+  runtime?: string;
+  cron?: string | null;
+  budget_ms?: number;
+  enabled?: boolean;
+  last_run?: number | null;
+  runs?: number;
+}
+
+/** `/api/state` 的 health：库/发件箱/告警。 */
+interface HealthRow {
+  plugins?: number;
+  failed?: { name: string; error?: string }[];
+  warnings?: string[];
+  outbox?: { pending?: number; failed?: number };
+  db?: { bytes?: number; wal_bytes?: number };
+  [k: string]: unknown;
+}
+
+/** `/api/state` 的 stats：调度器自报的读数。 */
+interface StatsRow {
+  uptime_ms?: number;
+  ticks?: number;
+  heartbeat_ms?: number;
+  /** null = 这次没取到（插件正忙，runtime 锁在它手里）。 */
+  js_memory_bytes?: number | null;
+  js_memory_total?: number;
+  js_memory_measured?: number;
+  default_budget_ms?: number;
+  max_budget_ms?: number;
+  budget_kills?: number;
+  db_bytes?: number;
+  [k: string]: unknown;
+}
+
+/** 排队等执行位的一次运行（`/api/state` 的 pending[]）。 */
+interface PendingRow {
+  plugin: string;
+  name: string;
+  /** once = 插件生成的一次性调用；否则手动执行。 */
+  source?: string;
+  /** 排第几位（1 起）。 */
+  position?: number;
+  waited_ms?: number;
+}
+
+/** 一条通知（铃铛里的）。 */
+interface NotifyRow {
+  id?: number;
+  ts?: number;
+  level?: string;
+  title?: string;
+  body?: string;
+  plugin?: string | null;
+  task?: string | null;
+  run_id?: number | null;
+  read?: boolean;
+}
+
 /** 面板的全部界面状态。只有一份，渲染函数只读它。 */
 interface PanelState {
   token: string;
@@ -27,27 +192,27 @@ interface PanelState {
   uiLatest: unknown;
   updateJob: { phase: string };
   auth: boolean;
-  plugins: Record<string, unknown>[];
-  files: Record<string, unknown>[];
-  scripts: Record<string, unknown>[];
+  plugins: PluginRow[];
+  files: FileRow[];
+  scripts: ScriptRow[];
   scriptMeta: unknown;
-  notify: { unread: number; items: Record<string, unknown>[] };
-  tasks: Record<string, unknown>[];
-  pending: Record<string, unknown>[];
-  stats: unknown;
+  notify: { unread: number; items: NotifyRow[] };
+  tasks: TaskRow[];
+  pending: PendingRow[];
+  stats: StatsRow | null;
   config: unknown;
-  runs: Record<string, unknown>[];
+  runs: RunRow[];
   runPlugins: string[];
-  health: unknown;
+  health: HealthRow | null;
   logMode: boolean;
-  logRows: Record<string, unknown>[];
+  logRows: LogRow[];
   logTotal: number;
   logBefore: number | null;
   runsTotal: number | null;
   runsLoading: boolean;
-  dashRuns: Record<string, unknown>[];
-  dashLogs: Record<string, unknown>[];
-  logs: Record<string, unknown>[];
+  dashRuns: RunRow[];
+  dashLogs: LogRow[];
+  logs: LogRow[];
   logLastId: number | null;
   logsPaused: boolean;
   logLevel: string;
@@ -62,11 +227,22 @@ interface PanelState {
   drawerKind: string;
   drawerScript: string | null;
   settingsTab: string;
-  sort: { tasks: { key: string; dir: number }; runs: { key: string; dir: number } };
+  /** 表格排序状态，按视图名索引（tasks / runs）。 */
+  sort: Record<string, { key: string; dir: number }>;
   loaded: boolean;
   lastSync: number;
   syncFailed: boolean;
   frame: number;
+  /** 禁用（不再加载）的插件名。 */
+  disabled: string[];
+  /** 暂停定时（仍驻留）的插件名。 */
+  suspended?: string[];
+  /** 有文件但没加载起来的插件：[{name, error}]。 */
+  failed: { name: string; error?: string }[];
+  /** 通知发件箱（外发渠道的待发/失败计数）。 */
+  outbox?: Record<string, unknown>;
+  /** 库文件大小等读数。 */
+  db?: Record<string, unknown>;
   /** 刷新重入保护（第 190 轮）：慢网下一轮没回来时，5s 后的定时器直接跳过。 */
   refreshing?: boolean;
 }
@@ -76,6 +252,24 @@ interface PanelState {
 declare function pushThemeToFrame(): void;
 declare function refresh(): Promise<void>;
 declare function loadDashboard(): Promise<void>;
+// 下面这些住在 app-panels / app-settings / app-misc，迁过来时逐条删掉。
+declare function act(path: string, okMsg: string, body?: unknown): Promise<void>;
+declare function showPlugin(name: string): Promise<void>;
+declare function showRun(id: number): Promise<void>;
+declare function searchLogs(reset?: boolean): Promise<void>;
+declare function pluginWebMissing(name: string): boolean;
+declare function openWebui(name: string): void;
+declare function openPluginSource(name: string): Promise<void>;
+declare function openDrawer(title: string, withTabs?: boolean, wide?: boolean): HTMLElement;
+declare function makeDropdown(
+  box: HTMLElement,
+  opts: { value: string; label: string }[],
+  current: string,
+  onPick: (v: string) => void,
+): void;
+declare function loadRuns(reset?: boolean): Promise<void>;
+declare function deletePlugin(name: string): Promise<void>;
+declare function closeOpenDropdown(): void;
 
 const TOKEN_KEY = 'panel-llrt-token';
 const THEME_KEY = 'panel-llrt-theme';
@@ -150,6 +344,8 @@ const state: PanelState = {
   lastSync: 0,
   syncFailed: false,
   frame: 0,
+  disabled: [],
+  failed: [],
 };
 
 /** 按 id 取元素。**返回非 null**：id 都写在 index.html 里，缺了就是编程错误 ——
@@ -219,10 +415,26 @@ function humanBytes(n: number | null | undefined): string {
   return (n / 1024 / 1024).toFixed(1) + ' MB';
 }
 
-function el(tag: string, cls?: string, text?: string): HTMLElement {
+// 按标签收窄：`el('button')` 直接是 HTMLButtonElement（不然每个 `.type = 'button'`
+// 都要 `as`）。只列面板真用到的标签，其余落到 HTMLElement。
+function el(tag: 'button', cls?: string, text?: string | number): HTMLButtonElement;
+function el(tag: 'input', cls?: string, text?: string | number): HTMLInputElement;
+function el(tag: 'select', cls?: string, text?: string | number): HTMLSelectElement;
+function el(tag: 'textarea', cls?: string, text?: string | number): HTMLTextAreaElement;
+function el(tag: 'a', cls?: string, text?: string | number): HTMLAnchorElement;
+function el(tag: 'td', cls?: string, text?: string | number): HTMLTableCellElement;
+function el(tag: 'th', cls?: string, text?: string | number): HTMLTableCellElement;
+function el(tag: 'tr', cls?: string, text?: string | number): HTMLTableRowElement;
+function el(tag: 'table', cls?: string, text?: string | number): HTMLTableElement;
+function el(tag: 'option', cls?: string, text?: string | number): HTMLOptionElement;
+function el(tag: 'label', cls?: string, text?: string | number): HTMLLabelElement;
+function el(tag: 'form', cls?: string, text?: string | number): HTMLFormElement;
+function el(tag: 'img', cls?: string, text?: string | number): HTMLImageElement;
+function el(tag: string, cls?: string, text?: string | number): HTMLElement;
+function el(tag: string, cls?: string, text?: string | number): HTMLElement {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
-  if (text !== undefined) node.textContent = text;
+  if (text !== undefined) node.textContent = String(text);
   return node;
 }
 
