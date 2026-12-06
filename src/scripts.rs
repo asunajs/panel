@@ -1046,7 +1046,7 @@ impl Scripts {
         }
 
         let started = now_ms();
-        let run_id = match crate::runs::open(&self.db, PLUGIN, &task, started).await {
+        let run_id = match crate::runs::open(&self.db, PLUGIN, &task, started, &runtime).await {
             Ok(id) => id,
             Err(e) => {
                 self.in_flight

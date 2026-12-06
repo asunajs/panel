@@ -12,12 +12,18 @@ use std::collections::HashMap;
 /// 开局：插一行 `status='running'`，返回 run id。
 ///
 /// 建记录失败就不该派发 —— 没有记录的成功等于没发生过。
-pub async fn open(db: &Db, plugin: &str, task: &str, started_ms: i64) -> Result<i64, String> {
-    let (p, t) = (plugin.to_string(), task.to_string());
+pub async fn open(
+    db: &Db,
+    plugin: &str,
+    task: &str,
+    started_ms: i64,
+    runtime: &str,
+) -> Result<i64, String> {
+    let (p, t, rt) = (plugin.to_string(), task.to_string(), runtime.to_string());
     db.call(move |c| {
         c.execute(
-            "INSERT INTO runs(plugin,task,started_at,status) VALUES(?1,?2,?3,'running')",
-            rusqlite::params![p, t, started_ms],
+            "INSERT INTO runs(plugin,task,started_at,status,runtime) VALUES(?1,?2,?3,'running',?4)",
+            rusqlite::params![p, t, started_ms, rt],
         )
         .map_err(|e| format!("建 run 记录失败: {e}"))?;
         Ok(c.last_insert_rowid())

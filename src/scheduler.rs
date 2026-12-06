@@ -609,6 +609,11 @@ pub struct PluginView {
     pub has_web: bool,
     /// 侧栏入口（`host.sidebar({title, order})`）。`None` = 这个插件不要在侧栏出现。
     pub nav: Option<NavEntry>,
+    /// 这个插件现在用哪个运行时（llrt / node / bun / 自定义名）。
+    ///
+    /// 为什么要带出来：一条任务一个进程之后，同一份插件代码可能跑在不同运行时上，
+    /// 界面上必须能一眼看出「它跑在哪」（2026-12-06 用户：我无法知道用的是啥环境）。
+    pub runtime: String,
 }
 
 /// 侧栏入口：面板左侧栏里的一格。
@@ -1823,6 +1828,10 @@ impl Inner {
                 let _ = reply.send(self.views());
             }
             Cmd::Plugins { reply } => {
+                // 运行时按插件定（config 里 plugins.runtime / runtime_llrt 名单）：
+                // 一次快照给整张表用，别每行都去 clone 一遍配置。
+                let cfg_snapshot: Json =
+                    serde_json::from_str(self.config.snapshot().as_ref()).unwrap_or(Json::Null);
                 let mut v: Vec<PluginView> = self
                     .plugins
                     .iter()
@@ -1837,6 +1846,7 @@ impl Inner {
                             .count(),
                         has_web: self.web.contains(name),
                         nav: self.sidebar.get(name).cloned(),
+                        runtime: crate::config::runtime_for(name, &cfg_snapshot),
                     })
                     .collect();
                 v.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1857,6 +1867,7 @@ impl Inner {
                             .count(),
                         has_web: self.web.contains(name),
                         nav: self.sidebar.get(name).cloned(),
+                        runtime: crate::config::runtime_for(name, &cfg_snapshot),
                     });
                 }
                 let _ = reply.send(v);
@@ -3519,8 +3530,12 @@ impl Inner {
             "early": false,
             "lead_ms": lead_ms,
         });
+        // 运行时先定下来：运行记录要写上它（事后查「这次跑在哪」靠这一列）。
+        let cfg_text = self.config.snapshot();
+        let cfg_json: Json = serde_json::from_str(&cfg_text).unwrap_or(Json::Null);
+        let runtime = crate::config::runtime_for(&plugin, &cfg_json);
         // 先落账：这一拍「已经发生」，之后无论进程怎么死都有记录。
-        let run_id = match crate::runs::open(&self.db, &plugin, &task, started).await {
+        let run_id = match crate::runs::open(&self.db, &plugin, &task, started, &runtime).await {
             Ok(id) => id,
             Err(e) => {
                 self.log.emit(&plugin, None, Level::Error, format!("建运行记录失败（这一拍不派发，下一拍会重来）: {e}"));
@@ -3529,10 +3544,6 @@ impl Inner {
         };
         // 每个插件可以单独指定运行时（`plugins.runtime_llrt` 名单）：同步 API 在 Node
         // 里还没桥，用它的插件必须留 llrt。
-        let cfg_text = self.config.snapshot();
-        let cfg_json: Json = serde_json::from_str(&cfg_text).unwrap_or(Json::Null);
-        let runtime = crate::config::runtime_for(&plugin, &cfg_json);
-
         self.log.emit(
             &plugin,
             Some(run_id),
@@ -3762,7 +3773,11 @@ impl Inner {
         self.tasks[idx].run_started = Some(started);
         self.plugins.get_mut(&plugin_name).unwrap().busy = true;
         // 建 run 记录：失败就回滚占位、别派发（没有记录的成功等于没发生过）。
-        let run_id = crate::runs::open(&self.db, &plugin_name, &task_name, started).await;
+        let cfg_text2 = self.config.snapshot();
+        let cfg_json2: Json = serde_json::from_str(&cfg_text2).unwrap_or(Json::Null);
+        let runtime2 = crate::config::runtime_for(&plugin_name, &cfg_json2);
+        let run_id =
+            crate::runs::open(&self.db, &plugin_name, &task_name, started, &runtime2).await;
         let run_id = match run_id {
             Ok(id) => id,
             Err(e) => {

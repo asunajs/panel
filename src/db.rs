@@ -187,6 +187,16 @@ fn migrate(conn: &mut Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("建 notify_route_state 失败: {e}"))?;
     // 发件箱要知道「这条是哪个推送触发的」（渠道与推送分开了）。
+    // 运行记录要能看出「这次跑在哪个运行时」（llrt / node / bun / 自定义名）。
+    // 一条任务一个进程之后，同一个插件可能按配置换运行时 —— 事后查日志时
+    // 「这次是 node 还是 llrt」直接影响怎么排查（2026-12-06 用户问「我无法知道用的啥环境」）。
+    if !has_column(conn, "runs", "runtime")? {
+        conn.execute(
+            "ALTER TABLE runs ADD COLUMN runtime TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| format!("加 runs.runtime 失败: {e}"))?;
+    }
     if !has_column(conn, "notify_outbox", "route")? {
         conn.execute(
             "ALTER TABLE notify_outbox ADD COLUMN route TEXT NOT NULL DEFAULT ''",

@@ -89,8 +89,13 @@ export function setLoading(v) {
   loading = !!v;
 }
 
-const logFn = (level) => (message) =>
-  enqueueLog(level === 'info' && loading ? 'debug' : level, message);
+// 加载期（入口文件顶层求值）的 info **直接丢**：一条任务一个进程，顶层每次都重跑，
+// 「插件已加载 v…」这类播报每轮刷一条。降到 debug 不够（日志页切「全部」照样满屏）。
+// 加载期只留 warn/error —— 那才是「这次加载出事了」。
+const logFn = (level) => (message) => {
+  if (loading && level === 'info') return;
+  enqueueLog(level, message);
+};
 
 /// 建一份 host 实例（插件侧那份 `./panel-host.mjs` 就是 `export default createHost()`）。
 /// 实例只放**无状态**的转发；队列 / 桥 / 令牌都是模块级的（一个进程一份）。

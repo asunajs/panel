@@ -12,7 +12,7 @@ async fn fresh() -> (Db, LogHub) {
 #[tokio::test]
 async fn open_then_close_round_trips() {
     let (db, log) = fresh().await;
-    let id = open(&db, "p", "t", 1000).await.unwrap();
+    let id = open(&db, "p", "t", 1000, "llrt").await.unwrap();
     let st: String = db
         .call(move |c| {
             c.query_row("SELECT status FROM runs WHERE id=?1", rusqlite::params![id], |r| {

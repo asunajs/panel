@@ -3703,7 +3703,7 @@ async fn api_runs(
         .db
         .call(move |c| {
             let sql = format!(
-                "SELECT id,plugin,task,started_at,ended_at,status,error FROM runs{RUNS_WHERE} \
+                "SELECT id,plugin,task,started_at,ended_at,status,error,runtime FROM runs{RUNS_WHERE} \
                  AND (?4 IS NULL OR ({expr} {cmp} ?4 OR ({expr} = ?4 AND id {cmp} ?5))) \
                  ORDER BY {order} LIMIT ?6"
             );
@@ -3720,6 +3720,8 @@ async fn api_runs(
                         "ended_at": r.get::<_, Option<i64>>(4)?,
                         "status": r.get::<_, String>(5)?,
                         "error": r.get::<_, Option<String>>(6)?,
+                        // 这次跑在哪个运行时（llrt / node / bun）：事后查问题第一件事。
+                        "runtime": r.get::<_, String>(7).unwrap_or_default(),
                     }))
                 })
                 .collect::<rusqlite::Result<_>>()
@@ -3769,7 +3771,7 @@ async fn api_run_one(
         .call(move |c| {
             let run = c
                 .query_row(
-                    "SELECT id,plugin,task,started_at,ended_at,status,error FROM runs WHERE id=?1",
+                    "SELECT id,plugin,task,started_at,ended_at,status,error,runtime FROM runs WHERE id=?1",
                     [id],
                     |r| {
                         Ok(json!({
@@ -3780,6 +3782,7 @@ async fn api_run_one(
                             "ended_at": r.get::<_, Option<i64>>(4)?,
                             "status": r.get::<_, String>(5)?,
                             "error": r.get::<_, Option<String>>(6)?,
+                            "runtime": r.get::<_, String>(7).unwrap_or_default(),
                         }))
                     },
                 )

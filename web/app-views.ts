@@ -534,6 +534,14 @@ function renderPlugins() {
     const meta = el('div', 'plugin-meta');
     meta.append(el('span', '', mine.length + ' 个任务'));
     meta.append(el('span', '', '·'));
+    // 运行时：一条任务一个进程之后，同一份插件代码可能跑在 llrt / node / bun 上，
+    // 卡片上得能一眼看出来（2026-12-06 用户：我无法知道用的是啥环境）。
+    if (p.runtime) {
+      const rt = el('span', 'plugin-runtime', '运行时 ' + p.runtime);
+      rt.title = '这个插件用哪个运行时执行（设置 → 插件运行时 可改）';
+      meta.append(rt);
+      meta.append(el('span', '', '·'));
+    }
     // last_run 是**进程内**状态：重启后为 null，但数据库里仍有历史运行记录。
     // 所以这里不说「还没运行过」，说「本次启动后未运行」—— 别让用户以为历史丢了。
     meta.append(el('span', '', lastRun ? '最近运行 ' + relTime(lastRun) : '本次启动后未运行'));
@@ -1605,7 +1613,11 @@ function renderRuns() {
   for (const r of rows) {
     const tr = el('tr', 'clickable');
     tr.append(td('#', 'num dim', String(r.id)));
-    tr.append(td('插件', 'dim', r.plugin));
+    const plugCell = td('插件', 'dim');
+    plugCell.append(el('span', '', r.plugin));
+    // 运行时：同一条任务换个运行时跑出来差别很大，事后查问题第一眼要看这个。
+    if (r.runtime) plugCell.append(el('div', 'mini-sub mono', r.runtime));
+    tr.append(plugCell);
     tr.append(td('任务', 'strong', r.task));
     const started = td('开始', 'mono dim');
     started.append(markText(fmtLogTime(r.started_at), ''));

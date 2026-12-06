@@ -787,6 +787,7 @@ tbody tr.is-pending { background: color-mix(in oklab, var(--accent) 4%, transpar
 .plugin-head { display: flex; align-items: center; gap: 8px; }
 .plugin-name { font-size: 14px; font-weight: 650; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-meta { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--dim); }
+.plugin-runtime { font-family: var(--mono); color: var(--fg-2); }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .plugin-error {
   margin: 0 0 2px;

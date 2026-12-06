@@ -1040,6 +1040,8 @@ async function showRun(id: number): Promise<void> {
     clear(body);
     body.append(kvList([
       ['插件', r.plugin],
+      // 这次跑在哪个运行时：同一条任务换个运行时结果可能完全不同。
+      ['运行时', r.runtime || '—'],
       ['任务', r.task],
       ['开始', fmtDateTime(r.started_at)],
       ['耗时', humanDur(r.ended_at ? r.ended_at - r.started_at : null)],

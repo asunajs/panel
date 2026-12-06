@@ -326,15 +326,15 @@ fn ops<'js>(ctx: &Ctx<'js>) -> Result<Vec<(&'static str, Value<'js>)>> {
 
 fn emit(ctx: &Ctx<'_>, level: Level, msg: String) -> Result<()> {
     let h = host(ctx)?;
-    // 插件顶层（模块求值阶段）打的 info 降成 debug：
+    // 插件顶层（模块求值阶段）打的 info **直接丢掉**：
     // 一条任务一个进程，顶层代码每次运行都会重跑一遍，于是「插件已加载」这类
-    // 加载期播报会每轮刷一条（2026-12-05 用户截图：同一天里刷了十几条）。
+    // 加载期播报每轮刷一条（2026-12-05/12-06 用户两次截图）。
+    // 降到 debug 不够 —— 日志页切到「全部」照样满屏。这类播报在运行期没有信息量：
+    // 「插件 X 已声明（N 条注册，运行时 Y）」由面板在声明时记一条就够了。
     // 加载期只保留 warn/error —— 那才是「这次加载出事了」。
-    let level = if h.loading.load(std::sync::atomic::Ordering::SeqCst) && level == Level::Info {
-        Level::Debug
-    } else {
-        level
-    };
+    if h.loading.load(std::sync::atomic::Ordering::SeqCst) && level == Level::Info {
+        return Ok(());
+    }
     h.log.emit(&h.plugin, h.inv.run_id(), level, msg);
     Ok(())
 }
