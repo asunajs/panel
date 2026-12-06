@@ -50,6 +50,8 @@ pub struct HostHandle {
     /// 声明完由父进程统一应用。运行期是 None —— 那时走 HTTP 回面板。
     pub jobs: Option<tokio::sync::mpsc::UnboundedSender<Json>>,
     /// 数据目录：插件自己的配置在 `<data_dir>/plugin-data/<name>/config.json`。
+    /// 现在是不是「插件顶层正在求值」（加载期）。见 emit 里的 info 降级规则。
+    pub loading: Arc<std::sync::atomic::AtomicBool>,
     pub data_dir: std::path::PathBuf,
     /// 目录式插件自己的目录（`plugins/<name>/`）；单文件插件是 `None`。
     ///
@@ -324,6 +326,15 @@ fn ops<'js>(ctx: &Ctx<'js>) -> Result<Vec<(&'static str, Value<'js>)>> {
 
 fn emit(ctx: &Ctx<'_>, level: Level, msg: String) -> Result<()> {
     let h = host(ctx)?;
+    // 插件顶层（模块求值阶段）打的 info 降成 debug：
+    // 一条任务一个进程，顶层代码每次运行都会重跑一遍，于是「插件已加载」这类
+    // 加载期播报会每轮刷一条（2026-12-05 用户截图：同一天里刷了十几条）。
+    // 加载期只保留 warn/error —— 那才是「这次加载出事了」。
+    let level = if h.loading.load(std::sync::atomic::Ordering::SeqCst) && level == Level::Info {
+        Level::Debug
+    } else {
+        level
+    };
     h.log.emit(&h.plugin, h.inv.run_id(), level, msg);
     Ok(())
 }
@@ -754,7 +765,7 @@ async fn op_set_job_summary(ctx: Ctx<'_>, name: String, text: String) -> Result<
         Some(text.trim().to_string())
     };
     sched
-        // SummaryAwait：目标插件还没装时先记下、装好再写。
+        // SummaryAwait：任务行在表里就写（没有「等插件装好」这回事了）。
         // 面板是按需加载的，启动时主插件先装、子插件后装，直接写必然「没有这个任务」。
         .set_job_state(
             &p,

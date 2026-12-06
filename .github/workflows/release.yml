@@ -110,10 +110,6 @@ jobs:
           # NEEDED 段，下面的断言会红 —— 也就是说这个组合跑不了。
           cargo build --release --target ${{ matrix.target }} --features vendored-openssl
 
-          # 外置 llrt 运行时（panel-js）：引擎只编进这一份，面板本体不带引擎。
-          # 同一套 target/feature，保证它和面板的 TLS/协议完全一致。
-          cargo build --release --target ${{ matrix.target }} --features vendored-openssl,llrt --bin panel-js
-
       - name: 校验产物（架构 + 静态链接）
         run: |
           BIN=target/${{ matrix.target }}/release/panel
@@ -159,21 +155,11 @@ jobs:
           "$BIN" version
           "$BIN" version | grep -q "panel-llrt"
 
-      - name: 自检（panel-js 运行时）
-        run: |
-          JS=target/${{ matrix.target }}/release/panel-js
-          test -x "$JS"
-          "$JS" version | grep -q "^0\."   # 报版本；不带子命令时应给用法
-          "$JS" __nope >/dev/null 2>&1; test $? -eq 2
-
       - name: 打包
         run: |
           cd target/${{ matrix.target }}/release
           cp panel panel-${{ matrix.name }}
           sha256sum panel-${{ matrix.name }} > SHA256SUMS-${{ matrix.name }}
-          cp panel-js panel-js-${{ matrix.name }}
-          sha256sum panel-js-${{ matrix.name }} >> SHA256SUMS-${{ matrix.name }}
-          ls -lh panel-js-${{ matrix.name }}
           ls -lh panel-${{ matrix.name }}
 
       - uses: actions/upload-artifact@v4
@@ -181,7 +167,6 @@ jobs:
           name: dist-${{ matrix.name }}
           path: |
             target/${{ matrix.target }}/release/panel-${{ matrix.name }}
-            target/${{ matrix.target }}/release/panel-js-${{ matrix.name }}
             target/${{ matrix.target }}/release/SHA256SUMS-${{ matrix.name }}
           if-no-files-found: error
 

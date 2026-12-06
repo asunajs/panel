@@ -14,7 +14,7 @@ import path from 'node:path';
 // 面板把 host 核心写在这一份脚本旁边；插件入口 import 的是它自己目录里的 './panel-host.mjs'
 // （实例，转发到核心）。两边是同一个进程里的两份模块 —— 先 load() 核心，插件那份才拿得到
 // 桥与原生 fetch。
-import { load } from './host.mjs';
+import { load, setLoading } from './host.mjs';
 
 await load();
 
@@ -39,7 +39,13 @@ if (!entry) {
 }
 
 try {
-  await import(pathToFileURL(entry).href);
+  // 声明期就是加载期：这时打的 info 都算「加载期播报」（面板会降成 debug）。
+  setLoading(true);
+  try {
+    await import(pathToFileURL(entry).href);
+  } finally {
+    setLoading(false);
+  }
 } catch (e) {
   process.stderr.write(String((e && (e.stack || e.message)) || e) + '\n');
   process.exit(1);

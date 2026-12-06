@@ -80,7 +80,17 @@ async function flushLogs() {
   return flushing;
 }
 
-const logFn = (level) => (message) => enqueueLog(level, message);
+/// 加载期标记：入口文件顶层求值期间为 true。
+/// 面板收到日志时把 info 降成 debug（见 src/runner.rs 的 log 端点）——
+/// 「一条任务一个进程」之后，顶层那几条「插件已加载」会每轮重打一遍。
+let loading = false;
+/// 导出给 declare.mjs 用：那边没有 host 实例（核心是 load() 进来的），只有模块级函数。
+export function setLoading(v) {
+  loading = !!v;
+}
+
+const logFn = (level) => (message) =>
+  enqueueLog(level === 'info' && loading ? 'debug' : level, message);
 
 /// 建一份 host 实例（插件侧那份 `./panel-host.mjs` 就是 `export default createHost()`）。
 /// 实例只放**无状态**的转发；队列 / 桥 / 令牌都是模块级的（一个进程一份）。
@@ -94,6 +104,8 @@ export function createHost() {
     await flushLogs();
     while (flushing) await flushing;
   },
+  /// 由 run.mjs / declare.mjs 在入口求值前后调用（见上面的 loading 注释）。
+  __setLoading: (v) => setLoading(v),
 
   // 通知：Node 侧先只落一条日志（面板的 notify 通道要额外接一层，见 docs/plugins.md）。
   notify: async (title, body) => enqueueLog('info', '通知: ' + String(title) + (body === undefined ? '' : ' — ' + String(body))),

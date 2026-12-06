@@ -621,7 +621,21 @@ impl Plugin {
             }
             return Err(e);
         }
+        // 顶层求值结束了：之后再打的 info 是**这次运行**的日志，不是加载期播报。
+        // 加载期那几条（「插件已加载 v…」）已经按 debug 落了库，不会每轮刷屏。
+        plugin.clear_loading().await;
         Ok(plugin)
+    }
+
+    /// 把「加载期」标记清掉（见 `hostapi::emit` 里的 info 降级规则）。
+    async fn clear_loading(&self) {
+        self.ctx
+            .with(|ctx| {
+                if let Some(h) = ctx.userdata::<HostHandle>() {
+                    h.loading.store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+            })
+            .await;
     }
 
     /// 在**一次性上下文**里跑一段源码：不碰任何插件的状态，跑完就扔。

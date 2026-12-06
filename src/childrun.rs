@@ -69,6 +69,7 @@ pub async fn run(args: &[String], is_web: bool) -> Result<i32, String> {
         // 子进程没有调度器：set_job_* 走 HTTP 回面板（见 hostapi::job_fallback）。
         sched: None,
         jobs: None,
+        loading: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         data_dir: data_dir.clone(),
         plugin_root: root.clone(),
     };
@@ -278,6 +279,7 @@ pub async fn declare(args: &[String]) -> Result<i32, String> {
         config,
         sched: None,
         jobs: Some(jobs_tx),
+        loading: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         data_dir: data_dir.clone(),
         plugin_root: root.clone(),
     };

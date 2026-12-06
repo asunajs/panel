@@ -628,14 +628,10 @@ pub enum JobOp {
     Paused(bool),
     /// 一行摘要（`None` = 清掉）。
     Summary(Option<String>),
-    /// 摘要，但**目标插件还没装**时先记下来等它装好再写（见 `await_job`）。
-    ///
-    /// 为什么要有：面板按需加载插件，启动时 mcloud 先装、mcloud-daily 后装，
-    /// 前者这时就往后者身上写摘要 —— 直接写必然失败。以前的做法是失败后打一行
-    /// debug 然后**丢掉**，于是摘要要等到下一个小时级任务才补上（用户 2026-12-02
-    /// 看到的就是一屏「跳过：对方插件还没加载」）。记下来，装好立刻补写，一次就够。
+    /// 摘要（`set_job_summary`）。和 `Summary` 的区别只在调用来源，落库行为一样：
+    /// 面板不加载插件，任务行在表里就能写，没有「等插件装好」这回事了。
     SummaryAwait(String),
-    /// 同上，blockers 版本。
+    /// blockers 版本。
     BlockersAwait(Vec<String>),
     /// 现在还不能跑的原因；空 = 就绪。
     Blockers(Vec<String>),
@@ -723,11 +719,6 @@ pub enum Cmd {
         name: String,
         op: JobOp,
         reply: oneshot::Sender<Result<(), String>>,
-    },
-    /// 补写「等这个插件装好」的 job 状态（见 `JobOp::SummaryAwait`）。
-    FlushAwaitJob {
-        plugin: String,
-        reply: oneshot::Sender<usize>,
     },
     /// 子进程声明回来的注册（`panel __declare`）：按普通注册走一遍。
     Declare {
@@ -1076,17 +1067,6 @@ impl Scheduler {
         })
         .await?
     }
-    /// 把「等插件装好再写」的 job 状态立刻刷一遍。
-    ///
-    /// 为什么需要：`SummaryAwait` / `BlockersAwait` 本来等 Loaded 才落库，而面板现在
-    /// 根本不加载插件（启动走 panel __declare）—— 声明期带回来的这些得由调用方主动刷。
-    pub async fn flush_jobs(&self, plugin: &str) -> usize {
-        let plugin = plugin.to_string();
-        self.call(|reply| Cmd::FlushAwaitJob { plugin, reply })
-            .await
-            .unwrap_or(0)
-    }
-
     /// 改一条任务的调度。`expr = None` 恢复插件注册的那条。
     ///
     /// 只换表达式：`runs` / 熔断计数 / 暂停状态全部保留。
@@ -1350,8 +1330,6 @@ struct Inner {
     /// 「下一拍对不上账」这条 warn 上次是什么时候说的（每个任务每小时最多一次）。
     /// 2026-12-01 的事故里，10:30 那一拍没跑而日志里一个字都没有 —— 见 audit_beats。
     beat_audit: std::collections::HashMap<(String, String), i64>,
-    /// 目标插件还没装时挂起的 job 状态写入（装上就补写，见 JobOp::SummaryAwait）。
-    await_job: Vec<(String, String, JobOp)>,
     /// 正在跑的**一次性子进程**：run_id → 记账信息。
     ///
     /// 「一条任务 = 一个进程」的记账处：调度器不再借插件的 busy 判断能不能派发，
@@ -1438,7 +1416,6 @@ pub fn start(
         plugins_dir: None,
         waking: std::collections::HashSet::new(),
         beat_audit: std::collections::HashMap::new(),
-        await_job: Vec::new(),
         children: HashMap::new(),
         missed: std::collections::HashMap::new(),
         waiters: std::collections::HashMap::new(),
@@ -1724,32 +1701,6 @@ impl Inner {
                         }
                         // 占位任务里没有被真正 register_cron 顶掉的，说明插件已经不注册它了
                         // （改了名字、删了任务）：留着会让任务表显示不存在的东西。
-                        // 等这个插件装好的 job 状态（摘要/blockers）补写。
-                        //
-                        // 不能只在这里写一次：本插件**自己的**任务这时还没注册完（注册消息和
-                        // Loaded 是两条通道，Loaded 先到很常见），直接写会「没有这个任务」。
-                        // 所以立刻试一次（别人的任务这时已经在表里），再在 1 / 3 / 8 秒各试一次 ——
-                        // 那时本插件的 register_cron 一定已经进来了。
-                        self.flush_await_job(&name);
-                        {
-                            let tx = self.tx.clone();
-                            let n = name.clone();
-                            tokio::spawn(async move {
-                                for delay in [1u64, 3, 8] {
-                                    tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-                                    let (r, _rx) = oneshot::channel();
-                                    if tx
-                                        .send(Cmd::FlushAwaitJob {
-                                            plugin: n.clone(),
-                                            reply: r,
-                                        })
-                                        .is_err()
-                                    {
-                                        return;
-                                    }
-                                }
-                            });
-                        }
                         // 迟到唤醒：把「该跑没跑」的那一拍排回队首。
                         // 注册可能比这条 Loaded 先到、已经按「现在」把 next_fire 重算成下一拍；
                         // 也可能后到，走 register 里的那条路。两边都调一次，谁先到都不丢。
@@ -1992,10 +1943,6 @@ impl Inner {
                 for p in names {
                     self.pump(&p).await;
                 }
-            }            Cmd::FlushAwaitJob { plugin, reply } => {
-                let before = self.await_job.len();
-                self.flush_await_job(&plugin);
-                let _ = reply.send(before - self.await_job.len());
             }
             Cmd::SetJobState {
                 plugin,
@@ -2007,25 +1954,28 @@ impl Inner {
                     let i = self
                         .find(&plugin, &name)
                         .ok_or_else(|| format!("没有这个任务: {plugin}/{name}"))?;
+                    // 摘要/blockers 是「插件每轮都重报一遍」的写：值没变就不落库。
+                    let mut changed = true;
                     match op {
                         JobOp::Paused(p) => self.tasks[i].enabled = !p,
                         JobOp::Summary(s) => self.tasks[i].summary = s,
                         JobOp::Blockers(b) => self.tasks[i].blockers = b,
+                        // 直接写：任务行已经找到了（上面 find 过），插件在不在内存里都不影响落库。
+                        // 以前这里判断 `self.plugins.contains_key` —— 面板不加载插件之后它永远为假，
+                        // 于是每条 set_job_summary 都排队等 flush，日志还一直说「插件刚装好」
+                        // （2026-12-05 用户截图：同一轮里 4 条重复、每次都「刚装好」）。
                         JobOp::SummaryAwait(s) => {
-                            if self.plugins.contains_key(&plugin) {
+                            // 值没变就别写库：插件每轮都会把同一句摘要再报一次，
+                            // 无条件写等于每次都刷一行 debug + 一次 UPDATE（2026-12-05 截图那 4 条）。
+                            if self.tasks[i].summary.as_deref() != Some(s.as_str()) {
                                 self.tasks[i].summary = Some(s);
-                            } else {
-                                // 摘要这类信息没有时效性：记下来等它装好再写
-                                self.await_job.push((plugin.clone(), name.clone(), JobOp::Summary(Some(s))));
-                                return Ok(());
+                                changed = true;
                             }
                         }
                         JobOp::BlockersAwait(b) => {
-                            if self.plugins.contains_key(&plugin) {
+                            if self.tasks[i].blockers != b {
                                 self.tasks[i].blockers = b;
-                            } else {
-                                self.await_job.push((plugin.clone(), name.clone(), JobOp::Blockers(b)));
-                                return Ok(());
+                                changed = true;
                             }
                         }
                         JobOp::Schedule { expr, lead_ms } => {
@@ -2056,7 +2006,9 @@ impl Inner {
                             }
                         }
                     }
-                    self.persist_task(i);
+                    if changed {
+                        self.persist_task(i);
+                    }
                     Ok(())
                 })();
                 let _ = reply.send(out);
@@ -2696,13 +2648,15 @@ impl Inner {
         let handle = HostHandle {
             plugin: name.clone(),
             inv,
-                log,
-                db,
-                reg,
-                config,
-                sched,
-                jobs: None,
-                data_dir,
+            log,
+            db,
+            reg,
+            config,
+            sched,
+            jobs: None,
+            // 顶层求值阶段：加载期打的信息降成 debug（见 hostapi::emit）。
+            loading: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            data_dir,
             plugin_root: root.clone(),
         };
             let result = Plugin::load_in_dir(&source, root, handle)
@@ -3244,46 +3198,6 @@ impl Inner {
             format!("系统时间往回跳了 {back} 秒，任务已重新对齐（否则会静默停摆）"),
         );
     }
-    /// 读配置里的空闲卸载秒数（0 = 关）。热生效：每一拍都重读，改配置不用重启。
-    ///
-    /// 之前默认 0（关）：那时界面插件本来就不在卸载范围内，开着也只是
-    /// 卸掉不带界面的，收益小、风险大。现在「用到就装」补齐了（ensure_loaded），
-    /// 卸掉谁都能自动回来，所以默认改 30 分钟 —— 内存是面板最贵的资源，
-    fn flush_await_job(&mut self, plugin: &str) {
-        if self.await_job.is_empty() {
-            return;
-        }
-        let ready: Vec<(String, String, JobOp)> = {
-            let mut keep = Vec::new();
-            let mut go = Vec::new();
-            for (p, n, op) in std::mem::take(&mut self.await_job) {
-                if p == plugin {
-                    go.push((p, n, op));
-                } else {
-                    keep.push((p, n, op));
-                }
-            }
-            self.await_job = keep;
-            go
-        };
-        for (p, n, op) in ready {
-            let Some(i) = self.find(&p, &n) else { continue };
-            match op {
-                JobOp::Summary(s) => self.tasks[i].summary = s,
-                JobOp::Blockers(b) => self.tasks[i].blockers = b,
-                // 其它变体不进这个队列（见 SetJobState 里只把 Await 两个推进来）
-                _ => continue,
-            }
-            self.persist_task(i);
-            self.log.emit(
-                &p,
-                None,
-                Level::Debug,
-                format!("任务 {n} 的摘要/条件补写成功（插件刚装好）"),
-            );
-        }
-    }
-
     /// 兜底：**不信 `next_fire`**，直接问 cron「刚才那一拍是什么时候」。
     ///
     /// 为什么必须有它（2026-12-01 用户错过了直播奖励）：那天 10:30 那一拍没跑，

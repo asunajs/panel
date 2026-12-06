@@ -15,16 +15,9 @@ import { load } from './host.mjs';
 // host 核心：桥与 installFetch 都在 load() 里建好。**顺序有讲究** —— 必须在 import
 // 插件入口之前，因为插件那份 './panel-host.mjs' 是另一个模块实例，要用这里的桥和原生 fetch。
 const host = await load();
-const [plugin, handler, runIdText, evtText, modeArg] = process.argv.slice(2);
+const [plugin, handler, runIdText, evtText] = process.argv.slice(2);
 const runId = Number(runIdText || '-1');
 const evt = evtText ? JSON.parse(evtText) : null;
-// `web` 模式（`panel __web` 的 node 版）：处理**一次界面请求**，结果要以
-// 一行 JSON 打到 stdout —— 面板读的就是它。
-//
-// 为什么复用这个脚本而不是另写一个：加载插件、装 host、跑 handler 那一整套
-// 两条路完全一样，差别只在「结果怎么交回去」。另写一份等于把这段复制一遍，
-// 以后改一处忘一处（llrt 侧就是 __run/__web 共用一个 childrun）。
-const isWeb = modeArg === 'web';
 
 globalThis.__handlers = Object.create(null);
 
@@ -44,17 +37,22 @@ async function main() {
   }
   // 顶层执行：插件在这里 register_cron / register_handler。
   // 注册请求会打到面板的 _runner/register_*（run 模式下面板只记账不采纳，cron 归它自己）。
-  await import(pathToFileURL(entry).href);
+  //
+  // 加载期标记：入口文件顶层打的 info 是「加载期播报」（「插件已加载 v…」），
+  // 一条任务一个进程之后它每次运行都会重打一遍。标成 loading 让面板把它降成 debug，
+  // 只留 warn/error —— 那才是「这次加载出事了」。
+  host.__setLoading(true);
+  try {
+    await import(pathToFileURL(entry).href);
+  } finally {
+    host.__setLoading(false);
+  }
 
   const fn = globalThis.__handlers[handler];
   if (typeof fn !== 'function') {
     throw new Error(`没有这个 handler: ${handler}`);
   }
-  const out = await fn(evt);
-  if (isWeb) {
-    // 形状和 llrt 的 `__web` 一致：面板两边共用同一段解析。
-    process.stdout.write(JSON.stringify({ ok: true, value: out === undefined ? null : out }) + '\n');
-  }
+  await fn(evt);
 }
 
 let code = 0;
@@ -63,11 +61,6 @@ try {
 } catch (e) {
   code = 1;
   const msg = e && (e.stack || e.message) ? String(e.stack || e.message) : String(e);
-  if (isWeb) {
-    // 界面请求的失败要**以 JSON 交回**：面板按 ok:false 把它变成 502 的 detail，
-    // 而不是「没返回合法 JSON（EOF）」—— 后者把真正的原因藏起来了。
-    process.stdout.write(JSON.stringify({ ok: false, error: msg }) + '\n');
-  }
   // 先写 stderr：面板一定收得到（父进程会把它记进日志），
   // 而 host.error 走 HTTP —— 万一连不上面板，那条路是哑的。
   process.stderr.write(msg + '\n');

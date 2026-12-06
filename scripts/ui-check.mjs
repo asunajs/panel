@@ -305,7 +305,7 @@ async function main() {
       PANEL_BIND: '127.0.0.1:' + PORT,
       PANEL_WEB_DIR: path.join(ROOT, 'web'),
       // 面板本体不带引擎：界面检查跑在 node 上（这台机器有 node），
-      // 免得每次都要先装一份 panel-js 才能跑这 297 条。
+      // 免得每次都要先装一份 panel-js 才能跑这几百条。
       PANEL_PLUGIN_RUNTIME: 'node',
     },
     stdio: 'ignore',

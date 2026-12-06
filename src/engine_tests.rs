@@ -36,6 +36,7 @@ async fn load_cfg(
         db,
         reg,
         config: crate::config_store::ConfigStore::new(&serde_json::from_str(cfg).unwrap_or(serde_json::json!({}))),        sched: None,        jobs: None,
+        loading: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         data_dir: std::path::PathBuf::from("data"),
         plugin_root: None,
     };
@@ -694,6 +695,7 @@ async fn dir_plugin_can_import_its_own_files() {
         db,
         reg,
         config: crate::config_store::ConfigStore::new(&json!({})),        sched: None,        jobs: None,
+        loading: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         data_dir: root.clone(),
         plugin_root: Some(root.clone()),
     };
@@ -733,6 +735,7 @@ async fn dir_plugin_may_import_above_its_dir_like_node() {
         db,
         reg,
         config: crate::config_store::ConfigStore::new(&json!({})),        sched: None,        jobs: None,
+        loading: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         data_dir: root.clone(),
         plugin_root: Some(root.join("p")),
     };
@@ -769,6 +772,7 @@ async fn collapsed_pack_entry_base_points_at_the_entry_file() {
         db,
         reg,
         config: crate::config_store::ConfigStore::new(&json!({})),        sched: None,        jobs: None,
+        loading: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         data_dir: root.clone(),
         plugin_root: Some(root.join("mcloud/mcloud-daily")),
     };
