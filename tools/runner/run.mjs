@@ -17,6 +17,8 @@ import { load } from './host.mjs';
 const host = await load();
 const [plugin, handler, runIdText, evtText] = process.argv.slice(2);
 const runId = Number(runIdText || '-1');
+// run_id = -1 表示「界面请求」：面板等的是插件返回值，不是一次运行记录。
+const isWeb = runId < 0;
 const evt = evtText ? JSON.parse(evtText) : null;
 
 globalThis.__handlers = Object.create(null);
@@ -52,7 +54,12 @@ async function main() {
   if (typeof fn !== 'function') {
     throw new Error(`没有这个 handler: ${handler}`);
   }
-  await fn(evt);
+  const value = await fn(evt);
+  // 界面请求（run_id = -1）要把返回值交给面板当响应体：一行 JSON 打到 stdout。
+  // 任务运行不写 stdout —— 面板那边只认退出码，多打反而污染协议行。
+  if (isWeb) {
+    process.stdout.write(JSON.stringify({ ok: true, value: value === undefined ? null : value }) + '\n');
+  }
 }
 
 let code = 0;
@@ -64,6 +71,11 @@ try {
   // 先写 stderr：面板一定收得到（父进程会把它记进日志），
   // 而 host.error 走 HTTP —— 万一连不上面板，那条路是哑的。
   process.stderr.write(msg + '\n');
+  // 界面请求的失败也要给面板一行 JSON：面板靠它把插件原文显示成红字，
+  // 只写 stderr 的话界面只能看到「没返回合法 JSON」。
+  if (isWeb) {
+    process.stdout.write(JSON.stringify({ ok: false, error: msg }) + '\n');
+  }
   try {
     host.error('任务失败: ' + msg);
   } catch {}

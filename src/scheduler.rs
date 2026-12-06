@@ -1932,6 +1932,10 @@ impl Inner {
                 for r in regs {
                     self.register(r);
                 }
+                // 声明过就是声明过：哪怕一条注册都没有（纯声明式插件，界面全在
+                // declared.panel.json 里），也要记下来 —— 否则侧栏入口、界面判定、
+                // 重新启用之后都找不到它（2026-12-06：启用后侧栏不回来）。
+                self.declared.insert(plugin.clone());
                 // 注册完就清采纳标记：之后动态 register_cron 不该再被采纳
                 self.adopt_mode.remove(&plugin);
                 let _ = reply.send(n);

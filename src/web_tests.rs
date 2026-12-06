@@ -2300,8 +2300,18 @@ async fn reload_of_a_broken_file_keeps_the_previous_version_running() {
     let (status, body) = send(&app, with_csrf("POST", "/api/tasks/demo/x/run", None)).await;
     assert_eq!(status, StatusCode::OK, "回滚后旧版本应当还能跑: {body}");
 
-    // 文件本身没被面板改回去（那是用户的东西），但插件跑的是内存里的旧版本
-    assert!(std::fs::read_to_string(plugins.join("demo.js")).unwrap().contains("register_handler('x', async () => {"));
+    // 面板现在**没有内存副本**（一条任务一个进程，declare 读磁盘），所以回滚必须写回磁盘；
+    // 用户那份坏的留成 demo.js.broken，不悄悄吞掉。
+    let on_disk = std::fs::read_to_string(plugins.join("demo.js")).unwrap();
+    assert!(
+        on_disk.contains("async () => 'ok'"),
+        "回滚要把上一个能跑的版本写回磁盘: {on_disk}"
+    );
+    let broken = std::fs::read_to_string(plugins.join("demo.js.broken")).unwrap();
+    assert!(
+        broken.contains("async () => {"),
+        "改坏的那份要留成 .broken: {broken}"
+    );
 }
 
 /// 新建插件时源码就是坏的：不能留下一个加载不了的文件。

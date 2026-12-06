@@ -2101,7 +2101,12 @@ function makeDropdown(box: DropdownBox, opts: any[], current: string, onPick: (v
     const r = btn.getBoundingClientRect();
     menu.style.left = Math.round(r.left) + "px";
     menu.style.top = Math.round(r.bottom + 6) + "px";
-    menu.style.minWidth = Math.max(190, Math.round(r.width)) + "px";
+    // 菜单挂到 body 之后 .cfg-select 那套 CSS 管不到它（祖先没了），所以宽度只能在这里定：
+    // 有第二行（运行时路径）的选项按内容给，否则长路径会被省略号吃掉、看着「歪」。
+    const hasSub = opts.some((o: any) => o && o.sub);
+    menu.style.minWidth = hasSub
+      ? Math.max(340, Math.round(r.width)) + "px"
+      : Math.max(190, Math.round(r.width)) + "px";
     menu.hidden = false;
     // 定位收边：计划表单里的下拉在**居中弹窗**里，靠近底部那几行往下展开会出视口 ——
     // 空间不够就改成向上展开；贴右边缘时也收一下（菜单是 fixed，走出去就点不到了）。

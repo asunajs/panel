@@ -145,7 +145,7 @@ mkdirSync(path.join(dir, 'trash'), { recursive: true });
 writeFileSync(path.join(dir, 'trash', '1795600000000-scripts-gone.sh'), '#!/bin/sh\n');
 
 // 声明式页面的种子：没有 .webui/、没注册 sidebar，界面全靠清单。
-writeFileSync(path.join(plugins, 'declared.js'), "import host from './panel-host.mjs';\n\n// \u58f0\u660e\u5f0f\u9875\u9762\u7684\u79cd\u5b50\u63d2\u4ef6\uff08\u7b2c 191 \u8f6e\uff09\uff1a**\u6ca1\u6709 .webui/\u3001\u4e5f\u6ca1\u6ce8\u518c sidebar** \u2014\u2014\n// \u4fa7\u680f\u90a3\u4e00\u683c\u3001\u8868\u5355\u3001\u6309\u94ae\u3001\u6570\u636e\u5757\u5168\u90e8\u6765\u81ea declared.panel.json\u3002\n// \u6570\u636e\u53ea\u653e\u5185\u5b58\uff1a\u8fd9\u8f6e\u8981\u65ad\u7684\u662f\u300c\u9762\u677f\u80fd\u4e0d\u80fd\u6309\u58f0\u660e\u628a\u4ea4\u4e92\u8dd1\u8d77\u6765\u300d\uff0c\u4e0d\u662f\u5b58\u50a8\u3002\nlet accounts = [];\nlet polls = 0;\nconst IMG = { data_url: 'data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2220%22%3E%3C/svg%3E' };\n\nawait host.register_handler('send_code', async (evt) => {\n  if (!String((evt.body && evt.body.account) || '').trim()) return { ok: false, error: 'no account' };\n  return { ok: true, message: '\u9a8c\u8bc1\u7801\u5df2\u53d1\u9001\uff08\u79cd\u5b50\uff09', keep: { ticket: 'tk-1' }, cooldown_s: 3 };\n});\n\nawait host.register_handler('login', async (evt) => {\n  const bag = evt.bag || {};\n  if (!bag.ticket) return { ok: false, error: '\u5148\u53d1\u7801' };\n  if (!String((evt.body && evt.body.captcha) || '').trim()) {\n    return { ok: false, error: '\u8bf7\u8f93\u5165\u56fe\u5f62\u9a8c\u8bc1\u7801', image: IMG, keep: { ticket: 'tk-1' } };\n  }\n  if (!accounts.length) {\n    accounts = [\n      { name: 'seed-a', expire: '+30 \u5929', status: 'ok', note: '\u6b63\u5e38' },\n      { name: 'seed-b', expire: '+3 \u5929', status: 'warn', note: '\u5feb\u5230\u671f' },\n      { name: 'seed-c', expire: '\u5df2\u8fc7\u671f', status: 'err', note: '\u5931\u6548' },\n    ];\n  }\n  return { ok: true, message: '\u767b\u5f55\u6210\u529f bag=' + (bag.ticket ? 'yes' : 'no'), values: { code: '' } };\n});\n\nawait host.register_handler('qr_start', async () => ({\n  ok: true, message: '\u626b\u7801\u4e2d', image: IMG, keep: { t: Date.now() },\n  poll: { handler: 'qr_state', interval_ms: 500, timeout_ms: 6000 },\n}));\n\nawait host.register_handler('qr_state', async () => {\n  polls += 1;\n  if (polls >= 2) { polls = 0; return { done: true, ok: true, message: '\u626b\u7801\u6210\u529f\uff08\u79cd\u5b50\uff09' }; }\n  return { done: false };\n});\n\nawait host.register_handler('boom', async () => {\n  throw new Error('\u79cd\u5b50\u5931\u8d25\u6807\u8bb0');\n});\n\nawait host.register_handler('accounts', async () => accounts);\nawait host.register_handler('quota', async () => ({ \u8d26\u53f7\u6570: accounts.length, \u989d\u5ea6: '1 GB' }));\nawait host.register_handler('events', async () => [\n  { what: '\u4e8b\u4ef6\u4e00', when: '\u521a\u521a', detail: 'a' },\n  { what: '\u4e8b\u4ef6\u4e8c', when: '1 \u5206\u949f\u524d', detail: 'b' },\n  { what: '\u4e8b\u4ef6\u4e09', when: '\u6628\u5929', detail: 'c' },\n]);\nawait host.register_handler('big', async () => {\n  const rows = [];\n  for (let i = 1; i <= 300; i += 1) rows.push({ '#': i, name: 'row-' + i });\n  return rows;\n});\n");
+writeFileSync(path.join(plugins, 'declared.js'), "import host from './panel-host.mjs';\n\n// \u58f0\u660e\u5f0f\u9875\u9762\u7684\u79cd\u5b50\u63d2\u4ef6\uff08\u7b2c 191 \u8f6e\uff09\uff1a**\u6ca1\u6709 .webui/\u3001\u4e5f\u6ca1\u6ce8\u518c sidebar** \u2014\u2014\n// \u4fa7\u680f\u90a3\u4e00\u683c\u3001\u8868\u5355\u3001\u6309\u94ae\u3001\u6570\u636e\u5757\u5168\u90e8\u6765\u81ea declared.panel.json\u3002\n// \u6570\u636e\u53ea\u653e\u5185\u5b58\uff1a\u8fd9\u8f6e\u8981\u65ad\u7684\u662f\u300c\u9762\u677f\u80fd\u4e0d\u80fd\u6309\u58f0\u660e\u628a\u4ea4\u4e92\u8dd1\u8d77\u6765\u300d\uff0c\u4e0d\u662f\u5b58\u50a8\u3002\n// ⚠ 一条请求一个进程：内存不跨请求保留，状态必须落盘。\nimport fs from 'node:fs';\nimport path from 'node:path';\n// plugin_data_dir() 是 async（走一次 host 调用）：顶层 await 取一次就好。\nconst PLUGIN_DATA = await host.plugin_data_dir();\nconst STORE = path.join(PLUGIN_DATA, 'state.json');\nconst loadState = () => { try { return JSON.parse(fs.readFileSync(STORE, 'utf8')); } catch { return {}; } };\nconst saveState = (v) => { fs.mkdirSync(path.dirname(STORE), { recursive: true }); fs.writeFileSync(STORE, JSON.stringify(v)); };\nlet accounts = [];\nlet polls = 0;\nconst IMG = { data_url: 'data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2220%22%3E%3C/svg%3E' };\n\nawait host.register_handler('send_code', async (evt) => {\n  if (!String((evt.body && evt.body.account) || '').trim()) return { ok: false, error: 'no account' };\n  return { ok: true, message: '\u9a8c\u8bc1\u7801\u5df2\u53d1\u9001\uff08\u79cd\u5b50\uff09', keep: { ticket: 'tk-1' }, cooldown_s: 3 };\n});\n\nawait host.register_handler('login', async (evt) => {\n  const bag = evt.bag || {};\n  if (!bag.ticket) return { ok: false, error: '\u5148\u53d1\u7801' };\n  if (!String((evt.body && evt.body.captcha) || '').trim()) {\n    return { ok: false, error: '\u8bf7\u8f93\u5165\u56fe\u5f62\u9a8c\u8bc1\u7801', image: IMG, keep: { ticket: 'tk-1' } };\n  }\n  const st0 = loadState();\n  if (!st0.accounts || !st0.accounts.length) {\n    st0.accounts = [\n      { name: 'seed-a', expire: '+30 \u5929', status: 'ok', note: '\u6b63\u5e38' },\n      { name: 'seed-b', expire: '+3 \u5929', status: 'warn', note: '\u5feb\u5230\u671f' },\n      { name: 'seed-c', expire: '\u5df2\u8fc7\u671f', status: 'err', note: '\u5931\u6548' },\n    ];\n    saveState(st0);\n  }\n  return { ok: true, message: '\u767b\u5f55\u6210\u529f bag=' + (bag.ticket ? 'yes' : 'no'), values: { code: '' } };\n});\n\nawait host.register_handler('qr_start', async () => ({\n  ok: true, message: '\u626b\u7801\u4e2d', image: IMG, keep: { t: Date.now() },\n  poll: { handler: 'qr_state', interval_ms: 500, timeout_ms: 6000 },\n}));\n\nawait host.register_handler('qr_state', async () => {\n  const st = loadState();\n  st.polls = (st.polls || 0) + 1;\n  if (st.polls >= 2) { st.polls = 0; saveState(st); return { done: true, ok: true, message: '\u626b\u7801\u6210\u529f\uff08\u79cd\u5b50\uff09' }; }\n  saveState(st);\n  return { done: false };\n});\n\nawait host.register_handler('boom', async () => {\n  throw new Error('\u79cd\u5b50\u5931\u8d25\u6807\u8bb0');\n});\n\nawait host.register_handler('accounts', async () => loadState().accounts || []);\nawait host.register_handler('quota', async () => ({ \u8d26\u53f7\u6570: (loadState().accounts || []).length, \u989d\u5ea6: '1 GB' }));\nawait host.register_handler('events', async () => [\n  { what: '\u4e8b\u4ef6\u4e00', when: '\u521a\u521a', detail: 'a' },\n  { what: '\u4e8b\u4ef6\u4e8c', when: '1 \u5206\u949f\u524d', detail: 'b' },\n  { what: '\u4e8b\u4ef6\u4e09', when: '\u6628\u5929', detail: 'c' },\n]);\nawait host.register_handler('big', async () => {\n  const rows = [];\n  for (let i = 1; i <= 300; i += 1) rows.push({ '#': i, name: 'row-' + i });\n  return rows;\n});\n");
 writeFileSync(path.join(plugins, 'declared.panel.json'), JSON.stringify({
   "title": "声明插件",
   "description": "ui-check 种子：面板按声明渲染",
@@ -1274,7 +1274,9 @@ async function main() {
   const navText = () => js(
     `JSON.stringify([...document.querySelectorAll('#nav-plugin-list a')].map((a)=>a.textContent.trim()))`,
   );
-  const waitNav = async (pred, ms = 9000) => {
+  // 页面 5 秒轮询一次 state，而 refresh() 有重入保护 —— 等 DOM 时要留够两个轮询周期，
+  // 否则启用/停用这种「改的是服务端状态」的动作会一直等不到。
+  const waitNav = async (pred, ms = 16000) => {
     const t0 = Date.now();
     let cur = [];
     while (Date.now() - t0 < ms) {
@@ -1284,13 +1286,16 @@ async function main() {
     }
     return cur;
   };
-  const apiPost = (u) => js(`fetch('${u}',{method:'POST',headers:{'x-panel':'1'}}).then(r=>r.status)`);
+  // 等响应**读完**再返回：启用/停用要走子进程 declare（1~3 秒），
+  // 只等 status 会在声明还没落库时就去等 DOM，白白把 9 秒等满。
+  const apiPost = (u) => js(`fetch('${u}',{method:'POST',headers:{'x-panel':'1'}}).then(async r=>{await r.text();return r.status;})`);
 
   await apiPost('/api/plugins/declared/disable');
   const offNav = await waitNav((t) => !t.some((x) => x.startsWith('样例页')));
   check('停用的插件不进侧栏', !offNav.some((t) => t.startsWith('样例页')), JSON.stringify(offNav));
 
-  await apiPost('/api/plugins/declared/enable');
+  const enRes = await js("fetch('/api/plugins/declared/enable',{method:'POST',headers:{'x-panel':'1'}}).then(async r=>r.status+' '+await r.text())");
+  if (!enRes.startsWith('200')) console.log('  启用返回 ' + enRes.slice(0, 240));
   const backNav = await waitNav((t) => t.some((x) => x.startsWith('样例页')));
   check('重新启用后侧栏入口回来', backNav.some((t) => t.startsWith('样例页')), JSON.stringify(backNav));
 
@@ -1385,6 +1390,9 @@ async function main() {
     big: document.querySelectorAll('#plugin-declared section[data-view=big] tbody tr').length,
     more: (document.querySelector('#plugin-declared section[data-view=big] .pv-more')||{}).textContent||'',
   })`));
+  // 诊断：声明式页面的表格数据走哪条路
+  const accProbe = await js("fetch('/api/plugins/declared/call/accounts',{method:'POST',headers:{'x-panel':'1','content-type':'application/json'},body:'{}'}).then(async r=>r.status+' '+await r.text())");
+  console.log('  [诊断] accounts -> ' + String(accProbe).slice(0, 160));
   const pvLoginToast = await lastMsg();
   check('登录成功：上一次动作的中间态（bag）被带回插件', /登录成功 bag=yes/.test(pvLoginToast || ''), pvLoginToast);
   check('values 回填：用过的验证码被清空', pvLogin.code === '', JSON.stringify(pvLogin.code));
@@ -2001,7 +2009,8 @@ async function main() {
   const changeFn = await js('typeof changeTokenBox');
   check('修改口令的表单有实现（changeTokenBox）', changeFn === 'function', changeFn);
   const appSrc = await js("fetch('/app.js').then(r => r.text())");
-  check('修改口令走 POST /api/auth/token', typeof appSrc === 'string' && appSrc.includes("'/api/auth/token'"), '');
+  // 构建产物会把单引号统一成双引号：两种都认，否则这条永远假红。
+  check('修改口令走 POST /api/auth/token', typeof appSrc === 'string' && /['\"]\/api\/auth\/token['\"]/.test(appSrc), '');
   // 深色主题下不许有大块近白背景：「还没有令牌」那张白卡片就是
   // var(--bg-soft, #fafafc) 静默回落来的。这里用面积 + 亮度兜一遍。
   const theme = await js("document.documentElement.getAttribute('data-theme')");
@@ -2337,7 +2346,9 @@ async function main() {
     await sleep(200);
     const c = JSON.parse(await js(
       "JSON.stringify((()=>{const o=document.getElementById('test-out');" +
-      "const d=o.querySelector('.test-line');const cs=getComputedStyle(d);" +
+      // 不带引擎的构建只吐一句提示，没有 .test-line：那种情况跳过对比度（没得比）。
+      "const d=o.querySelector('.test-line'); if(!d) return {fg:'',bg:'',ratio:9,skip:true};" +
+      "const cs=getComputedStyle(d);" +
       "const bg=getComputedStyle(o).backgroundColor;" +
       "const lum=(s)=>{const m=s.match(/[\\d.]+/g);if(!m)return null;" +
       "const v=m.slice(0,3).map(Number).map(x=>{x/=255;return x<=0.03928?x/12.92:Math.pow((x+0.055)/1.055,2.4);});" +
