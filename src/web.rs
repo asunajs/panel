@@ -705,6 +705,7 @@ pub fn router(st: AppState) -> Router {
         .route("/api/tasks/{plugin}/{name}", axum::routing::delete(task_delete))
         .route("/api/tasks/{plugin}/{name}/restore", post(task_restore))
         .route("/api/runtime/probe", get(api_runtime_probe))
+        .route("/api/runtime/install", post(api_runtime_install))
         .route("/api/fs/list", get(api_fs_list))
         .route("/api/fs/roots", get(api_fs_roots))
         .route("/api/alerts", get(api_alerts))
@@ -7150,6 +7151,39 @@ fn probe_value(cfg: &Value) -> Value {
         "configured_bin": explicit_runtime_bin(cfg),
         "panel": crate::panelversion::current(),
     })
+}
+
+/// POST /api/runtime/install：下载并安装外置 llrt 运行时（设置页那个「下载」按钮）。
+///
+/// 为什么是写接口：它落一个可执行文件到 <data>/runtime/ —— 和安装插件同级，
+/// 所以和安装插件一样要写权限。
+async fn api_runtime_install(
+    State(st): State<AppState>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    guard_write(&h)?;
+    let data = st.data_dir.clone();
+    let got = tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        crate::runtime_install::install(&data, None),
+    )
+    .await
+    .map_err(|_| bad("下载超时（5 分钟没下完）：网络太慢，或被墙；可以配 net.github_mirrors 后重试".to_string()))?
+    .map_err(bad)?;
+    // 探测缓存（30 秒）要作废：否则界面还显示「面板自带（过渡）」。
+    if let Ok(mut g) = probe_cache().lock() {
+        *g = None;
+    }
+    st.log.emit(
+        "panel",
+        None,
+        crate::log::Level::Info,
+        format!(
+            "llrt 运行时已安装：{}",
+            got.get("path").and_then(Value::as_str).unwrap_or("-")
+        ),
+    );
+    Ok(Json(json!({ "ok": true, "value": got })))
 }
 
 /// GET /api/runtime/probe：候选运行时 + 版本（30 秒缓存）。
