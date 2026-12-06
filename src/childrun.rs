@@ -52,7 +52,7 @@ pub async fn run(args: &[String], is_web: bool) -> Result<i32, String> {
         Ok(v) => v,
         Err(e) => {
             if is_web {
-                return emit_err(&log, &plugin, e);
+                return emit_err(&log, &plugin, &handler, e);
             }
             finish(&db, &log, &plugin, run_id, started, Err(e.clone())).await;
             tokio::time::sleep(std::time::Duration::from_millis(60)).await;
@@ -78,7 +78,7 @@ pub async fn run(args: &[String], is_web: bool) -> Result<i32, String> {
         Ok(p) => p,
         Err(e) => {
             if is_web {
-                return emit_err(&log, &plugin, e);
+                return emit_err(&log, &plugin, &handler, e);
             }
             finish(&db, &log, &plugin, run_id, started, Err(e.clone())).await;
             return Ok(report(&log, run_id, Err(e)));
@@ -96,7 +96,7 @@ pub async fn run(args: &[String], is_web: bool) -> Result<i32, String> {
                 let _ = writeln!(out, "{line}");
                 Ok(0)
             }
-            Err(e) => emit_err(&log, &plugin, e),
+            Err(e) => emit_err(&log, &plugin, &handler, e),
         };
     }
     let outcome = crate::engine::catch_panic(plugin_rt.call_json(&handler, &evt, budget))
@@ -220,8 +220,15 @@ pub async fn web(args: &[String]) -> Result<i32, String> {
     run(&[plugin, handler, "-1".to_string(), text], true).await
 }
 
-fn emit_err(log: &crate::log::LogHub, plugin: &str, e: String) -> Result<i32, String> {
-    log.emit(plugin, None, crate::log::Level::Warn, format!("界面请求失败: {e}"));
+fn emit_err(log: &crate::log::LogHub, plugin: &str, handler: &str, e: String) -> Result<i32, String> {
+    // 带上 handler：一个插件有十几个 handler，只说「界面请求失败」等于没说清是哪条路
+    // （2026-12-05 截图那条 client error (Connect) 就是因此没法定位）。
+    log.emit(
+        plugin,
+        None,
+        crate::log::Level::Warn,
+        format!("界面请求失败（{handler}）: {e}"),
+    );
     let mut out = std::io::stdout();
     let _ = writeln!(out, "{}", serde_json::json!({"ok": false, "error": e}));
     // 退出码 0：错误已经写在 stdout 的 JSON 里，父进程按 ok:false 处理。

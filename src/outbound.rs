@@ -323,7 +323,9 @@ pub async fn fetch_json_with(
                         connect_retry = false;
                         continue;
                     }
-                    return Err(format!("请求失败: {e}"));
+                    // 带上目标与原因链：client error (Connect) 单独一句没法判断
+                    // 是墙、域名挂了还是配置错（2026-12-05 用户截图就卡在这里）。
+                    return Err(format!("请求失败（{current}）: {e}{}", error_cause(&e)));
                 }
                 Err(_) => {
                     if let Some(h) = host.as_deref() {
@@ -650,6 +652,25 @@ pub fn apply_prefix(url: &str) -> String {
 }
 
 /// 平台 TLS（native-tls）那条路。与 rustls 那条**同语义**：每跳重判 SSRF、
+/// 把错误的 source 链展开成一句：` —— 原因: connection refused`。
+///
+/// 最外层常常只有 `client error (Connect)`，真正的原因（DNS、拒绝连接、TLS）在 source 链里。
+fn error_cause<E: std::error::Error>(e: &E) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = e.source();
+    while let Some(c) = cur {
+        let text = c.to_string();
+        if !text.is_empty() && !parts.contains(&text) {
+            parts.push(text);
+        }
+        cur = c.source();
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" —— 原因: {}", parts.join(" → "))
+    }
+}
 /// 不自动跟重定向（手动在循环里跟，这样每跳都能过 SSRF 门）、正文 1 MiB 上限。
 async fn fetch_native_json(
     url: String,
