@@ -48,11 +48,33 @@ async function call(op, payload) {
 // 进程退出前必须 flush —— run.mjs 的 finally 会 await host.__flush()。
 const logQueue = [];
 let flushing = null;
+/// 定时冲的把手：攒批是为了少发 HTTP，但**不能等到 32 条或进程退出**才发 ——
+/// 长任务里插件可能十几秒才打一行，界面上就是「半天没动静，然后一堆」。
+/// 400ms 冲一次：足够合并高频日志，也让人眼觉得是实时的（2026-12-07 用户反馈）。
+let flushTimer = null;
+const FLUSH_DELAY_MS = 400;
+function scheduleFlush() {
+  if (flushTimer !== null) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    void flushLogs();
+  }, FLUSH_DELAY_MS);
+  // 别因为这个定时器把进程吊着（插件跑完该退就退）。
+  if (typeof flushTimer.unref === 'function') flushTimer.unref();
+}
 function enqueueLog(level, message) {
   logQueue.push({ level, message: String(message) });
-  if (logQueue.length >= 32) void flushLogs();
+  if (logQueue.length >= 32) {
+    void flushLogs();
+    return;
+  }
+  scheduleFlush();
 }
 async function flushLogs() {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
   if (flushing) return flushing;
   if (logQueue.length === 0) return;
   const batch = logQueue.splice(0, logQueue.length);
@@ -60,6 +82,8 @@ async function flushLogs() {
     .catch(() => {})
     .finally(() => {
       flushing = null;
+      // 冲的过程中又进来的日志：接着冲，别等下一次 enqueue 或进程退出。
+      if (logQueue.length > 0) scheduleFlush();
     });
   return flushing;
 }
