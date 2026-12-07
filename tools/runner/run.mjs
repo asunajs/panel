@@ -37,6 +37,18 @@ const entry = (() => {
   return null;
 })();
 
+/** 写一行协议输出，**等它真的冲进管道**再返回。
+ *
+ * 为什么必须等：`process.stdout.write` 对管道是**异步**的，而下面 finally 里
+ * 立刻 `process.exit()` 会把还没冲出去的尾巴丢掉。实测：界面请求的响应超过
+ * 64 KB 时正好被截在 65536 字节，父进程解析成「插件没有响应」
+ * （2026-12-07：mcloud 选了账号之后读数 502）。
+ */
+function writeOut(line) {
+  return new Promise((resolve) => {
+    process.stdout.write(line, () => resolve(undefined));
+  });
+}
 async function main() {
   if (!entry) {
     throw new Error(`找不到插件 ${plugin}：${pluginsDir}/${plugin}/index.js 与 ${pluginsDir}/${plugin}.js 都不存在`);
@@ -62,7 +74,7 @@ async function main() {
   // 界面请求（run_id = -1）要把返回值交给面板当响应体：一行 JSON 打到 stdout。
   // 任务运行不写 stdout —— 面板那边只认退出码，多打反而污染协议行。
   if (isWeb) {
-    process.stdout.write(JSON.stringify({ ok: true, value: value === undefined ? null : value }) + '\n');
+    await writeOut(JSON.stringify({ ok: true, value: value === undefined ? null : value }) + '\n');
   }
 }
 
@@ -78,7 +90,7 @@ try {
   // 界面请求的失败也要给面板一行 JSON：面板靠它把插件原文显示成红字，
   // 只写 stderr 的话界面只能看到「没返回合法 JSON」。
   if (isWeb) {
-    process.stdout.write(JSON.stringify({ ok: false, error: msg }) + '\n');
+    await writeOut(JSON.stringify({ ok: false, error: msg }) + '\n');
   }
   try {
     host.error('任务失败: ' + msg);
