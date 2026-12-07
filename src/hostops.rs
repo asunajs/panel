@@ -7,7 +7,7 @@
 
 use serde_json::{json, Map, Value as Json};
 
-pub(crate) const OP_NAMES: [&str; 32] = [
+pub(crate) const OP_NAMES: [&str; 29] = [
     // log 是 info 的别名：老插件有 `import { log }`（cmcc 就是），少这个导出整个插件加载失败。
     "log",
     "debug",
@@ -23,9 +23,6 @@ pub(crate) const OP_NAMES: [&str; 32] = [
     "sqlite_query",
     "sqlite_exec",
     "fetch",
-    "http_fetch",
-    "sqlite_query_sync",
-    "sqlite_exec_sync",
     "register_cron",
     "register_handler",
     "register_web",

@@ -236,8 +236,6 @@ pub fn global() -> Tokens {
 pub const NODE_RUN: &str = include_str!("../tools/runner/run.mjs");
 pub const NODE_HOST: &str = include_str!("../tools/runner/host.mjs");
 pub const NODE_DECLARE: &str = include_str!("../tools/runner/declare.mjs");
-pub const NODE_SYNC_BRIDGE: &str = include_str!("../tools/runner/sync-bridge.mjs");
-pub const NODE_SYNC_WORKER: &str = include_str!("../tools/runner/sync-worker.mjs");
 
 /// 把 runner 脚本落到 `<data>/runner/`，返回目录。内容没变就不动（避免每次启动都写盘）。
 pub fn materialize(data_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
@@ -247,8 +245,6 @@ pub fn materialize(data_dir: &std::path::Path) -> Result<std::path::PathBuf, Str
         ("run.mjs", NODE_RUN),
         ("host.mjs", NODE_HOST),
         ("declare.mjs", NODE_DECLARE),
-        ("sync-bridge.mjs", NODE_SYNC_BRIDGE),
-        ("sync-worker.mjs", NODE_SYNC_WORKER),
     ] {
         let p = dir.join(name);
         let stale = std::fs::read_to_string(&p).map(|s| s != body).unwrap_or(true);

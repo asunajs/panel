@@ -21,22 +21,6 @@ const BASE = process.env.PANEL_HOST_URL || 'http://127.0.0.1:8787';
 // 而 call() 自己就是靠 HTTP 和面板说话 —— 用全局那个会自己调自己（实测栈溢出）。
 const nativeFetch = globalThis.fetch;
 
-// 同步桥：插件里的同步 API（http_fetch / sqlite_*_sync）要靠它把异步 HTTP 变成阻塞调用。
-// 只有真的用到才起 worker —— 纯异步插件不该付这份开销。
-let syncBridge = null;
-function syncCall(op, payload) {
-  if (syncBridge === null) {
-    // 桥由 load() 建好（worker + Atomics.wait）。没建就叫同步 API 只能是 runner 用错了顺序。
-    throw new Error('同步桥没有初始化（runner 内部错误）');
-  }
-  return syncBridge.call(op, payload);
-}
-export function getSyncBridge() {
-  return syncBridge;
-}
-export function initSyncBridge(bridge) {
-  syncBridge = bridge;
-}
 const TOKEN = process.env.PANEL_RUN_TOKEN || '';
 // declare 模式：只收集声明（cron / handler / 界面），不起任务、不连面板。
 const DECLARE = process.env.PANEL_DECLARE === '1';
@@ -164,14 +148,11 @@ export function createHost() {
   // 同步 API：Node 里做不到「阻塞等 HTTP」而不引入 worker/子进程，
   // 所以先明确报错 —— 宁可插件作者看到这句话，也不要静默给出错误结果。
   // 同步 fetch：和 host.fetch 同一条出站（代理 / SSRF / 限额），只是阻塞等待。
-  http_fetch: (url, opts) => syncCall('fetch', { url: String(url), opts: opts ?? {} }),
   // 老插件 `import { log } from 'panel:host'`（cmcc 就是），别名到 info。
   log: logFn('info'),
   // 异步 sqlite：以前 node 侧只有 *_sync，用异步 API 的插件换到 node 会拿到 undefined。
   sqlite_query: (sql, params) => call('sqlite', { op: 'query', sql: String(sql), params: params ?? null }),
   sqlite_exec: (sql, params) => call('sqlite', { op: 'exec', sql: String(sql), params: params ?? null }),
-  sqlite_query_sync: (sql, params) => syncCall('sqlite', { op: 'query', sql: String(sql), params: params ?? null }),
-  sqlite_exec_sync: (sql, params) => syncCall('sqlite', { op: 'exec', sql: String(sql), params: params ?? null }),
 
   // WebSocket：连接由**面板**代管（插件进程一次性的，跑完就退；弹幕要跨多次运行）。
   // 插件侧仍是同步 API，所以走同步桥。

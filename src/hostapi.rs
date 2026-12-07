@@ -125,9 +125,6 @@ const WRAP: &str = r#"(raw) => {
     sqlite_exec: async (sql, params) => JSON.parse(await raw.sqlite_exec(sql, j(params))),
     fetch: async (url, opts) => JSON.parse(await raw.fetch(url, j(opts))),
     // 同步入口：raw 那边是阻塞调用，这里不包 async
-    http_fetch: (url, opts) => JSON.parse(raw.http_fetch(url, j(opts))),
-    sqlite_query_sync: (sql, params) => JSON.parse(raw.sqlite_query_sync(sql, j(params))),
-    sqlite_exec_sync: (sql, params) => JSON.parse(raw.sqlite_exec_sync(sql, j(params))),
   };
 }"#;
 
