@@ -185,8 +185,25 @@ pub async fn job(
             format!("不认识的 job op: {op}"),
         ));
     };
+    // `plugin/task` 形式要拆开：mcloud 那个服务插件会替 mcloud-daily / -live / -exchange
+    // 写摘要与就绪原因（跨插件写，同组 mcloud-* 才允许）。llrt 侧一直这么解析
+    // （hostapi::job_target），node 侧漏了 —— 于是 mcloud 写摘要全回
+    // 「没有这个任务: mcloud-daily/mcloud-daily/日常」（2026-12-07 日志里那串 400）。
+    let (target, task) = match name.split_once('/') {
+        Some((p, t)) if !p.is_empty() && !t.is_empty() => {
+            if !crate::scheduler::may_touch(&ctx.plugin, p) {
+                return Err(ApiError::new(
+                    axum::http::StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    format!("不能改别的插件的任务：{p}/{t}（只允许自己的，或同组 mcloud-* 这种）"),
+                ));
+            }
+            (p.to_string(), t.to_string())
+        }
+        _ => (ctx.plugin.clone(), name.clone()),
+    };
     st.sched
-        .set_job_state(&ctx.plugin, &name, job)
+        .set_job_state(&target, &task, job)
         .await
         .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_REQUEST, "bad_request", e))?;
     Ok(ok(Value::Null))

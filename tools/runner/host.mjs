@@ -175,10 +175,10 @@ export function createHost() {
 
   // WebSocket：连接由**面板**代管（插件进程一次性的，跑完就退；弹幕要跨多次运行）。
   // 插件侧仍是同步 API，所以走同步桥。
-  ws_open: (url, opts) => syncCall('ws_open', { url: String(url), opts: opts ?? {} }),
-  ws_send: (id, text) => syncCall('ws_send', { id: Number(id), text: String(text) }),
-  ws_recv: (id, ms) => syncCall('ws_recv', { id: Number(id), timeout_ms: ms ?? null }),
-  ws_close: (id) => syncCall('ws_close', { id: Number(id) }),
+  ws_open: (url, opts) => call('ws_open', { url: String(url), opts: opts ?? {} }),
+  ws_send: (id, text) => call('ws_send', { id: Number(id), text: String(text) }),
+  ws_recv: (id, ms) => call('ws_recv', { id: Number(id), timeout_ms: ms ?? null }),
+  ws_close: (id) => call('ws_close', { id: Number(id) }),
   };
 }
 
