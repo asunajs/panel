@@ -3117,6 +3117,17 @@ impl Inner {
                         self.tasks[i].hidden = true;
                     }
                 }
+                // 预算也跟着插件的声明走（和 register_cron 一个口径）：
+                // 只在建任务时用一次的话，插件把默认值调大了，老实例永远还是旧值 ——
+                // 「预设调大了但没生效」（2026-12-07 央视频 480000 → 600000 没动）。
+                // 用户手动覆盖过（override_budget）就不动它。
+                if let Some(i) = self.find(&plugin, &name) {
+                    self.tasks[i].suggest_budget_ms = budget_ms.clamp(1, max_budget_ms());
+                    self.tasks[i].budget_ms = budget_after_override(
+                        self.tasks[i].suggest_budget_ms,
+                        self.tasks[i].override_budget,
+                    );
+                }
                 // 注册时就能说「这条默认暂停」（见 Task.force_paused 的注释）。
                 if paused {
                     if let Some(i) = self.find(&plugin, &name) {
