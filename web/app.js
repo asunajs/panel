@@ -4338,22 +4338,31 @@ const CFG_GROUPS = [
 	{
 		title: "插件运行时",
 		note: "改了下一次运行生效（任务与界面请求都是新起的进程）",
-		fields: [{
-			path: "plugins.runtime",
-			label: "运行时",
-			kind: "select",
-			// 选项由 /api/runtime/probe 现填（见 renderRuntimeFields）：这里只标「该用下拉」，
-			// 值域是 llrt / node / bun / __custom__。
-			options: [],
-			placeholder: "llrt",
-			help: "llrt = 编在二进制里（默认，机器上不用装东西）；node / bun = 用机器上的，冷启动更快（node 实测 50–80ms，llrt 230–320ms）。最低版本 node 20.6 / bun 1.1，低了不拦、只标注。其它名字按 node 语法跑，不兼容的后果自负。"
-		}, {
-			path: "plugins.runtime_bin",
-			label: "运行时路径",
-			kind: "path",
-			placeholder: "留空 = 自动找",
-			help: "这一个是**当前运行时**的路径（选别的运行时不用改它）。留空按 PATH → /opt/homebrew/bin → /usr/local/bin → ~/.volta/bin → ~/.bun/bin 找；面板由 launchd / systemd 拉起时 PATH 很小，找不到就点「选择…」挑。"
-		}]
+		fields: [
+			{
+				path: "plugins.runtime",
+				label: "运行时",
+				kind: "select",
+				// 选项由 /api/runtime/probe 现填（见 renderRuntimeFields）：这里只标「该用下拉」，
+				// 值域是 llrt / node / bun / __custom__。
+				options: [],
+				placeholder: "llrt",
+				help: "llrt = 面板管理的外置运行时（panel-js，没装时设置里可以下载，或首次启动自动装）；node / bun = 用机器上的。最低版本 node 20.6 / bun 1.1，低了不拦、只标注。其它名字按 node 语法跑，不兼容的后果自负。"
+			},
+			{
+				path: "plugins.runtime_bin",
+				label: "运行时路径",
+				kind: "path",
+				placeholder: "留空 = 自动找",
+				help: "这一个是**当前运行时**的路径（选别的运行时不用改它）。留空按 PATH → /opt/homebrew/bin → /usr/local/bin → ~/.volta/bin → ~/.bun/bin 找；面板由 launchd / systemd 拉起时 PATH 很小，找不到就点「选择…」挑。"
+			},
+			{
+				path: "plugins.runtime_llrt",
+				label: "按插件指定",
+				kind: "plugin-list",
+				help: "勾上的插件强制用 llrt，没勾的跟随上面的全局运行时（默认 node）。同步 API（http_fetch / sqlite_*_sync）在 node 上已经桥好了，所以**一般不用勾**；留着是为了「某个插件在 node 上确实跑不起来」时的退路。"
+			}
+		]
 	},
 	{
 		title: "日志",
@@ -4541,6 +4550,34 @@ function currentRuntimeName() {
 /// 为什么需要：`plugins.runtime_bin` 在配置里是**一个**值（就是当前运行时的路径），
 /// 不记的话切运行时会把上一个运行时的路径当成新的用 —— 拿 node 去跑 bun（2026-12-05）。
 const RUNTIME_PATH_MEMO = Object.create(null);
+/// 填「按插件指定运行时」那张勾选表：名字来自 /api/state（已声明 + 磁盘上有文件的）。
+///
+/// 为什么用勾选而不是每个插件一个下拉：能表达的就两种（强制 llrt / 跟随全局），
+/// 而 runtime_for 的语义正好是「全局 + 强制 llrt 名单」，一一对应，不用另造配置形状。
+function renderPluginRuntimeList() {
+	const box = document.querySelector("[data-cfg-list=\"plugins.runtime_llrt\"]");
+	if (!box) return;
+	const obj = configObject();
+	const cur = obj && cfgGet(obj, "plugins.runtime_llrt");
+	const on = new Set(Array.isArray(cur) ? cur.map(String) : []);
+	const names = new Set();
+	for (const p of state.plugins || []) if (p && p.name) names.add(p.name);
+	for (const f of state.files || []) if (f && f.name) names.add(f.name);
+	clear(box);
+	if (!names.size) {
+		box.append(el("p", "cfg-help", "还没有插件"));
+		return;
+	}
+	for (const name of Array.from(names).sort()) {
+		const line = el("label", "cfg-check");
+		const cb = document.createElement("input");
+		cb.type = "checkbox";
+		cb.value = name;
+		cb.checked = on.has(name);
+		line.append(cb, el("span", "", name));
+		box.append(line);
+	}
+}
 function renderRuntimeFields() {
 	const selBox = document.querySelector("[data-runtime-select]");
 	const verdict = document.querySelector("[data-runtime-verdict]");
@@ -4975,6 +5012,13 @@ function renderConfigForm() {
 				inp.dataset.kind = f.kind;
 				wrap.append(inp, el("span", "cfg-unit", f.unit || ""));
 				row.append(wrap);
+			} else if (f.kind === "plugin-list") {
+				// 按插件覆盖运行时：勾选集合写回 `plugins.runtime_llrt`（数组）。
+				// 界面上一直看不见这个键，于是「为什么这个插件跑 llrt、那个跑 node」无从解释
+				// （2026-12-07 用户：一些是 llrt 一些是 node 怎么回事，平时没有配置）。
+				const wrap = el("div", "cfg-plugin-list");
+				wrap.dataset.cfgList = f.path;
+				row.append(wrap);
 			} else {
 				const inp = el("input", "input");
 				inp.type = "text";
@@ -4992,6 +5036,7 @@ function renderConfigForm() {
 	if (chip) chip.textContent = "热生效";
 	// 运行时的两个控件要等探测结果：先按「正在探测」画出来，结果回来再填（见 loadRuntimeProbe）。
 	renderRuntimeFields();
+	renderPluginRuntimeList();
 	loadRuntimeProbe().then(renderRuntimeFields);
 }
 /// 读表单 → 写进 config.json 的对象（不动别人的键）。
@@ -5010,6 +5055,11 @@ function collectConfigForm() {
 			} else if (f.kind === "int") {
 				const n = Number(node.value);
 				cfgSet(obj, f.path, Number.isFinite(n) && node.value !== "" ? Math.round(n) : undefined);
+			} else if (f.kind === "plugin-list") {
+				// 勾选列表 → 数组；一个都没勾就不写这个键（跟随全局）。
+				const box = document.querySelector("[data-cfg-list=\"" + f.path + "\"]");
+				const names = box ? Array.from(box.querySelectorAll("input[type=checkbox]")).filter((x) => x.checked).map((x) => x.value) : [];
+				cfgSet(obj, f.path, names.length ? names : undefined);
 			} else if (f.kind === "mb") {
 				const n = Number(node.value);
 				cfgSet(obj, f.path, Number.isFinite(n) && n > 0 ? Math.round(n * 1024 * 1024) : undefined);

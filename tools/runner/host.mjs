@@ -165,6 +165,11 @@ export function createHost() {
   // 所以先明确报错 —— 宁可插件作者看到这句话，也不要静默给出错误结果。
   // 同步 fetch：和 host.fetch 同一条出站（代理 / SSRF / 限额），只是阻塞等待。
   http_fetch: (url, opts) => syncCall('fetch', { url: String(url), opts: opts ?? {} }),
+  // 老插件 `import { log } from 'panel:host'`（cmcc 就是），别名到 info。
+  log: logFn('info'),
+  // 异步 sqlite：以前 node 侧只有 *_sync，用异步 API 的插件换到 node 会拿到 undefined。
+  sqlite_query: (sql, params) => call('sqlite', { op: 'query', sql: String(sql), params: params ?? null }),
+  sqlite_exec: (sql, params) => call('sqlite', { op: 'exec', sql: String(sql), params: params ?? null }),
   sqlite_query_sync: (sql, params) => syncCall('sqlite', { op: 'query', sql: String(sql), params: params ?? null }),
   sqlite_exec_sync: (sql, params) => syncCall('sqlite', { op: 'exec', sql: String(sql), params: params ?? null }),
 

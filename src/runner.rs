@@ -273,6 +273,10 @@ pub fn ensure_host_module(plugin_dir: &std::path::Path, runtime: &str) -> Result
         let core = crate::runner::core_host_path()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "host.mjs".to_string());
+        // 具名导出也要给：插件写 `import {{ http_fetch }} from './panel-host.mjs'` 是常态
+        // （cmcc 就这样）。`export *` 只转发核心自己的导出，实例上的 op 转发不出去 ——
+        // 于是那些插件在 node 上拿到 undefined（2026-12-07：要让所有插件都能跑 node）。
+        let list = crate::hostops::OP_NAMES.join(", ");
         format!(
             "// 由面板生成 —— 不要手改（每次声明/派发都会按运行时覆写）。\n\
              //\n\
@@ -281,7 +285,10 @@ pub fn ensure_host_module(plugin_dir: &std::path::Path, runtime: &str) -> Result
              // （一个进程一份；为什么分两半见 tools/runner/host.mjs 与 src/runner.rs）。\n\
              import {{ createHost }} from {core:?};\n\
              export * from {core:?};\n\
-             export default createHost();\n"
+             const host = createHost();\n\
+             const {{ {list} }} = host;\n\
+             export default host;\n\
+             export {{ {list} }};\n"
         )
     };
     let stale = std::fs::read_to_string(&p).map(|s| s != body).unwrap_or(true);

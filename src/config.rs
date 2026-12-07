@@ -544,7 +544,21 @@ pub fn max_concurrent() -> usize {
 /// 而且换运行时是行为变更，必须由用户显式开（`plugins.runtime = "node"`），
 /// 不能因为升级就悄悄换掉。
 pub fn plugin_runtime() -> String {
-    std::env::var("PANEL_PLUGIN_RUNTIME").unwrap_or_else(|_| "llrt".to_string())
+    if let Ok(v) = std::env::var("PANEL_PLUGIN_RUNTIME") {
+        let v = v.trim();
+        if !v.is_empty() {
+            return v.to_ascii_lowercase();
+        }
+    }
+    // 没配就用「这台机器上真有的那个」：node 优先。
+    // 为什么是 node 而不是 llrt：插件的 CLI、单元测试、作者的开发环境都是 node，
+    // 所有插件本来就该在 node 上跑得起来（同步 API 也已经桥好了）；llrt 是面板管理的
+    // 外置运行时，留给「机器上压根没有 node」的场合（首次启动会自动下载）。
+    if runtime_bin(&serde_json::Value::Null, "node") != "node" {
+        "node".to_string()
+    } else {
+        "llrt".to_string()
+    }
 }
 
 /// 外置的 llrt 运行时在哪：`<data>/runtime/llrt`（存在才算装了）。
