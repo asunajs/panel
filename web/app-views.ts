@@ -534,7 +534,7 @@ function renderPlugins() {
     const meta = el('div', 'plugin-meta');
     meta.append(el('span', '', mine.length + ' 个任务'));
     meta.append(el('span', '', '·'));
-    // 运行时：一条任务一个进程之后，同一份插件代码可能跑在 llrt / node / bun 上，
+    // 运行时：同一份插件代码可能跑在 node / bun 上，
     // 卡片上得能一眼看出来（2026-12-06 用户：我无法知道用的是啥环境）。
     if (p.runtime) {
       const rt = el('span', 'plugin-runtime', '运行时 ' + p.runtime);

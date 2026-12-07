@@ -6027,12 +6027,16 @@ fn runtime_targets_include_config_value_once() {
     let got: Vec<String> = runtime_targets(&cfg).into_iter().map(|(_, b)| b).collect();
     let n = got.iter().filter(|b| *b == "node").count();
     assert_eq!(n, 1, "PATH 里的 node 与显式填的 node 列了两行：{got:?}");
-    assert!(got.first().map(|b| b.contains("panel")).unwrap_or(false), "llrt 应该排第一：{got:?}");
+    // llrt 已于 2026-12-07 下线，候选只剩 node / bun：node 排第一。
+    assert!(
+        got.first().map(|b| b.ends_with("node")).unwrap_or(false),
+        "node 应该排第一：{got:?}"
+    );
     // 显式 runtime_bin 只归**当前配置的那个运行时**；其它候选（bun）按名字单独解析，
     // 该列出来就列出来 —— 用户要在下拉里看到「本机装了 bun」这件事。
     // （2026-12-05：一开始把 runtime_bin 套给了所有候选，bun 拿到 node 的路径被去重，
     //  下拉里只剩 llrt/node。）
-    assert!(got.len() >= 3, "llrt + node + bun 都该列出：{got:?}");
+    assert!(got.len() >= 2, "node + bun 都该列出：{got:?}");
     assert!(
         got.iter().any(|b| b.ends_with("bun") || b == "bun"),
         "bun 要单独列出来（按名字找）：{got:?}"

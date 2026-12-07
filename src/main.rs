@@ -315,48 +315,6 @@ async fn main() -> Result<(), String> {
             for name in panel_lib::db::plugin_suspended_names(&db).await {
                 let _ = sched.set_suspended(&name, true).await;
             }
-            // 首次安装：这台机器上可能既没有 node 也没有 bun，而面板本体不带引擎 ——
-            // 那就自己把 llrt 运行时拉下来，别让「插件一个都跑不起来」成为第一印象。
-            if !panel_lib::runtime_install::any_runtime_available() {
-                log.emit(
-                    "panel",
-                    None,
-                    Level::Warn,
-                    "没有可用的插件运行时（node / bun / llrt 都没找到），正在自动下载 llrt 运行时…".to_string(),
-                );
-                let data_dir = panel_lib::resolve_dir("PANEL_DATA_DIR", "data");
-                let got = tokio::time::timeout(
-                    std::time::Duration::from_secs(180),
-                    panel_lib::runtime_install::install(&data_dir, None),
-                )
-                .await;
-                match got {
-                    Ok(Ok(v)) => log.emit(
-                        "panel",
-                        None,
-                        Level::Info,
-                        format!(
-                            "llrt 运行时已装好：{}（{} 字节）",
-                            v.get("path").and_then(|x| x.as_str()).unwrap_or("-"),
-                            v.get("bytes").and_then(|x| x.as_u64()).unwrap_or(0)
-                        ),
-                    ),
-                    Ok(Err(e)) => log.emit(
-                        "panel",
-                        None,
-                        Level::Error,
-                        format!(
-                            "自动安装 llrt 失败：{e}\\n  插件暂时跑不起来：到「设置 → 插件运行时」点下载，或装一个 node/bun"
-                        ),
-                    ),
-                    Err(_) => log.emit(
-                        "panel",
-                        None,
-                        Level::Error,
-                        "自动安装 llrt 超时（3 分钟没下完）：到「设置 → 插件运行时」重试".to_string(),
-                    ),
-                }
-            }
             load_all(&plugins_dir_for_load, &sched, &log, &db, &errs, &cfg, &ui_version).await;
         })
     };

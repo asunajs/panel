@@ -946,10 +946,10 @@ const CFG_GROUPS: { title: string; note?: string; fields: Record<string, any>[] 
         label: '运行时',
         kind: 'select',
         // 选项由 /api/runtime/probe 现填（见 renderRuntimeFields）：这里只标「该用下拉」，
-        // 值域是 llrt / node / bun / __custom__。
+        // 值域是 node / bun / __custom__。
         options: [],
-        placeholder: 'llrt',
-        help: 'llrt = 面板管理的外置运行时（panel-js，没装时设置里可以下载，或首次启动自动装）；node / bun = 用机器上的。最低版本 node 20.6 / bun 1.1，低了不拦、只标注。其它名字按 node 语法跑，不兼容的后果自负。',
+        placeholder: 'node',
+        help: 'node / bun = 用机器上装的那个；面板不再自带引擎（llrt 已于 2026-12-07 下线）。最低版本 node 20.6 / bun 1.1，低了不拦、只标注。其它名字按 node 语法跑，不兼容的后果自负。',
       },
       {
         path: 'plugins.runtime_bin',
@@ -957,12 +957,6 @@ const CFG_GROUPS: { title: string; note?: string; fields: Record<string, any>[] 
         kind: 'path',
         placeholder: '留空 = 自动找',
         help: '这一个是**当前运行时**的路径（选别的运行时不用改它）。留空按 PATH → /opt/homebrew/bin → /usr/local/bin → ~/.volta/bin → ~/.bun/bin 找；面板由 launchd / systemd 拉起时 PATH 很小，找不到就点「选择…」挑。',
-      },
-      {
-        path: 'plugins.runtime_llrt',
-        label: '按插件指定',
-        kind: 'plugin-list',
-        help: '勾上的插件强制用 llrt，没勾的跟随上面的全局运行时（默认 node）。同步 API（http_fetch / sqlite_*_sync）在 node 上已经桥好了，所以**一般不用勾**；留着是为了「某个插件在 node 上确实跑不起来」时的退路。',
       },
     ],
   },
@@ -1061,7 +1055,7 @@ function configObject() {
 //
 // 「运行时」下拉的选项与「运行时路径」下面那行结论都来自 GET /api/runtime/probe：
 // 面板按**真实查找顺序**把每个候选跑一遍 `<bin> --version`（服务端缓存 30 秒），界面不做版本判断 ——
-// 门槛（llrt 是「同主次版本」这种特例）、是否满足、给人看的那句话都由面板算好（min / ok / note），
+// 门槛、是否满足、给人看的那句话都由面板算好（min / ok / note），
 // 两边各写一套比较迟早对不上。
 //
 // 探测回来之前：下拉只有「自定义…」，版本行写「正在探测…」（不编假结论）。
@@ -1071,7 +1065,7 @@ let RUNTIME_PROBE: RuntimeProbe = { data: null, loading: false, error: '' };
 /// 「运行时」下拉选「自定义…」时表单里的标记（只是界面状态，不写进 config.json）。
 const RUNTIME_CUSTOM = '__custom__';
 /// 候选里不含自定义写法时，服务端返回的空列表要让用户至少看到这几项。
-const RUNTIME_FALLBACK = ['llrt', 'node', 'bun'];
+const RUNTIME_FALLBACK = ['node', 'bun'];
 
 /// 拉一次探测结果。设置页渲染前调 —— 30 秒缓存，连拉几次也只起一轮子进程。
 async function loadRuntimeProbe() {
@@ -1101,7 +1095,7 @@ function runtimeVerdictLine(rt: Record<string, any> | null, bin: string) {
   }
   if (!rt.found) return { text: '未找到 · ' + (rt.bin || rt.name) + (rt.note ? '（' + rt.note + '）' : ''), cls: 'warn' };
   const head = rt.name + ' ' + (rt.version ? 'v' + rt.version : '（版本未知）');
-  // 门槛由后端算（含 llrt 跟面板同主次版本那条），界面只负责排版。
+  // 门槛由后端算，界面只负责排版。
   const min = shortVer(rt.min);
   if (rt.ok) return { text: head + ' ✓ 满足' + (min ? ' ≥ ' + min : ''), cls: 'ok' };
   if (min) return { text: head + ' ⚠ 需要 ≥ ' + min, cls: 'warn' };
@@ -1121,14 +1115,14 @@ function runtimeByBin(bin: string): Record<string, any> | null {
   return list.find((r: any) => r.bin === v || norm(r.bin) === norm(v)) || null;
 }
 
-/// 表单里当前选的是哪个运行时（读下拉的隐藏 input；读不到就退到 config.json / 默认 llrt）。
+/// 表单里当前选的是哪个运行时（读下拉的隐藏 input；读不到就退到 config.json / 默认 node）。
 function currentRuntimeName() {
   const node = document.querySelector<HTMLInputElement>('[data-cfg="plugins.runtime"]');
   const v = node && node.value;
   if (v && v !== RUNTIME_CUSTOM) return v;
   const obj = configObject();
   const cfg = obj && cfgGet(obj, 'plugins.runtime');
-  return typeof cfg === 'string' && cfg.trim() ? cfg.trim().toLowerCase() : 'llrt';
+  return typeof cfg === 'string' && cfg.trim() ? cfg.trim().toLowerCase() : 'node';
 }
 
 /// 重画「运行时」下拉 + 「运行时路径」下面的版本行。幂等：表单渲染 / 探测回来 / 路径改完都调它。
@@ -1136,34 +1130,6 @@ function currentRuntimeName() {
 /// 为什么需要：`plugins.runtime_bin` 在配置里是**一个**值（就是当前运行时的路径），
 /// 不记的话切运行时会把上一个运行时的路径当成新的用 —— 拿 node 去跑 bun（2026-12-05）。
 const RUNTIME_PATH_MEMO = Object.create(null);
-/// 填「按插件指定运行时」那张勾选表：名字来自 /api/state（已声明 + 磁盘上有文件的）。
-///
-/// 为什么用勾选而不是每个插件一个下拉：能表达的就两种（强制 llrt / 跟随全局），
-/// 而 runtime_for 的语义正好是「全局 + 强制 llrt 名单」，一一对应，不用另造配置形状。
-function renderPluginRuntimeList() {
-  const box = document.querySelector<HTMLElement>('[data-cfg-list="plugins.runtime_llrt"]');
-  if (!box) return;
-  const obj = configObject();
-  const cur = obj && cfgGet(obj, 'plugins.runtime_llrt');
-  const on = new Set(Array.isArray(cur) ? cur.map(String) : []);
-  const names = new Set<string>();
-  for (const p of state.plugins || []) if (p && p.name) names.add(p.name);
-  for (const f of state.files || []) if (f && f.name) names.add(f.name);
-  clear(box);
-  if (!names.size) {
-    box.append(el('p', 'cfg-help', '还没有插件'));
-    return;
-  }
-  for (const name of Array.from(names).sort()) {
-    const line = el('label', 'cfg-check');
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.value = name;
-    cb.checked = on.has(name);
-    line.append(cb, el('span', '', name));
-    box.append(line);
-  }
-}
 function renderRuntimeFields() {
   const selBox = document.querySelector<HTMLElement>('[data-runtime-select]');
   const verdict = document.querySelector<HTMLElement>('[data-runtime-verdict]');
@@ -1178,25 +1144,19 @@ function renderRuntimeFields() {
     const rawCur =
       (rpPick && rpPick.value && rpPick.value.trim()) ||
       (typeof cfgVal === 'string' && cfgVal.trim()) ||
-      'llrt';
+      'node';
     let cur = String(rawCur).toLowerCase();
     const customPath = (pathInput && pathInput.value.trim()) || (RUNTIME_PROBE.data && RUNTIME_PROBE.data.configured_bin) || '';
     // 配置里写了候选之外的名字（例如 deno）：当自定义显示，别把用户写的东西吃掉。
     if (!RUNTIME_FALLBACK.includes(cur)) cur = RUNTIME_CUSTOM;
     const opts = list.map((r: any) => {
-      // llrt 是**面板内置**的引擎：名字别只写 llrt（跟 exe 名对不上，看着像要单独装个东西），
-      // 第二行也不给 exe 路径（就是面板自己），说「随面板」更清楚（2026-12-05 用户反馈）。
-      // llrt 不是一个特殊运行时（它就是外部运行时之一），只是**现在**还没有 panel-js 产物，
-      // 面板暂时自带一份兜底 —— 那时第二行写「面板自带（过渡）」，装了外置的写它的路径。
-      const isLlrt = r.name === 'llrt';
-      const external = isLlrt && r.note && r.note.indexOf('外置') >= 0;
       return {
         value: r.name,
         label: r.name,
         detail: r.found ? 'v' + (r.version || '?') : '未找到',
-        sub: isLlrt
-          ? (external ? (r.bin || '') : '面板自带（过渡）')
-          : (r.bin && r.bin !== r.name ? r.bin : ''),
+        // 第二行给真实路径：面板由 launchd/systemd 拉起时 PATH 很小，
+        // 「它到底找的是哪个 node」是排查第一步。
+        sub: r.bin && r.bin !== r.name ? r.bin : '',
         // 未找到的置灰：选了也跑不起来。仍然列出来，是为了让用户看见「面板找过它、没找到」。
         disabled: !r.found,
       };
@@ -1211,8 +1171,8 @@ function renderRuntimeFields() {
       });
     }
     if (!opts.length) {
-      // 探测没回来时至少留一个 llrt，否则下拉是空的、点开什么都没有
-      opts.push({ value: 'llrt', label: 'llrt', detail: RUNTIME_PROBE.loading ? '探测中…' : (RUNTIME_PROBE.error || '') });
+      // 探测没回来时至少留一个 node，否则下拉是空的、点开什么都没有
+      opts.push({ value: 'node', label: 'node', detail: RUNTIME_PROBE.loading ? '探测中…' : (RUNTIME_PROBE.error || '') });
     }
     opts.push({ value: RUNTIME_CUSTOM, label: '自定义…', detail: cur === RUNTIME_CUSTOM ? '' : '', sub: cur === RUNTIME_CUSTOM ? customPath : '' });
     // 下拉没有 <input>：用渲染时插进来的隐藏 input 存值，collectConfigForm 照常按 data-cfg 读。
@@ -1230,8 +1190,7 @@ function renderRuntimeFields() {
           ? RUNTIME_PATH_MEMO[v]
           : ((list.find((r: any) => r.name === v) || {}).bin || '');
         pathInput.value = v === RUNTIME_CUSTOM ? '' : want;
-        pathInput.disabled = v === 'llrt';
-        pathInput.placeholder = v === 'llrt' ? '内置，不用填' : '留空 = 自动找';
+        pathInput.placeholder = '留空 = 自动找';
       }
       // 选「自定义…」时把光标送到路径框：下一步就是挑/填路径
       if (v === RUNTIME_CUSTOM && pathInput) pathInput.focus();
@@ -1239,41 +1198,11 @@ function renderRuntimeFields() {
     });
   }
   if (pathInput) {
-    // llrt 是面板自己的引擎：没有「路径」这回事（runtime_bin 对它不生效）。
     const curName = currentRuntimeName();
-    // llrt 也有路径（外置那份），只是用户不该改它 —— 它由「下载运行时」那条路决定。
-    pathInput.disabled = curName === 'llrt';
     pathInput.placeholder = '留空 = 自动找';
-    if (curName !== 'llrt' && pathInput.value.trim()) RUNTIME_PATH_MEMO[curName] = pathInput.value.trim();
+    if (pathInput.value.trim()) RUNTIME_PATH_MEMO[curName] = pathInput.value.trim();
   }
 
-  // 「下载运行时」：llrt 是**外置产物**，没装的时候这里给一条路（不用命令行拷文件）。
-  // 只在当前选 llrt、且探测说「没有外置那份」时出现。
-  const oldBtn = document.querySelector('[data-runtime-install]');
-  if (oldBtn) oldBtn.remove();
-  const list2 = (RUNTIME_PROBE.data && (RUNTIME_PROBE.data as any).runtimes) || [];
-  const llrtInfo = list2.find((x: any) => x.name === 'llrt');
-  const needInstall = !!llrtInfo && !String(llrtInfo.note || '').includes('外置');
-  if (verdict && pathInput && currentRuntimeName() === 'llrt' && needInstall) {
-    const btn = el('button', 'btn btn-sm', '下载 llrt 运行时');
-    btn.type = 'button';
-    btn.dataset.runtimeInstall = '1';
-    btn.addEventListener('click', async () => {
-      btn.disabled = true;
-      btn.textContent = '下载中…';
-      try {
-        await api('/api/runtime/install', { method: 'POST', body: {} });
-        notify('llrt 运行时已装好');
-        await loadRuntimeProbe();
-        renderRuntimeFields();
-      } catch (e) {
-        notify(e instanceof Unauthorized ? '需要令牌' : ((e as Error).message || '下载失败'), 'warn');
-        btn.disabled = false;
-        btn.textContent = '下载 llrt 运行时';
-      }
-    });
-    verdict.after(btn);
-  }
   if (verdict) {
     const bin = pathInput ? pathInput.value.trim() : '';
     const line = runtimeVerdictLine(runtimeByBin(bin), bin);
@@ -1594,13 +1523,6 @@ function renderConfigForm() {
         inp.dataset.kind = f.kind;
         wrap.append(inp, el('span', 'cfg-unit', f.unit || ''));
         row.append(wrap);
-      } else if (f.kind === 'plugin-list') {
-        // 按插件覆盖运行时：勾选集合写回 `plugins.runtime_llrt`（数组）。
-        // 界面上一直看不见这个键，于是「为什么这个插件跑 llrt、那个跑 node」无从解释
-        // （2026-12-07 用户：一些是 llrt 一些是 node 怎么回事，平时没有配置）。
-        const wrap = el('div', 'cfg-plugin-list');
-        wrap.dataset.cfgList = f.path;
-        row.append(wrap);
       } else {
         const inp = el('input', 'input');
         inp.type = 'text';
@@ -1618,7 +1540,6 @@ function renderConfigForm() {
   if (chip) chip.textContent = '热生效';
   // 运行时的两个控件要等探测结果：先按「正在探测」画出来，结果回来再填（见 loadRuntimeProbe）。
   renderRuntimeFields();
-  renderPluginRuntimeList();
   loadRuntimeProbe().then(renderRuntimeFields);
 }
 
@@ -1638,15 +1559,6 @@ function collectConfigForm() {
       } else if (f.kind === 'int') {
         const n = Number(node.value);
         cfgSet(obj, f.path, Number.isFinite(n) && node.value !== '' ? Math.round(n) : undefined);
-      } else if (f.kind === 'plugin-list') {
-        // 勾选列表 → 数组；一个都没勾就不写这个键（跟随全局）。
-        const box = document.querySelector<HTMLElement>('[data-cfg-list="' + f.path + '"]');
-        const names = box
-          ? Array.from(box.querySelectorAll<HTMLInputElement>('input[type=checkbox]'))
-              .filter((x) => x.checked)
-              .map((x) => x.value)
-          : [];
-        cfgSet(obj, f.path, names.length ? names : undefined);
       } else if (f.kind === 'mb') {
         const n = Number(node.value);
         cfgSet(obj, f.path, Number.isFinite(n) && n > 0 ? Math.round(n * 1024 * 1024) : undefined);

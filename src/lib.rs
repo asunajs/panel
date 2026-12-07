@@ -30,6 +30,7 @@ pub mod gh;
 #[cfg(feature = "llrt")]
 pub mod hostapi;
 pub mod hostops;
+pub mod httpc;
 pub mod install;
 pub mod instance;
 pub mod log;
@@ -50,7 +51,6 @@ pub mod ratelimit;
 pub mod retention;
 pub mod invocation;
 pub mod runner;
-pub mod runtime_install;
 pub mod registration;
 pub mod runs;
 pub mod panelversion;

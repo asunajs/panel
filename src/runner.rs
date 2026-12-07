@@ -119,10 +119,15 @@ pub async fn fetch(
     h: HeaderMap,
     JsonBody(body): JsonBody<Value>,
 ) -> Result<Response, ApiError> {
-    let _ctx = ctx_of(&st, &h)?;
+    let ctx = ctx_of(&st, &h)?;
     let url = body.get("url").and_then(Value::as_str).unwrap_or("").to_string();
     let opts = body.get("opts").cloned().unwrap_or(Value::Null);
-    let out = crate::outbound::fetch_json(url, &opts, None)
+    // 界面请求（run_id < 0）放行回环：插件的 WebUI 会去打**面板自己**的 /plugins/<name>/...，
+    // 那是它自己的页面资源，不是可控出站。任务（run_id > 0）照旧过 SSRF 门。
+    // llrt 侧一直这么做（install_global_fetch 的 allow_loopback），node 侧漏了 ——
+    // 于是同样的插件在 node 上「创建失败：出站目标被 SSRF 防护拒绝：127.0.0.1」。
+    let allow_loopback = ctx.run_id < 0 || crate::ssrf::allow_private_outbound_targets();
+    let out = crate::outbound::fetch_json_with(url, &opts, None, allow_loopback)
         .await
         .map_err(ApiError::bad_gateway)?;
     Ok(ok(out))

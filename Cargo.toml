@@ -45,10 +45,6 @@ llrt_core = {  optional = true, path = "vendor/llrt/llrt_core", default-features
 # 同一个 path 依赖，和 llrt_core 内部用的是同一份。
 llrt_timers = {  optional = true, path = "vendor/llrt/modules/llrt_timers" }
 
-# HTTP 客户端（hyper + rustls）**不随引擎走**：面板的出站、通知渠道都用它，
-# 而它本身不含 JS 运行时（llrt_core 里只是 re-export）。这样「不带引擎的 panel」
-# 仍有一份和插件侧一致的 TLS/连接池配置，不用另写一套（2026-12-05）。
-llrt_http = { path = "vendor/llrt/modules/llrt_http", default-features = false, features = ["tls-ring", "webpki-roots"] }
 
 rquickjs = {  optional = true, version = "0.14", default-features = false, features = [
   "futures",
@@ -84,6 +80,11 @@ chrono-tz = "0.10"
 http = "1"
 bytes = "1"
 http-body-util = "0.1"
+# 出站与通知渠道的 HTTP 客户端（面板自己的，不再借 llrt 那份）。
+hyper = { version = "1", features = ["client"], default-features = false }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"], default-features = false }
+hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "http1", "webpki-roots"] }
+
 # cron.rs 的抖动随机源。0.2 已在树里（ring → getrandom），不增加编译单元。
 getrandom = "0.2"
 # auth.rs 的 PBKDF2 / SHA256 / 系统随机源。ring 0.17 已在树里

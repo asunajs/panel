@@ -1599,10 +1599,7 @@ fn priority_word(level: &str) -> &'static str {
 /// 真正发出去。超时 5s（和原来的 webhook 一致），非 2xx 算失败。
 async fn post_http(req: &HttpReq) -> Result<(), String> {
     use http_body_util::{BodyExt, Full};
-    let client = llrt_http::HTTP_CLIENT
-        .as_ref()
-        .map_err(|e| format!("HTTP 客户端不可用: {e}"))?
-        .clone();
+    let client = crate::httpc::client()?.clone();
     // GET：把 body 拼进 query（自定义渠道用；老 API 只认 query）
     let (method, uri) = if req.method.eq_ignore_ascii_case("GET") {
         if req.body.trim().is_empty() {

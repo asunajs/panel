@@ -599,35 +599,23 @@ pub fn runtime_bin_byname(runtime: &str) -> String {
     }
     name.to_string()
 }
-/// 某个插件用哪个运行时：`plugins.runtime`（默认 llrt，显式写 node 才走 node runner）
-/// 与 `plugins.runtime_llrt`（强制走 llrt 的插件名单）。
+/// 某个插件用哪个运行时：`plugins.runtime`（默认取 plugin_runtime()）。
 ///
-/// 为什么要有例外名单：同步 API（`http_fetch` / `sqlite_*_sync`）在 Node 里还没做桥，
-/// 用它们的插件（cmcc / mgmusic）必须留在 llrt —— 这不是「兼容垫片」，
-/// 是**能力差异**，得能逐个插件表达。
+/// 只有 node 与 bun 两种，其它名字一律当 node（插件就是 ESM，node 语法）。
+/// llrt 在 2026-12-07 下线，`plugins.runtime_llrt` 那份「强制某几个插件走 llrt」的
+/// 名单随之作废 —— 同步 API 在 node 上已经桥好了，不再需要按插件区分能力。
 pub fn runtime_for(plugin: &str, cfg: &serde_json::Value) -> String {
-    let list = cfg
-        .get("plugins")
-        .and_then(|p| p.get("runtime_llrt"))
-        .and_then(serde_json::Value::as_array);
-    if let Some(items) = list {
-        if items.iter().any(|x| x.as_str() == Some(plugin)) {
-            return "llrt".to_string();
-        }
-    }
+    let _ = plugin;
     let want = cfg
         .get("plugins")
         .and_then(|p| p.get("runtime"))
         .and_then(serde_json::Value::as_str)
         .map(|v| v.trim().to_ascii_lowercase())
         .unwrap_or_else(|| plugin_runtime().to_ascii_lowercase());
-    match want.as_str() {
-        // bun 先明确拒掉：它的模块解析钩子（module.register / Bun.plugin）拦不住
-        // \`panel:host\` 这种带冒号的说明符，插件根本加载不起来（实测 1.3.13）。
-        // 与其让它以「Cannot find package 'panel:host'」失败，不如这里说清楚。
-        "bun" => "bun".to_string(),
-        "node" => "node".to_string(),
-        _ => "llrt".to_string(),
+    if want == "bun" {
+        "bun".to_string()
+    } else {
+        "node".to_string()
     }
 }
 
@@ -699,8 +687,11 @@ fn which_path(name: &str) -> Option<std::path::PathBuf> {
 
 /// llrt 运行时的「名字」：它不是机器上的命令，是面板自己的二进制（__declare / 跑脚本）。
 pub const RUNTIME_LLRT: &str = "llrt";
-/// 候选运行时的展示顺序。bun 也列出来：虽然现在被拒，但让用户看见「面板暂不支持」比隐藏起来好。
-pub const RUNTIME_CANDIDATES: [&str; 3] = [RUNTIME_LLRT, "node", "bun"];
+/// 候选运行时的展示顺序。
+///
+/// llrt 不在里面：2026-12-07 起它**不再作为运行时**（引擎代码还留在仓库里，
+/// 但面板不再把插件跑在它上面 —— 插件一律 node / bun）。
+pub const RUNTIME_CANDIDATES: [&str; 2] = ["node", "bun"];
 
 /// 解析某个运行时真正要跑的可执行文件。
 ///

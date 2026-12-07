@@ -1644,6 +1644,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -3698,8 +3699,10 @@ dependencies = [
  "hkdf 0.12.4",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
  "llrt_core",
- "llrt_http",
  "llrt_timers",
  "native-tls",
  "nix",

@@ -64,7 +64,7 @@ interface PluginRow {
   tasks: number;
   has_web: boolean;
   nav: { title: string; order: number } | null;
-  /** 这个插件用哪个运行时（llrt / node / bun / 自定义名）。 */
+  /** 这个插件用哪个运行时（node / bun / 自定义名）。 */
   runtime?: string;
   /** 清单里的标题（列表接口合并过，卡片优先用它）。 */
   title?: string;
@@ -99,7 +99,7 @@ interface RunRow {
   ended_at: number | null;
   status: string;
   error: string | null;
-  /** 这次跑在哪个运行时（llrt / node / bun）。 */
+  /** 这次跑在哪个运行时（node / bun）。 */
   runtime?: string;
 }
 

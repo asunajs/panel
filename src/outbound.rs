@@ -234,10 +234,7 @@ pub async fn fetch_json_with(
         })
         .unwrap_or_default();
 
-    let client = llrt_http::HTTP_CLIENT
-        .as_ref()
-        .map_err(|e| format!("HTTP 客户端不可用: {e}"))?
-        .clone();
+    let client = crate::httpc::client()?.clone();
 
     let cancelled = |inv: &Option<Arc<Invocation>>| inv.as_ref().map(|i| i.is_stopped()).unwrap_or(false);
 
