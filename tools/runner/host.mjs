@@ -238,19 +238,13 @@ export function installFetch() {
 /// runner 脚本的入口：把「一个进程一份」的东西建好并挂到全局，返回 host 实例。
 ///
 /// 这里**必须最先执行**（import 它 + `await load()`，在 import 插件入口之前）：
-/// 同步桥要先用起来（插件顶层就可能 sqlite_exec_sync），`nativeFetch` 要先抓住原生那个。
+/// `nativeFetch` 要先抓住原生那个，插件里再装面板的 fetch 才不会递归。
+///
+/// 同步桥已经不在了：插件一律 async（await host.fetch / sqlite_query / ws_*），
+/// 没有「阻塞等结果」这回事，也就不需要 worker + Atomics。
 export async function load() {
   const host = createHost();
   globalThis.__panelHost = host;
-  if (getSyncBridge() === null) {
-    const { createSyncBridge } = await import('./sync-bridge.mjs');
-    initSyncBridge(
-      createSyncBridge({
-        base: BASE,
-        token: TOKEN,
-      }),
-    );
-  }
   installFetch();
   return host;
 }
