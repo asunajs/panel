@@ -49,7 +49,13 @@ export function createSyncBridge({ base, token, timeoutMs = 60_000 }) {
         } catch {}
         throw new Error(why);
       }
-      return JSON.parse(text);
+      // 和 host.mjs 的异步 call() 一个口径：面板回的是 {ok,value}，插件要的是 value。
+      // 不解包的话，插件拿到 {ok:true,value:{body:…}} 而 llrt 那边是 {body:…} ——
+      // 同一份插件代码在两个运行时下形状不同（2026-12-07 mgmusic「响应形状异常」）。
+      const v = JSON.parse(text);
+      return v && typeof v === 'object' && Object.prototype.hasOwnProperty.call(v, 'value')
+        ? v.value
+        : v;
     },
     close() {
       void worker.terminate();
