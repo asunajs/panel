@@ -24,7 +24,11 @@ globalThis.__declared = {};
 const plugin = process.argv[2];
 const pluginsDir = process.env.PANEL_PLUGINS_DIR || 'plugins';
 
+/// 入口文件：面板算好就按它来（一包多插件 / 属地目录这些形状，规则在面板的 pluginfs 里），
+/// 没给才按老规矩在自己目录里找 —— 脚本不要重新发明查找规则，两边必然对不上。
 function entryOf(name) {
+  const told = process.env.PANEL_PLUGIN_ENTRY || '';
+  if (told && fs.existsSync(told)) return told;
   const dir = path.join(pluginsDir, name);
   for (const cand of [path.join(dir, 'index.js'), path.join(dir, name + '.js'), path.join(pluginsDir, name + '.js')]) {
     if (fs.existsSync(cand)) return cand;

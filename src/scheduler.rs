@@ -3592,6 +3592,14 @@ impl Inner {
         // 两者都走 runtime_path，下面按运行时分支拼命令。
         let _panel_exe = std::env::current_exe().ok();
         let evt_text = evt.to_string();
+        // 入口路径先算好：闭包里拿不到 self，而 node 侧的查找规则在 pluginfs 里
+        // （一包多插件：mcloud/mcloud-daily.js 这种老形态脚本自己猜不出来）。
+        let entry_env = self
+            .plugins_dir
+            .as_ref()
+            .and_then(|d| crate::pluginfs::entry(d, &child.plugin))
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         let tok_env = token.clone().unwrap_or_default();
         tokio::spawn(async move {
             // 两个运行时的命令形状不同，但契约一样：argv + env + 退出码。
@@ -3603,6 +3611,8 @@ impl Inner {
                         .arg(&child.handler)
                         .arg(run_id.to_string())
                         .arg(&evt_text)
+                        // 入口由面板算好（一包多插件的查找规则在 pluginfs 里）
+                        .env("PANEL_PLUGIN_ENTRY", &entry_env)
                         .env("PANEL_RUN_TOKEN", &tok_env)
                         .env("PANEL_RUN_ID", run_id.to_string())
                         .env("PANEL_PLUGIN", &child.plugin)

@@ -362,6 +362,13 @@ pub async fn declare(
         c.arg(dir.join("declare.mjs")).arg(plugin);
         c
     };
+    // 入口路径由面板算好交给 runner：一包多插件（`mcloud/mcloud-daily.js`）与老形态
+    // （`<name>/index.js`）的查找规则在 pluginfs 里，脚本自己再猜一套必然对不上。
+    if runtime != "llrt" {
+        if let Some(entry) = crate::pluginfs::entry(plugins_dir, plugin) {
+            cmd.env("PANEL_PLUGIN_ENTRY", entry);
+        }
+    }
     cmd.env("PANEL_DATA_DIR", data_dir)
         .env("PANEL_PLUGINS_DIR", plugins_dir)
         .env("PANEL_DECLARE", "1")

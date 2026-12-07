@@ -26,6 +26,10 @@ globalThis.__handlers = Object.create(null);
 // 插件目录：面板传下来（PANEL_PLUGINS_DIR + 插件名）。
 const pluginsDir = process.env.PANEL_PLUGINS_DIR || 'plugins';
 const entry = (() => {
+  // 面板算好入口就按它来（一包多插件 / 属地目录这些形状的规则在面板的 pluginfs 里），
+  // 没给才按老规矩在自己目录里找。
+  const told = process.env.PANEL_PLUGIN_ENTRY || '';
+  if (told && fs.existsSync(told)) return told;
   const dir = path.join(pluginsDir, plugin);
   for (const cand of [path.join(dir, 'index.js'), path.join(dir, plugin + '.js'), path.join(pluginsDir, plugin + '.js')]) {
     if (fs.existsSync(cand)) return cand;
