@@ -297,6 +297,9 @@ async fn run(
     };
     let current = crate::panelversion::current().to_string();
     let mut changed = 0usize;
+    // 同一个 root 只备份一次：单文件插件的 module_root 就是 `<plugins>/`，
+    // 不记一下的话 mcloud 的 4 个单文件插件会把整个 plugins 目录备份 4 遍（演练现场）。
+    let mut backed: std::collections::HashMap<PathBuf, PathBuf> = std::collections::HashMap::new();
     for name in installed {
         let Some(root) = crate::pluginfs::module_root(plugins_dir, &name) else {
             continue;
@@ -370,16 +373,21 @@ async fn run(
             );
             continue;
         }
-        let bak = if root.is_dir() {
+        let bak = if !root.is_dir() {
+            None
+        } else if let Some(b) = backed.get(&root) {
+            Some(b.clone()) // 这一轮已经备份过这个 root
+        } else {
             match backup(&root) {
-                Ok(b) => Some(b),
+                Ok(b) => {
+                    backed.insert(root.clone(), b.clone());
+                    Some(b)
+                }
                 Err(e) => {
                     log.emit("panel", None, Level::Warn, format!("{e} —— 不动这个插件"));
                     continue;
                 }
             }
-        } else {
-            None
         };
         // 落盘要按**下载地址**取名（`.zip` / `.js` / `.ts`）：`save_bytes` 只认这三种扩展名，
         // 拿条目的 id（`shop`）去装会被挡回来（2026-12-08 演练现场）。
