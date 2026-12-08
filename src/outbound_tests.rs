@@ -59,25 +59,6 @@ async fn default_path_stays_lossy_and_has_no_body_base64() {
     assert!(out.get("body_base64").is_none(), "没要 binary 就不该背上 33% 的 base64 体积");
 }
 
-#[tokio::test]
-async fn binary_true_on_the_native_tls_path_too() {
-    // native 路是另一份实现（平台 TLS）—— 同一契约两条路都要成立。
-    let url = serve_once(RAW).await;
-    let out = fetch_json_with(
-        url,
-        &json!({ "binary": true, "tls": "native" }),
-        None,
-        true,
-    )
-    .await
-    .unwrap();
-    assert_eq!(out["status"], 200, "{out}");
-    assert_eq!(out["tls"], "native");
-    let b64 = out["body_base64"].as_str().expect("native 路也要有 body_base64");
-    use base64::Engine as _;
-    let decoded = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
-    assert_eq!(decoded.as_slice(), RAW);
-}
 
 /// 超时诊断里那个 `host:port` 解析器（0.5.1）：抽错的话错误文案会把责任指错方向。
 #[test]
@@ -238,67 +219,7 @@ fn no_proxy_means_direct_and_stays_that_way() {
     assert!(proxy().is_none());
 }
 
-/// 极简「HTTP 代理」：收到请求行就回 200 + 一段 JSON，并把请求行记下来。
-///
-/// 明文 http 走代理的协议就是「请求行里放绝对 URI」，所以一个只读一行、回一发的
-/// TCP 监听就够验证「请求确实发给了代理，而不是直连目标」。
-async fn fake_proxy() -> (String, std::sync::Arc<std::sync::Mutex<String>>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    let seen2 = seen.clone();
-    tokio::spawn(async move {
-        let (mut sock, _) = listener.accept().await.unwrap();
-        let mut buf = vec![0u8; 4096];
-        let n = sock.read(&mut buf).await.unwrap_or(0);
-        if let Ok(mut g) = seen2.lock() {
-            *g = String::from_utf8_lossy(&buf[..n]).to_string();
-        }
-        let body = r#"{"via":"proxy"}"#;
-        let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        let _ = sock.write_all(head.as_bytes()).await;
-        let _ = sock.write_all(body.as_bytes()).await;
-        let _ = sock.shutdown().await;
-    });
-    (format!("{addr}"), seen)
-}
 
-#[tokio::test]
-async fn a_configured_proxy_is_really_used() {
-    let (addr, seen) = fake_proxy().await;
-    let client = client_for(&format!("http://{addr}")).unwrap();
-    // 目标域名根本不用能解析 —— 请求是发给代理的
-    let resp = client
-        .get("http://example.invalid/hello")
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await
-        .expect("请求应该由代理回");
-    assert_eq!(resp.status(), 200);
-    let body = resp.text().await.unwrap();
-    assert!(body.contains("proxy"), "{body}");
-    let line = seen.lock().unwrap().clone();
-    assert!(
-        line.contains("http://example.invalid/hello"),
-        "代理收到的应该是绝对 URI，实际：{line}"
-    );
-
-    // 对照：不带代理时同一个 URL 直连（域名解析不了），必然失败
-    let direct = client_for("").unwrap();
-    assert!(
-        direct
-            .get("http://example.invalid/hello")
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await
-            .is_err(),
-        "没配代理就不该有人替它回响应"
-    );
-}
 
 #[test]
 fn prefix_proxy_is_validated() {

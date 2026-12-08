@@ -75,7 +75,7 @@ import host from '../../panel-host.mjs';
 | `import { d } from './lib/deep'` | ✅ 没写扩展名补 `.js` / `.mjs`；指向目录补 `index.js` |
 | `import x from '../outside.js'` | ✅ 跑出插件目录也行（**与 Node 一致**）；只有文件不存在才报「import 的文件不存在」 |
 | `require('./x.cjs')` | ⚠️ CJS 兼容层在，但它按**面板进程 cwd** 解析，指不到插件目录 —— 多文件请用 ESM `import` |
-| `import 'node:https' / net / dgram / child_process` | ❌ 面板拒：出站只能走 `host.fetch`（SSRF 门在解析层拦） |
+| `import 'node:https' / net / dgram / child_process` | ⚠ **面板拦不住**（实测：`node:http` 直连 `127.0.0.1` 能拿到面板的响应）。插件是可信代码，node 内建本来就在；`host.fetch` 的价值是**统一**的 SSRF 门 / 限额 / 超时 / 日志，不是安全边界 |
 
 实现：`src/engine.rs` 的 `PluginResolver` / `PluginLoader`（配对：一个解析名字、一个读文件；
 rquickjs 只给了 `FileResolver` 却**没有配读文件的 loader**，所以以前相对 import 必然失败），

@@ -8,6 +8,25 @@ patch 只修 bug。
 
 ---
 
+## 0.10.2（2026-12-08）
+
+**砍掉 native-tls / vendored OpenSSL。** 面板只剩一套 TLS：rustls + 内置根证书。
+
+那块 OpenSSL 只为一条路存在 —— `host.fetch` 的 `tls: "native"`（以及 ws 的同名开关），
+给「只提供 CBC 套件的主机」用（`wx.10086.cn` 就是）。代价是 Linux 静态产物多约 6 MB，
+而这条路的唯一使用者 cmcc 完全可以在插件进程里自己谈 TLS（那里有完整的 node）。
+
+- `Cargo.toml`：`reqwest` 特性 `native-tls` → `rustls-tls`；删 `native-tls`、`openssl-sys`、
+  `vendored-openssl` feature；`tokio-tungstenite` 去掉 `native-tls`。`cargo tree -i openssl-sys`
+  现在直接报「没有这个包」—— 静态产物里不会再链 OpenSSL。
+- `outbound.rs`：删 `fetch_native_json` / `shared_client` / `client_for` 与那条分支。
+- `wsclient.rs`：`tls_choice` 只认 `rustls`；传 `native` 会得到一句明确报错（不静默降级）。
+- `cmcc` 0.2.3：wx 系改成**进程自己的** https（`node:https`，`internal/directRequest`），
+  不再向面板要 `tls: "native"`。
+
+顺带把 `docs/plugins.md` 那句「`import 'node:https'` 面板拒」改成实情：**拦不住**
+（实测 `node:http` 直连 `127.0.0.1` 拿到了面板的响应）。`host.fetch` 的价值是统一的
+SSRF / 限额 / 超时 / 日志，不是安全边界。
 ## 0.10.1（2026-12-08）
 
 - **拉货架绕过 CDN 缓存**：`raw.githubusercontent.com` 会缓存几分钟，刚推上去的货架读回来还是旧的

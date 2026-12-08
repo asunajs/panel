@@ -197,7 +197,7 @@ if (panel.atLeast('0.3.0')) {
 
 挪到单独一篇了：[host-api.md](host-api.md)。
 一句话：`smtp_send(opts)` 发邮件、`ws_open/send/recv/close` 长连接、
-`fetch` 的 `tls: 'rustls' | 'native'` 选 TLS 后端、`binary: true` 把响应字节装进 `body_base64`；三者共用一道 SSRF 门与一份信任库。
+`fetch` 只有一套 TLS（rustls + 内置根证书；`tls: 'native'` 已在 0.10.1 移除 —— 它只为 CBC-only 的主机存在，代价是 Linux 静态产物多约 6 MB，需要 CBC 的插件请用自己的 https）、`binary: true` 把响应字节装进 `body_base64`；三者共用一道 SSRF 门与一份信任库。
 
 #### 通知
 
@@ -280,7 +280,7 @@ rquickjs-core 0.14 **没有 serde feature**，vendored LLRT 全树零 `serde_jso
 | 连得上 | `请求超时（20000ms）：已探测：m.mcloud.139.com:443 连得上（38ms），是服务端没回响应或太慢` | 线路没问题，重试/调大 `timeout_ms` 有意义 |
 | 连不上 | `请求超时（1500ms）：已探测：93.184.216.34:80 2 秒内连不上，先查网络/链路` | 网络/对端不通，重试没用 |
 
-两种 TLS 路径（rustls 默认、`tls:"native"`）都带；native 那条还会把**连接失败**单独报成
+（0.10.1 起只有 rustls 一条 TLS 路径）还会把**连接失败**单独报成
 `连接失败（native-tls）：…`，不再混进「请求失败」。代价只在超时路径上多花最多 2 秒，
 正常请求一点不受影响。
 

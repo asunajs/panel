@@ -86,30 +86,29 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// 从 opts 里读 TLS 选择。与 fetch 的判据**必须同一个答案**。
-pub fn tls_choice(opts: &Json) -> Result<&'static str, String> {
+///
+/// 0.10.1 起只有 rustls：native 那条（平台 TLS，Linux 上是 vendored OpenSSL）砍了 ——
+/// 它只为「只给 CBC 套件的主机」存在，代价是 Linux 静态产物多约 6 MB。rustls 不实现
+/// CBC 套件，这类主机现在只能在**插件自己**的 node:http / fetch 里谈。
+pub fn tls_choice(opts: &Json) -> Result<(), String> {
     match opts.get("tls").and_then(Json::as_str) {
-        None | Some("rustls") => Ok("rustls"),
-        Some("native") => Ok("native"),
-        Some(other) => Err(format!("tls 只认 rustls 或 native，收到 {other}")),
+        None | Some("rustls") => Ok(()),
+        Some("native") => Err(
+            "tls 指定为 native 已移除（0.10.1）：面板只用 rustls，它不实现 CBC 套件；"
+                .to_string()
+                + " 需要 CBC 的主机请在插件里用自己的 https（node:http / fetch 都行）",
+        ),
+        Some(other) => Err(format!("tls 只认 rustls，收到 {other}")),
     }
 }
 
-fn connector(tls: &str) -> Result<tokio_tungstenite::Connector, String> {
-    match tls {
-        "native" => {
-            let c = native_tls::TlsConnector::new()
-                .map_err(|e| format!("平台 TLS 初始化失败: {e}"))?;
-            Ok(tokio_tungstenite::Connector::NativeTls(c))
-        }
-        _ => {
-            let mut roots = rustls::RootCertStore::empty();
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            let config = rustls::ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-            Ok(tokio_tungstenite::Connector::Rustls(Arc::new(config)))
-        }
-    }
+fn connector() -> Result<tokio_tungstenite::Connector, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(tokio_tungstenite::Connector::Rustls(Arc::new(config)))
 }
 
 /// 开一条连接，返回句柄。握手失败**抛错**。
@@ -133,7 +132,7 @@ pub async fn open(url: &str, opts: &Json) -> Result<i64, String> {
         crate::ssrf::ensure_outbound_url_allowed(url)?;
     }
 
-    let tls = tls_choice(opts)?;
+    tls_choice(opts)?;
     let wait = opts
         .get("timeout_ms")
         .and_then(Json::as_i64)
@@ -160,7 +159,7 @@ pub async fn open(url: &str, opts: &Json) -> Result<i64, String> {
         .max_frame_size(Some(FRAME_MAX))
         .max_message_size(Some(FRAME_MAX));
 
-    let conn = connector(tls)?;
+    let conn = connector()?;
     let (ws, _resp) = tokio::time::timeout(
         Duration::from_millis(wait),
         tokio_tungstenite::connect_async_tls_with_config(req, Some(cfg), false, Some(conn)),
