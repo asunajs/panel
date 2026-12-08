@@ -114,6 +114,16 @@ interface LogRow {
   source?: string | null;
 }
 
+/** 上一次「按货架换插件」的结果（/api/state 的 catalog 字段）。 */
+interface CatalogReport {
+  at: string;
+  ok: boolean | null;
+  source: string;
+  total: number;
+  changed: { name: string; from: string; to: string }[];
+  problems: string[];
+}
+
 /** 插件目录里的一个文件（`/api/plugins/files` 的 files[]）。 */
 interface FileRow {
   name: string;

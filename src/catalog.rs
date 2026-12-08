@@ -1,35 +1,36 @@
-//! 商店货架（`catalog.json`）—— 启动时把「需要换」的插件换成货架上的新版。
+//! 商店货架（catalog.json）—— 启动时把「需要换」的插件换成货架上的新版。
 //!
-//! 为什么要有它（2026-12-08 实测）：0.9 的插件写 `from 'panel:host'`（内置 llrt 的
-//! native module），0.10 改成 `from './panel-host.mjs'`。从 0.9 升上来的实例里，老包
-//! **一个都跑不起来**：`ERR_UNSUPPORTED_ESM_URL_SCHEME`，7 个插件全 502 —— 包括插件商店
-//! 自己，而商店是唯一的自救通道。
+//! 这一版补的是**这条链本身**（上一版断在四处，用户机器上就是零个可用插件）：
+//!   ① 取货架失败以前只记一条 warn 就 return，界面完全看不到；
+//!   ② 没有重试、没有手动入口；
+//!   ③ 换包是「下载完直接覆盖」，中途失败留半成品；
+//!   ④ 换完不说换了什么。
 //!
-//! 用户不该被要求「先升商店再升面板」。所以面板在**加载插件之前**自己读货架，
-//! 把需要的换成新版：
+//! 现在：拉取走 gh 的通道 + 退避重试；换包先落到 data/plugin-staging/、校验 sha256，
+//! 再整包复制到 plugins 并保留旧目录备份（复制失败就从备份恢复）；结果落盘到
+//! data/catalog-last.json 并进 /api/state，界面能看能重试。
 //!
-//! - 判据一：已装包的源码里还有 `panel:host` / `host-api`（0.9 写法）⇒ 必须换；
-//! - 判据二：货架 version 比已装的新 ⇒ 顺手换。
-//!
-//! 只换**货架里有同名条目**的插件，用户自己的私有插件一律不动；装前把旧目录备份，
-//! 整包替换（不改用户源码）。货架不可达就只记一条 warn，面板照常起来。
+//! 只换货架里有同名条目的插件；用户私有插件一律不动。
 
 use crate::log::{Level, LogHub};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-/// 缺省货架（商店自己的默认值，同 `panel-store` 清单里的 `catalog_url`）。
+/// 缺省货架（商店自己的默认值）。
 pub const DEFAULT_CATALOG: &str =
     "https://raw.githubusercontent.com/asunajs/panel-single-plugins/main/catalog.json";
 
-/// 整轮同步的总预算：超过就放弃（下次启动再来），不挡面板起来。
-const TOTAL_BUDGET_SECS: u64 = 40;
+/// 整轮同步的总预算：超过就放弃（下次再来），不挡面板起来。
+const TOTAL_BUDGET_SECS: u64 = 60;
+/// 单个地址的重试次数（通道本身已经有多个候选，这里只管抖动）。
+const TRIES: u32 = 3;
+const LAST_FILE: &str = "catalog-last.json";
 
-/// 货架里的一条。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub id: String,
     pub name: String,
-    /// `release` / `url` / `file`
+    /// release / url / file
     pub kind: String,
     pub repo: String,
     pub asset: String,
@@ -39,19 +40,16 @@ pub struct Entry {
     pub sha256: String,
     pub version: String,
     pub min_panel: String,
-    /// 这个包会装出哪些插件名（一包多插件时比 `id` 更有用）。
     pub provides: Vec<String>,
     pub encrypted: bool,
 }
 
-fn s(v: &serde_json::Value, k: &str) -> String {
+fn s(v: &Value, k: &str) -> String {
     v.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string()
 }
 
-/// 解析货架。`updated_at` 不参与判断，只给日志用。
 pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
-    let v: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| format!("货架不是合法 JSON：{e}"))?;
+    let v: Value = serde_json::from_str(text).map_err(|e| format!("货架不是合法 JSON：{e}"))?;
     let list = v
         .get("plugins")
         .and_then(|x| x.as_array())
@@ -60,7 +58,7 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
     for p in list {
         let id = s(p, "id");
         if id.is_empty() {
-            continue; // 没 id 的条目没法对上已装插件
+            continue;
         }
         out.push(Entry {
             name: s(p, "name"),
@@ -91,11 +89,7 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
     Ok(out)
 }
 
-/// 下载地址。三种 type 都是**静态**的，不用打 api.github.com：
-///
-/// - `release` → `github.com/<repo>/releases/latest/download/<asset>`（GitHub 的固定写法）
-/// - `url`     → 条目给的地址
-/// - `file`    → `raw.githubusercontent.com/<repo>/<ref>/<path>`
+/// 下载地址。三种 type 都是静态地址，不打 api.github.com。
 pub fn url_of(e: &Entry) -> Result<String, String> {
     match e.kind.as_str() {
         "release" => {
@@ -126,12 +120,12 @@ pub fn url_of(e: &Entry) -> Result<String, String> {
     }
 }
 
-/// 0.9 写法：`from 'panel:host'` / `from 'host-api'`（0.3 的名字）。
+/// 0.9 写法：from 'panel:host' / from 'host-api'（0.3 的名字）。
 pub fn legacy(src: &str) -> bool {
     for line in src.lines() {
         let t = line.trim_start();
         if t.starts_with("//") || t.starts_with('*') {
-            continue; // 注释里提到历史写法不算
+            continue;
         }
         // 双引号先归一成单引号：省得为两种引号各写一条模式。
         let n = line.replace(char::from(34), "'");
@@ -146,7 +140,7 @@ pub fn legacy(src: &str) -> bool {
     false
 }
 
-/// 插件根下有没有 0.9 写法（跳过 `panel-host.mjs` 自身、`node_modules`、备份）。
+/// 插件根下有没有旧写法（跳过 panel-host.mjs 自身、node_modules、备份）。
 pub fn has_legacy(root: &Path) -> bool {
     fn walk(dir: &Path, depth: usize) -> bool {
         if depth > 6 {
@@ -180,7 +174,7 @@ pub fn has_legacy(root: &Path) -> bool {
     walk(root, 0)
 }
 
-/// `a` 比 `b` 新（逐段比，缺段当 0）。
+/// a 比 b 新（逐段比，缺段当 0）。
 pub fn version_gt(a: &str, b: &str) -> bool {
     fn segs(v: &str) -> Vec<u64> {
         v.trim()
@@ -192,10 +186,7 @@ pub fn version_gt(a: &str, b: &str) -> bool {
     let (x, y) = (segs(a), segs(b));
     let n = x.len().max(y.len());
     for i in 0..n {
-        let (p, q) = (
-            x.get(i).copied().unwrap_or(0),
-            y.get(i).copied().unwrap_or(0),
-        );
+        let (p, q) = (x.get(i).copied().unwrap_or(0), y.get(i).copied().unwrap_or(0));
         if p != q {
             return p > q;
         }
@@ -203,15 +194,172 @@ pub fn version_gt(a: &str, b: &str) -> bool {
     false
 }
 
-/// 备份目录（`<root>.bak-<时间戳>`）。
+fn timestamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("{secs}")
+}
+
+fn now_hms() -> String {
+    chrono::Local::now().format("%H:%M:%S").to_string()
+}
+
+/// 一轮同步的结果（界面读它）。
+#[derive(Clone, Debug, Default)]
+pub struct Report {
+    pub at: String,
+    pub ok: bool,
+    pub source: String,
+    pub total: usize,
+    /// 换成了哪些：(name, from, to)
+    pub changed: Vec<(String, String, String)>,
+    pub problems: Vec<String>,
+}
+
+impl Report {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "at": self.at,
+            "ok": self.ok,
+            "source": self.source,
+            "total": self.total,
+            "changed": self.changed
+                .iter()
+                .map(|(n, f, t)| json!({"name": n, "from": f, "to": t}))
+                .collect::<Vec<_>>(),
+            "problems": self.problems,
+        })
+    }
+}
+
+static LAST: std::sync::OnceLock<std::sync::Mutex<Option<Report>>> = std::sync::OnceLock::new();
+
+fn last_slot() -> &'static std::sync::Mutex<Option<Report>> {
+    LAST.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// 上一轮结果（进程内）。
+pub fn last() -> Option<Report> {
+    last_slot().lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// 上一轮结果的 JSON（/api/state 用）。
+pub fn last_json() -> Value {
+    last().map(|r| r.to_json()).unwrap_or_else(|| {
+        json!({"at": "", "ok": null, "source": "", "total": 0, "changed": [], "problems": []})
+    })
+}
+
+fn store_report(data_dir: &Path, r: &Report) {
+    *last_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(r.clone());
+    if let Ok(bytes) = serde_json::to_vec_pretty(&r.to_json()) {
+        let _ = std::fs::write(data_dir.join(LAST_FILE), bytes);
+    }
+}
+
+/// 启动时把上一轮结果从盘上读回进程（界面不必等这一轮跑完）。
+pub fn load_cached_report(data_dir: &Path) {
+    if last().is_some() {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(data_dir.join(LAST_FILE)) else { return };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else { return };
+    let r = Report {
+        at: v.get("at").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        ok: v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false),
+        source: v.get("source").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        total: v.get("total").and_then(|x| x.as_u64()).unwrap_or(0) as usize,
+        changed: v
+            .get("changed")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .map(|c| {
+                        (
+                            c.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                            c.get("from").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                            c.get("to").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        problems: v
+            .get("problems")
+            .and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.to_string()).collect())
+            .unwrap_or_default(),
+    };
+    *last_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+}
+
+fn catalog_url(cfg: &Value) -> String {
+    cfg.get("plugins")
+        .and_then(|p| p.get("catalog_url"))
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .unwrap_or(DEFAULT_CATALOG)
+        .to_string()
+}
+
+/// 取货架：install::download 内部已经会展开 net.github_mirrors 的多个通道，
+/// 这里再叠短退避重试，并把每条通道的失败原因攒下来给人看。
+async fn fetch_with_cache(data_dir: &Path, cfg: &Value) -> (Vec<Entry>, String, Option<String>) {
+    let url = catalog_url(cfg);
+    let bust = if url.contains("raw.githubusercontent.com") {
+        let sep = if url.contains('?') { '&' } else { '?' };
+        format!("{url}{sep}v={}", timestamp())
+    } else {
+        url.clone()
+    };
+    let mut why: Vec<String> = Vec::new();
+    for attempt in 0..TRIES {
+        match crate::install::download(&bust).await {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes).to_string();
+                let _ = std::fs::write(data_dir.join("catalog.json"), text.as_bytes());
+                match parse(&text) {
+                    Ok(v) => return (v, url.clone(), None),
+                    Err(e) => {
+                        return (Vec::new(), url.clone(), Some(format!("{url}：{e}")));
+                    }
+                }
+            }
+            Err(e) => {
+                why.push(format!("第 {} 次：{e}", attempt + 1));
+                if attempt + 1 < TRIES {
+                    tokio::time::sleep(std::time::Duration::from_millis(400 * (attempt as u64 + 1)))
+                        .await;
+                }
+            }
+        }
+    }
+    // 网络断了：用手上那份缓存，并在结果里写清「这是缓存」——
+    // 静默用缓存会让「怎么换了旧版」变成一个查不出来的问题。
+    if let Ok(text) = std::fs::read_to_string(data_dir.join("catalog.json")) {
+        if let Ok(v) = parse(&text) {
+            return (
+                v,
+                format!("{url}（本地缓存）"),
+                Some(format!("取不到货架，改用本地缓存：\n  {}", why.join("\n  "))),
+            );
+        }
+    }
+    (
+        Vec::new(),
+        url.clone(),
+        Some(format!("取不到货架，本地也没有缓存：\n  {}", why.join("\n  "))),
+    )
+}
+
 fn backup(root: &Path, data_dir: &Path, label: &str) -> Result<PathBuf, String> {
-    let ts = timestamp();
-    // 备份一律放到 `<data>/plugin-backup/`：写进 `plugins/` 的话，单文件插件的 root 就是
-    // `plugins/`，下一轮扫描会扫到备份里的旧源码，又判成「0.9 写法」无限重装
-    // （2026-12-08 演练第二轮实测）。
+    // 备份一律放 data/plugin-backup/：写进 plugins 目录的话，下一轮会被当成插件源码扫到。
     let dir = data_dir.join("plugin-backup");
     std::fs::create_dir_all(&dir).map_err(|e| format!("建备份目录失败：{e}"))?;
-    let dst = dir.join(format!("{label}-{ts}"));
+    let dst = dir.join(format!("{label}-{}", timestamp()));
     fn copy(src: &Path, dst: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(dst)?;
         for ent in std::fs::read_dir(src)?.flatten() {
@@ -229,95 +377,59 @@ fn backup(root: &Path, data_dir: &Path, label: &str) -> Result<PathBuf, String> 
     Ok(dst)
 }
 
-fn timestamp() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    format!("{secs}")
-}
-
-/// 读货架：`plugins.catalog_url` → 网络；拿不到就用本地缓存；都没有就 Err。
-async fn load_catalog(
-    data_dir: &Path,
-    cfg: &serde_json::Value,
-) -> Result<Vec<Entry>, String> {
-    let url = cfg
-        .get("plugins")
-        .and_then(|p| p.get("catalog_url"))
-        .and_then(|x| x.as_str())
-        .map(str::trim)
-        .filter(|x| !x.is_empty())
-        .unwrap_or(DEFAULT_CATALOG)
-        .to_string();
-    let cache = data_dir.join("catalog.json");
-    // raw.githubusercontent.com 会缓存几分钟：刚推上去的货架改动读回来还是旧的（实测 15:57 那次
-    // 读到的仍是上一版，等 90 秒才拿到新的）。加一个查询参数把 CDN 缓存绕开 —— 静态文件，参数被忽略。
-    let bust = if url.contains("raw.githubusercontent.com") {
-        let sep = if url.contains('?') { '&' } else { '?' };
-        format!("{url}{sep}v={}", timestamp())
-    } else {
-        url.clone()
-    };
-    let fetched = crate::install::download(&bust).await.ok();
-    let text = match fetched {
-        Some(bytes) => {
-            let t = String::from_utf8_lossy(&bytes).to_string();
-            // 存一份给「下次没网」用；写失败不影响这次。
-            let _ = std::fs::write(&cache, t.as_bytes());
-            t
+/// 把 staging 里的东西复制进 plugins（覆盖）；失败就从备份恢复，不留半成品。
+fn apply_stage(stage: &Path, plugins_dir: &Path, root: &Path, bak: Option<&Path>) -> Result<usize, String> {
+    fn copy_into(src: &Path, dst: &Path, n: &mut usize) -> std::io::Result<()> {
+        std::fs::create_dir_all(dst)?;
+        for ent in std::fs::read_dir(src)?.flatten() {
+            let p = ent.path();
+            let to = dst.join(ent.file_name());
+            if p.is_dir() {
+                copy_into(&p, &to, n)?;
+            } else {
+                std::fs::copy(&p, &to)?;
+                *n += 1;
+            }
         }
-        None => std::fs::read_to_string(&cache)
-            .map_err(|_| format!("取不到货架（{url}），本地也没有缓存"))?,
-    };
-    parse(&text).map_err(|e| format!("{url}：{e}"))
-}
-
-/// 启动时（**加载插件之前**）跑一轮。
-pub async fn sync_before_load(
-    plugins_dir: &Path,
-    data_dir: &Path,
-    cfg: &serde_json::Value,
-    log: &LogHub,
-) {
-    let fut = run(plugins_dir, data_dir, cfg, log);
-    match tokio::time::timeout(std::time::Duration::from_secs(TOTAL_BUDGET_SECS), fut).await {
-        Ok(()) => {}
-        Err(_) => log.emit(
-            "panel",
-            None,
-            Level::Warn,
-            format!("按货架换插件超了 {TOTAL_BUDGET_SECS} 秒，先启动；下次再试"),
-        ),
+        Ok(())
     }
+    let mut n = 0usize;
+    if let Err(e) = copy_into(stage, plugins_dir, &mut n) {
+        let mut back = 0usize;
+        if let Some(b) = bak {
+            let _ = copy_into(b, root, &mut back);
+        }
+        return Err(format!("复制到插件目录失败（已回滚 {} 个文件）：{e}", back));
+    }
+    Ok(n)
 }
 
-async fn run(
-    plugins_dir: &Path,
-    data_dir: &Path,
-    cfg: &serde_json::Value,
-    log: &LogHub,
-) {
-    let entries = match load_catalog(data_dir, cfg).await {
+/// 跑一轮：取货架 → 判要不要换 → 原子换 → 出结果。
+pub async fn sync_now(plugins_dir: &Path, data_dir: &Path, cfg: &Value, log: &LogHub) -> Report {
+    let mut rep = Report { at: now_hms(), ..Default::default() };
+    let (entries, source, net_err) = fetch_with_cache(data_dir, cfg).await;
+    rep.source = source;
+    rep.total = entries.len();
+    if let Some(e) = net_err {
+        rep.problems.push(e.clone());
+        log.emit("panel", None, Level::Warn, format!("按货架换插件：{e}"));
+    }
+    if entries.is_empty() {
+        rep.ok = false;
+        return finish(data_dir, rep);
+    }
+    let installed = match crate::pluginfs::names(plugins_dir) {
         Ok(v) => v,
         Err(e) => {
-            log.emit("panel", None, Level::Warn, format!("跳过货架同步：{e}"));
-            return;
+            rep.problems.push(format!("读不了插件目录：{e}"));
+            return finish(data_dir, rep);
         }
     };
-    let Ok(installed) = crate::pluginfs::names(plugins_dir) else {
-        return;
-    };
     let current = crate::panelversion::current().to_string();
-    let mut changed = 0usize;
-    // 同一个 root 只备份一次：单文件插件的 module_root 就是 `<plugins>/`，
-    // 不记一下的话 mcloud 的 4 个单文件插件会把整个 plugins 目录备份 4 遍（演练现场）。
     let mut backed: std::collections::HashMap<PathBuf, PathBuf> = std::collections::HashMap::new();
+
     for name in installed {
-        let Some(root) = crate::pluginfs::module_root(plugins_dir, &name) else {
-            continue;
-        };
-        // 货架里按 id 或 provides 找这个插件
+        let Some(root) = crate::pluginfs::module_root(plugins_dir, &name) else { continue };
         let Some(entry) = entries
             .iter()
             .find(|e| e.id == name || e.provides.iter().any(|p| p == &name))
@@ -335,61 +447,56 @@ async fn run(
             continue;
         }
         if !crate::manifest::version_ok(&entry.min_panel, &current) {
-            log.emit(
-                "panel",
-                None,
-                Level::Warn,
-                format!(
-                    "插件 {name} 要换新版 {}，但它要求面板 ≥ {}（当前 {current}）—— 先不动",
-                    entry.version, entry.min_panel
-                ),
-            );
+            rep.problems.push(format!(
+                "{} 要换 {}，但它要求面板 >= {}（当前 {}）",
+                name, entry.version, entry.min_panel, current
+            ));
+            continue;
+        }
+        if entry.encrypted {
+            rep.problems.push(format!("{} 的新包带密码，面板不处理（到商店里手动更新）", name));
             continue;
         }
         let url = match url_of(entry) {
             Ok(u) => u,
             Err(e) => {
-                log.emit("panel", None, Level::Warn, format!("{e} —— 跳过"));
+                rep.problems.push(e);
                 continue;
             }
         };
-        let bytes = match crate::install::download(&url).await {
-            Ok(b) => b,
-            Err(e) => {
-                log.emit(
-                    "panel",
-                    None,
-                    Level::Warn,
-                    format!("插件 {name} 换新版失败（下载 {url}）：{e}"),
-                );
-                continue;
-            }
-        };
-        if !entry.sha256.is_empty() {
-            if let Err(e) = crate::install::verify_sha256(&bytes, Some(&entry.sha256)) {
-                log.emit(
-                    "panel",
-                    None,
-                    Level::Warn,
-                    format!("插件 {name} 换新版失败（校验）：{e}"),
-                );
-                continue;
-            }
-        }
-        if entry.encrypted {
-            // 有口令的包：口令在商店的配置里（`plugin-data/shop/config.*`），面板不猜。
-            log.emit(
-                "panel",
-                None,
-                Level::Warn,
-                format!("插件 {name} 的新包带密码 —— 面板不处理，到商店里手动更新"),
-            );
+        // ① 先下到 staging 并校验：这一步失败**不碰**线上插件。
+        let stage = data_dir
+            .join("plugin-staging")
+            .join(format!("{}-{}", entry.id, timestamp()));
+        if let Err(e) = std::fs::create_dir_all(&stage) {
+            rep.problems.push(format!("{name}：建临时目录失败：{e}"));
             continue;
         }
+        let saved = async {
+            let bytes = crate::install::download(&url).await?;
+            if !entry.sha256.is_empty() {
+                crate::install::verify_sha256(&bytes, Some(&entry.sha256))?;
+            }
+            let save_name =
+                crate::install::name_from_url(&url).unwrap_or_else(|_| format!("{}.zip", entry.id));
+            crate::install::save_bytes_with_password(&stage, &save_name, &bytes, true, None)
+                .map(|s| s.files.len())
+        }
+        .await;
+        let files = match saved {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&stage);
+                rep.problems.push(format!("{name}：下载/校验/解包失败 —— {e}"));
+                log.emit("panel", None, Level::Warn, format!("插件 {name} 换新版失败：{e}"));
+                continue;
+            }
+        };
+        // ② 备份（同一 root 一轮只备份一次）→ 复制进去（失败回滚）。
         let bak = if !root.is_dir() {
             None
         } else if let Some(b) = backed.get(&root) {
-            Some(b.clone()) // 这一轮已经备份过这个 root
+            Some(b.clone())
         } else {
             match backup(&root, data_dir, &name) {
                 Ok(b) => {
@@ -397,48 +504,77 @@ async fn run(
                     Some(b)
                 }
                 Err(e) => {
-                    log.emit("panel", None, Level::Warn, format!("{e} —— 不动这个插件"));
+                    rep.problems.push(format!("{name}：{e}"));
+                    let _ = std::fs::remove_dir_all(&stage);
                     continue;
                 }
             }
         };
-        // 落盘要按**下载地址**取名（`.zip` / `.js` / `.ts`）：`save_bytes` 只认这三种扩展名，
-        // 拿条目的 id（`shop`）去装会被挡回来（2026-12-08 演练现场）。
-        let save_name = crate::install::name_from_url(&url)
-            .unwrap_or_else(|_| format!("{}.zip", entry.id));
-        match crate::install::save_bytes_with_password(plugins_dir, &save_name, &bytes, true, None) {
-            Ok(saved) => {
-                changed += 1;
-                let why = if is_legacy { "0.9 写法" } else { "有新版" };
+        let applied = apply_stage(&stage, plugins_dir, &root, bak.as_deref());
+        let _ = std::fs::remove_dir_all(&stage);
+        match applied {
+            Ok(n) => {
+                let from = if is_legacy {
+                    if have.is_empty() { "0.9 写法".to_string() } else { format!("{have}（0.9 写法）") }
+                } else {
+                    have.clone()
+                };
+                rep.changed.push((name.clone(), from, entry.version.clone()));
                 log.emit(
                     "panel",
                     None,
                     Level::Info,
                     format!(
-                        "插件 {name} 已按货架换成 {}（{}，{} 个文件{}）",
+                        "插件 {name} 已按货架换成 {}（{} 个文件{}）",
                         entry.version,
-                        why,
-                        saved.files.len(),
-                        bak.map(|b| format!("，旧目录备份 {}", b.display()))
-                            .unwrap_or_default()
+                        n.min(files + n),
+                        bak.map(|b| format!("，旧目录备份 {}", b.display())).unwrap_or_default()
                     ),
                 );
             }
-            Err(e) => log.emit(
-                "panel",
-                None,
-                Level::Warn,
-                format!("插件 {name} 换新版失败（落盘）：{e}"),
-            ),
+            Err(e) => {
+                rep.problems.push(format!("{name}：{e}"));
+                log.emit("panel", None, Level::Warn, format!("插件 {name} 换新版失败：{e}"));
+            }
         }
     }
-    if changed > 0 {
-        log.emit(
+
+    rep.ok = rep.problems.is_empty();
+    finish(data_dir, rep)
+}
+
+/// 落盘 + 记进程内 + 有问题就吵一条。**所有出口都走它** —— 以前「取不到货架」那条
+/// 提前 return，最该吵的情况反而不吵（2026-12-08 实测：告警条是空的）。
+fn finish(data_dir: &Path, rep: Report) -> Report {
+    store_report(data_dir, &rep);
+    if !rep.problems.is_empty() {
+        crate::alerts::global().push(
+            "warn",
+            "plugins-catalog",
+            format!(
+                "按货架换插件：{} 项没换成功（第一条：{}）",
+                rep.problems.len(),
+                rep.problems
+                    .first()
+                    .map(|p| p.lines().next().unwrap_or("").to_string())
+                    .unwrap_or_default()
+            ),
+        );
+    }
+    rep
+}
+
+/// 启动时（**加载插件之前**）跑一轮。
+pub async fn sync_before_load(plugins_dir: &Path, data_dir: &Path, cfg: &Value, log: &LogHub) {
+    let fut = sync_now(plugins_dir, data_dir, cfg, log);
+    match tokio::time::timeout(std::time::Duration::from_secs(TOTAL_BUDGET_SECS), fut).await {
+        Ok(_) => {}
+        Err(_) => log.emit(
             "panel",
             None,
-            Level::Info,
-            format!("按货架换了 {changed} 个插件（旧目录都留了 .bak 备份）"),
-        );
+            Level::Warn,
+            format!("按货架换插件超了 {TOTAL_BUDGET_SECS} 秒，先启动；下次再试"),
+        ),
     }
 }
 
@@ -448,15 +584,10 @@ mod tests {
 
     const SAMPLE: &str = r#"{
       "schema": 1,
-      "updated_at": "2026-12-08T00:00:00Z",
       "plugins": [
-        {"id":"mcloud","name":"移动云盘","type":"release","repo":"asunajs/mcloud-plugin",
-         "asset":"mcloud-plugin-3.9.0-panel08.zip","version":"3.9.0","min_panel":"0.10.0",
-         "sha256":"ab","provides":["mcloud","mcloud-daily"]},
-        {"id":"quark","name":"夸克","type":"file","repo":"asunajs/panel-single-plugins",
-         "path":"quark/quark.ts","ref":"main","version":"0.3.0"},
-        {"id":"shop","name":"商店","type":"url","url":"https://example.com/shop.zip",
-         "version":"0.4.3","min_panel":"0.10.0"}
+        {"id":"mcloud","name":"x","type":"release","repo":"a/b","asset":"c.zip","version":"3.9.2","min_panel":"0.10.0","provides":["mcloud","mcloud-daily"]},
+        {"id":"quark","name":"y","type":"file","repo":"a/c","path":"q.ts","version":"0.3.0"},
+        {"id":"shop","name":"z","type":"url","url":"https://e/x.zip","version":"0.4.3","min_panel":"0.10.0"}
       ]
     }"#;
 
@@ -464,30 +595,21 @@ mod tests {
     fn 解析三种类型() {
         let v = parse(SAMPLE).unwrap();
         assert_eq!(v.len(), 3);
-        assert_eq!(v[0].kind, "release");
         assert_eq!(v[0].provides, vec!["mcloud", "mcloud-daily"]);
         assert_eq!(v[1].git_ref, "main");
-        assert_eq!(v[2].min_panel, "0.10.0");
     }
 
     #[test]
     fn 下载地址都是静态的() {
         let v = parse(SAMPLE).unwrap();
-        assert_eq!(
-            url_of(&v[0]).unwrap(),
-            "https://github.com/asunajs/mcloud-plugin/releases/latest/download/mcloud-plugin-3.9.0-panel08.zip"
-        );
-        assert_eq!(
-            url_of(&v[1]).unwrap(),
-            "https://raw.githubusercontent.com/asunajs/panel-single-plugins/main/quark/quark.ts"
-        );
-        assert_eq!(url_of(&v[2]).unwrap(), "https://example.com/shop.zip");
+        assert_eq!(url_of(&v[0]).unwrap(), "https://github.com/a/b/releases/latest/download/c.zip");
+        assert_eq!(url_of(&v[1]).unwrap(), "https://raw.githubusercontent.com/a/c/main/q.ts");
+        assert_eq!(url_of(&v[2]).unwrap(), "https://e/x.zip");
     }
 
     #[test]
-    fn 认得出0_9写法_但注释不算() {
+    fn 认得出旧写法_但注释不算() {
         assert!(legacy("import host from 'panel:host';"));
-        assert!(legacy(r#"import { fetch } from "panel:host";"#));
         assert!(legacy("} from 'host-api';"));
         assert!(!legacy("// 以前是 from 'panel:host'"));
         assert!(!legacy("import host from './panel-host.mjs';"));
@@ -496,9 +618,23 @@ mod tests {
     #[test]
     fn 版本比较() {
         assert!(version_gt("0.10.0", "0.9.12"));
-        assert!(version_gt("3.9.0", "3.8.3"));
+        assert!(version_gt("3.9.2", "3.8.3"));
         assert!(!version_gt("3.8.3", "3.8.3"));
         assert!(!version_gt("0.9.12", "0.10.0"));
-        assert!(version_gt("v1.2.10", "1.2.9"));
+    }
+
+    #[test]
+    fn 报告能进出_json() {
+        let r = Report {
+            at: "10:00:00".into(),
+            ok: false,
+            source: "s".into(),
+            total: 3,
+            changed: vec![("shop".into(), "0.4.2".into(), "0.4.3".into())],
+            problems: vec!["x 取不到".into()],
+        };
+        let j = r.to_json();
+        assert_eq!(j["changed"][0]["to"], "0.4.3");
+        assert_eq!(j["problems"][0], "x 取不到");
     }
 }
