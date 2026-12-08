@@ -8084,7 +8084,6 @@ async function refresh() {
 		render();
 		// 侧栏的插件入口跟着这一轮状态重画（插件可能刚注册/刚卸载）
 		renderPluginNav();
-		renderCatalogBar(data.catalog);
 		// 首次成功读到状态后，跑一次「面板已打开」钩子（清单里声明了 on_panel_open 的插件）。
 		// 不 await：检查更新是旁路，不能拖住首屏。
 		runPanelOpenHooks();
@@ -8566,10 +8565,6 @@ function bind() {
 	}
 	// 插件 iframe 自己导航到面板页面时把它提到最外层（见 guardPluginFrame）
 	guardPluginFrame();
-	// 货架同步：手动跑一轮（和启动那一轮同一份实现）
-	$("catalog-sync")?.addEventListener("click", (ev) => {
-		void runCatalogSync(ev.currentTarget);
-	});
 	$("gate-form").addEventListener("submit", async (ev) => {
 		ev.preventDefault();
 		const value = $("token").value.trim();
@@ -8934,58 +8929,6 @@ async function main() {
 		refresh();
 		if (state.view === "dashboard") loadDashboard();
 	}, POLL_MS);
-}
-/** 货架同步那一格：上一次跑了什么、结果如何。数据来自 /api/state 的 catalog 字段。 */
-function renderCatalogBar(c) {
-	const bar = $("catalog-bar");
-	if (!bar) return;
-	bar.hidden = false;
-	const head = $("catalog-head");
-	const note = $("catalog-note");
-	if (!c || !c.at) {
-		if (head) head.textContent = "插件更新：还没检查过";
-		if (note) note.textContent = "点右边「从商店更新插件」把旧写法的插件换成新版。";
-		return;
-	}
-	const n = (c.changed || []).length;
-	const bad = (c.problems || []).length;
-	if (head) {
-		head.textContent = "插件更新 " + c.at + (n > 0 ? " · 更新了 " + n + " 个" : bad > 0 ? " · 没更新成功" : " · 都是最新的");
-	}
-	const bits = [];
-	if (n > 0) {
-		bits.push((c.changed || []).slice(0, 3).map((x) => x.name + " " + (x.from || "旧") + " → " + x.to).join("、") + (n > 3 ? " 等" : ""));
-	}
-	const first = String((c.problems || [])[0] || "").split("\n")[0].replace(/[：:\s]+$/, "");
-	if (bad > 0) {
-		bits.push("没更新成功：" + first + (bad > 1 ? " …" : ""));
-	}
-	if (note) note.textContent = bits.join(" · ") || "一切正常。";
-}
-/** 「按货架检查更新」：手动跑一轮，跑完重画插件列表。 */
-async function runCatalogSync(btn) {
-	const old = btn.textContent;
-	btn.disabled = true;
-	btn.textContent = "检查中…";
-	try {
-		const r = await api("/api/plugins/catalog-sync", {
-			method: "POST",
-			write: true
-		});
-		const n = (r.changed || []).length;
-		const bad = (r.problems || []).length;
-		if (n === 0 && bad === 0) toast("插件都是最新的");
-		else if (n > 0 && bad === 0) toast("已更新 " + n + " 个插件");
-		else if (n > 0) toast("更新了 " + n + " 个，另有 " + bad + " 个没成功", true);
-		else toast("没更新成功：" + String((r.problems || [])[0] || "").split("\n")[0], true);
-	} catch (e) {
-		toast("连不上商店清单：" + (e.message || String(e)), true);
-	} finally {
-		btn.disabled = false;
-		btn.textContent = old;
-		await refresh();
-		void scanPlugins();
-	}
 }
 main();
 /** 上传：单文件或 zip，body 是原始字节（服务端按 ?name= 决定落点）。 */

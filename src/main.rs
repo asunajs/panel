@@ -319,8 +319,6 @@ async fn main() -> Result<(), String> {
             // 0.9 → 0.10：插件契约换了（`panel:host` → `./panel-host.mjs`）。升上来的老包
             // 一个都跑不起来（含插件商店，而商店是唯一的自救通道），所以**加载之前**
             // 先从货架把需要的换成新版。带总超时、失败不挡启动；私有插件不动。
-            // 先把上一轮的货架同步结果从盘上读回来：界面不必等这一轮跑完才有东西看。
-            panel_lib::catalog::load_cached_report(&data_dir_for_load);
             let cfg_json: serde_json::Value =
                 serde_json::from_str(&cfg.snapshot()).unwrap_or(serde_json::Value::Null);
             panel_lib::catalog::sync_before_load(

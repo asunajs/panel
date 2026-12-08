@@ -621,7 +621,6 @@ pub fn router(st: AppState) -> Router {
         // 按 URL 装插件：商店是侧载插件，它下载不了二进制（fetch 的正文是
         // lossy UTF-8），落盘也不许它自己写 —— 这两步归面板。
         .route("/api/plugins/install", post(plugins_install))
-        .route("/api/plugins/catalog-sync", post(plugins_catalog_sync))
         .route("/api/plugins", post(plugin_create))
         .route("/api/plugins/{name}", axum::routing::delete(plugin_delete))
         // 删插件前先看「它会留下什么数据」；删的时候可以选一并带走
@@ -2145,33 +2144,9 @@ async fn api_state(State(st): State<AppState>) -> Result<Json<Value>, ApiError> 
         // 进程内的运行告警（不落库）：磁盘满、日志写不进去这类「库自己坏了」的事，
         // 只能靠它说出来 —— 落库的路已经断了。界面顶部黄条就是它。
         "alerts": crate::alerts::global().list(),
-        // 上一次「按货架换插件」的结果：界面上要看得到时间/换了什么/为什么没换成。
-        "catalog": crate::catalog::last_json(),
     })))
 }
 
-/// `POST /api/plugins/catalog-sync` —— 手动跑一轮货架同步（界面上的「按货架检查更新」）。
-///
-/// 和启动时那一轮是**同一份实现**：取货架（带重试与缓存回退）→ 判要不要换 →
-/// staging 里校验后原子替换。跑完回结果，界面直接照着画。
-async fn plugins_catalog_sync(
-    State(st): State<AppState>,
-    h: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    guard_write(&h)?;
-    let plugins_dir = st.plugins_dir.clone();
-    let data_dir = st.data_dir.clone();
-    let log = st.log.clone();
-    let cfg: Value = serde_json::from_str(&st.config.snapshot()).unwrap_or(Value::Null);
-    let rep = crate::catalog::sync_now(&plugins_dir, &data_dir, &cfg, &log).await;
-    // 换过东西就重新声明一遍，界面上立刻能看到新版本。
-    if !rep.changed.is_empty() {
-        for (name, _, _) in &rep.changed {
-            let _ = declare_plugin(&st, name, true).await;
-        }
-    }
-    Ok(Json(rep.to_json()))
-}
 
 /// 插件名只允许文件名安全字符 —— 它会被拼进路径，`../` 必须挡在这里。
 fn safe_name(name: &str) -> Result<(), ApiError> {

@@ -265,6 +265,45 @@ pub const PANEL_HOST_FILE: &str = "panel-host.mjs";
 ///
 /// 与 materialize() 同一套写法：内容一致就不重写（每次声明/派发都会调到这里）。
 /// 文件带“不许手改”的头，免得有人当成插件资源去编辑（下次派发就被覆盖回去）。
+/// 从 `from_dir` 到 `target` 的**相对** import 路径（正斜杠）。
+///
+/// 为什么不用绝对路径：Windows 上 import 一个 `D:\a\b.mjs` 会被 ESM 当成「未知协议 d:」
+/// 直接抛 ERR_UNSUPPORTED_ESM_URL_SCHEME（2026-12-08 现场截图）。相对路径在所有平台都合法。
+/// 两个目录不在同一棵树（跨盘）时退回 file:// URL。
+fn import_path_from(from_dir: &std::path::Path, target: &std::path::Path) -> String {
+    let fa = std::path::absolute(from_dir).ok();
+    let fb = std::path::absolute(target).ok();
+    if let (Some(a), Some(b)) = (fa, fb) {
+        let ac: Vec<_> = a.components().collect();
+        let bc: Vec<_> = b.components().collect();
+        let mut same = 0usize;
+        while same < ac.len() && same < bc.len() && ac[same] == bc[same] {
+            same += 1;
+        }
+        if same > 0 {
+            let ups = ac.len().saturating_sub(same);
+            let mut parts: Vec<String> = Vec::new();
+            for _ in 0..ups {
+                parts.push("..".to_string());
+            }
+            for c in &bc[same..] {
+                parts.push(c.as_os_str().to_string_lossy().to_string());
+            }
+            if !parts.is_empty() {
+                let joined = parts.join("/");
+                return if joined.starts_with("..") { joined } else { format!("./{joined}") };
+            }
+        }
+    }
+    let p = target.to_string_lossy().replace('\\', "/");
+    let enc = p.replace(' ', "%20");
+    if enc.starts_with('/') {
+        format!("file://{enc}")
+    } else {
+        format!("file:///{enc}")
+    }
+}
+
 pub fn ensure_host_module(plugin_dir: &std::path::Path, runtime: &str) -> Result<(), String> {
     std::fs::create_dir_all(plugin_dir)
         .map_err(|e| format!("建插件目录失败 {}: {e}", plugin_dir.display()))?;
@@ -289,7 +328,7 @@ pub fn ensure_host_module(plugin_dir: &std::path::Path, runtime: &str) -> Result
         )
     } else {
         let core = crate::runner::core_host_path()
-            .map(|p| p.display().to_string())
+            .map(|p| import_path_from(plugin_dir, &p))
             .unwrap_or_else(|| "host.mjs".to_string());
         // 具名导出也要给：插件写 `import {{ http_fetch }} from './panel-host.mjs'` 是常态
         // （cmcc 就这样）。`export *` 只转发核心自己的导出，实例上的 op 转发不出去 ——
