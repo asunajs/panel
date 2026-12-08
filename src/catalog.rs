@@ -194,6 +194,17 @@ pub fn version_gt(a: &str, b: &str) -> bool {
     false
 }
 
+/// catalog 里的 id 会被拼进目录名（staging / 备份 / 兜底文件名），先过白名单。
+/// 它是**外部数据**：`../` 或路径分隔符进来就能写到插件目录外面去。
+fn safe_id(id: &str) -> Option<String> {
+    if id.is_empty() || id.len() > 64 || id.contains("..") {
+        return None;
+    }
+    let ok = id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if ok { Some(id.to_string()) } else { None }
+}
 fn timestamp() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -371,9 +382,10 @@ async fn migrate_once(plugins_dir: &Path, data_dir: &Path, cfg: &Value, log: &Lo
         }
         let Ok(url) = url_of(entry) else { continue };
         // ① 先下到 staging 并校验：失败不碰线上插件。
+        let Some(id) = safe_id(&entry.id) else { continue };
         let stage = data_dir
             .join("plugin-staging")
-            .join(format!("{}-{}", entry.id, timestamp()));
+            .join(format!("{}-{}", id, timestamp()));
         if std::fs::create_dir_all(&stage).is_err() {
             continue;
         }
@@ -383,7 +395,7 @@ async fn migrate_once(plugins_dir: &Path, data_dir: &Path, cfg: &Value, log: &Lo
                 crate::install::verify_sha256(&bytes, Some(&entry.sha256))?;
             }
             let save_name =
-                crate::install::name_from_url(&url).unwrap_or_else(|_| format!("{}.zip", entry.id));
+                crate::install::name_from_url(&url).unwrap_or_else(|_| format!("{id}.zip"));
             crate::install::save_bytes_with_password(&stage, &save_name, &bytes, true, None)
                 .map(|s| s.files.len())
         }

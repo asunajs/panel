@@ -8,6 +8,37 @@ patch 只修 bug。
 
 ---
 
+## 0.10.5（2026-12-08）
+
+**Windows 上插件全部「未加载」—— 生成的 `panel-host.mjs` 里写了绝对路径。**
+
+用户截图（0.10.4，Windows）：迁移那一步是成功的（「换了 5 个 mcloud 3.9.2」），但每个插件
+声明都失败：
+
+```
+Error [ERR_UNSUPPORTED_ESM_URL_SCHEME]: Only URLs with a scheme in: file, data, and node
+are supported by the default ESM loader. On Windows, absolute paths must be valid file://
+URLs. Received protocol 'd:'
+```
+
+原因：`ensure_host_module` 把 runner 的 `host.mjs` **绝对路径**直接塞进 import 语句，
+Windows 上是 `D:\...`，ESM 把盘符当成未知协议。
+
+改法：生成时算**相对路径**（`import_path_from`，正斜杠），`../` 层数按插件根到 runner 的距离；
+并处理 Windows 的 verbatim 前缀（`//?/`、`//./`）、大小写不敏感的盘符；跨盘才退回
+`file://` URL（空格 / `#` / `?` / `%` 转义）。实测生成结果：
+
+```js
+import { createHost } from "../../data/runner/host.mjs";
+```
+
+另外按使用方的要求收掉「界面表达」：插件页那栏（「货架 22:33:42 · 换了 5 个」+「按货架
+检查更新」）、`/api/state.catalog`、`POST /api/plugins/catalog-sync` 全部删掉。0.9 → 0.10 的
+插件迁移只在**启动时跑一次**、只针对**已装**且源码还是旧写法（`panel:host` / `host-api`）的
+插件，结果只进日志 —— 它是迁移，不是给用户看的更新器。
+
+顺带：catalog 里的 `id` 是外部数据，会被拼进 staging / 备份目录名 —— 现在先过白名单
+（只允许字母数字与 `-_.`，不许 `..`），挡路径穿越。
 ## 0.10.4（2026-12-08）
 
 **升级后「按货架换成新版插件」这条链，以前是断的。** 0.10.3 起面板会在启动时读商店货架、

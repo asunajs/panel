@@ -267,40 +267,81 @@ pub const PANEL_HOST_FILE: &str = "panel-host.mjs";
 /// 文件带“不许手改”的头，免得有人当成插件资源去编辑（下次派发就被覆盖回去）。
 /// 从 `from_dir` 到 `target` 的**相对** import 路径（正斜杠）。
 ///
-/// 为什么不用绝对路径：Windows 上 import 一个 `D:\a\b.mjs` 会被 ESM 当成「未知协议 d:」
+/// 为什么不用绝对路径：Windows 上 import 一个裸盘符路径会被 ESM 当成「未知协议 d:」，
 /// 直接抛 ERR_UNSUPPORTED_ESM_URL_SCHEME（2026-12-08 现场截图）。相对路径在所有平台都合法。
-/// 两个目录不在同一棵树（跨盘）时退回 file:// URL。
+///
+/// 几个边界都处理了：
+///   · Windows 的 verbatim / device 前缀（//?/C:/、//./C:/）先剥掉；
+///   · Windows 大小写不敏感，逐段比较时统一小写（C: 与 c: 是同一个盘）；
+///   · 没有公共前缀（跨盘、UNC 不同主机）→ 退回 file:// URL，并把空格 / # / ? / % 转义。
 fn import_path_from(from_dir: &std::path::Path, target: &std::path::Path) -> String {
-    let fa = std::path::absolute(from_dir).ok();
-    let fb = std::path::absolute(target).ok();
-    if let (Some(a), Some(b)) = (fa, fb) {
-        let ac: Vec<_> = a.components().collect();
-        let bc: Vec<_> = b.components().collect();
-        let mut same = 0usize;
-        while same < ac.len() && same < bc.len() && ac[same] == bc[same] {
-            same += 1;
+    fn parts(p: &std::path::Path) -> Option<Vec<String>> {
+        let abs = std::path::absolute(p).ok()?;
+        let s = abs.to_string_lossy().replace('\\', "/");
+        let s = match s.strip_prefix("//?/") {
+            Some(rest) => rest.to_string(),
+            None => s,
+        };
+        let s = match s.strip_prefix("//./") {
+            Some(rest) => rest.to_string(),
+            None => s,
+        };
+        let v: Vec<String> = s
+            .split('/')
+            .filter(|x| !x.is_empty())
+            .map(|x| x.to_string())
+            .collect();
+        if v.is_empty() { None } else { Some(v) }
+    }
+    fn as_file_url(target: &std::path::Path) -> String {
+        let p = target.to_string_lossy().replace('\\', "/");
+        let mut out = String::with_capacity(p.len());
+        for ch in p.chars() {
+            match ch {
+                ' ' => out.push_str("%20"),
+                '#' => out.push_str("%23"),
+                '?' => out.push_str("%3F"),
+                '%' => out.push_str("%25"),
+                c => out.push(c),
+            }
         }
-        if same > 0 {
-            let ups = ac.len().saturating_sub(same);
-            let mut parts: Vec<String> = Vec::new();
-            for _ in 0..ups {
-                parts.push("..".to_string());
-            }
-            for c in &bc[same..] {
-                parts.push(c.as_os_str().to_string_lossy().to_string());
-            }
-            if !parts.is_empty() {
-                let joined = parts.join("/");
-                return if joined.starts_with("..") { joined } else { format!("./{joined}") };
-            }
+        if out.starts_with('/') {
+            format!("file://{out}")
+        } else {
+            format!("file:///{out}")
         }
     }
-    let p = target.to_string_lossy().replace('\\', "/");
-    let enc = p.replace(' ', "%20");
-    if enc.starts_with('/') {
-        format!("file://{enc}")
+    let (Some(a), Some(b)) = (parts(from_dir), parts(target)) else {
+        return as_file_url(target);
+    };
+    let ci = cfg!(windows);
+    let same_seg = |x: &String, y: &String| {
+        if ci {
+            x.eq_ignore_ascii_case(y)
+        } else {
+            x == y
+        }
+    };
+    let mut same = 0usize;
+    while same < a.len() && same < b.len() && same_seg(&a[same], &b[same]) {
+        same += 1;
+    }
+    if same == 0 {
+        return as_file_url(target);
+    }
+    let mut out: Vec<String> = Vec::new();
+    for _ in 0..(a.len() - same) {
+        out.push("..".to_string());
+    }
+    out.extend(b[same..].iter().cloned());
+    if out.is_empty() {
+        return as_file_url(target);
+    }
+    let joined = out.join("/");
+    if joined.starts_with("..") {
+        joined
     } else {
-        format!("file:///{enc}")
+        format!("./{joined}")
     }
 }
 
@@ -619,4 +660,61 @@ pub fn job_op_of(op: &str, value: &Value) -> Option<crate::scheduler::JobOp> {
         },
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod import_path_tests {
+    use super::import_path_from;
+    use std::path::Path;
+
+    #[test]
+    fn 子目录到兄弟目录用点点斜杠() {
+        // 插件根 <root>/plugins/shop，host 在 <root>/data/runner/host.mjs
+        let got = import_path_from(
+            Path::new("/tmp/x/plugins/shop"),
+            Path::new("/tmp/x/data/runner/host.mjs"),
+        );
+        assert_eq!(got, "../../data/runner/host.mjs");
+    }
+
+    #[test]
+    fn 同一目录下加点点斜杠() {
+        let got = import_path_from(Path::new("/tmp/x/plugins"), Path::new("/tmp/x/plugins/host.mjs"));
+        assert_eq!(got, "./host.mjs");
+    }
+
+    #[test]
+    fn 祖先目录也能算() {
+        let got = import_path_from(Path::new("/tmp/x/plugins/a/b"), Path::new("/tmp/x/host.mjs"));
+        assert_eq!(got, "../../../host.mjs");
+    }
+
+    #[test]
+    fn 带空格与中文的目录不会被拼坏() {
+        let got = import_path_from(
+            Path::new("/tmp/有 空格/plugins/shop"),
+            Path::new("/tmp/有 空格/data/runner/host.mjs"),
+        );
+        assert_eq!(got, "../../data/runner/host.mjs");
+        assert!(!got.contains("file://"));
+    }
+
+    #[test]
+    fn 相对路径一定不以盘符或协议开头() {
+        for (a, b) in [
+            ("/tmp/a/b", "/tmp/a/c/d.mjs"),
+            ("/tmp/a", "/tmp/a/b/c/d.mjs"),
+            ("/tmp/a/b/c", "/tmp/a/d.mjs"),
+        ] {
+            let got = import_path_from(Path::new(a), Path::new(b));
+            assert!(
+                got.starts_with('.') || got.starts_with("file://"),
+                "必须是相对路径或 file URL，实际：{got}"
+            );
+            // 冒号只可能出现在 file:// 里
+            if !got.starts_with("file://") {
+                assert!(!got.contains(':'), "相对路径里不该有冒号（Windows 盘符）：{got}");
+            }
+        }
+    }
 }
