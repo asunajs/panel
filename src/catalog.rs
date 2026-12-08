@@ -251,7 +251,15 @@ async fn load_catalog(
         .unwrap_or(DEFAULT_CATALOG)
         .to_string();
     let cache = data_dir.join("catalog.json");
-    let fetched = crate::install::download(&url).await.ok();
+    // raw.githubusercontent.com 会缓存几分钟：刚推上去的货架改动读回来还是旧的（实测 15:57 那次
+    // 读到的仍是上一版，等 90 秒才拿到新的）。加一个查询参数把 CDN 缓存绕开 —— 静态文件，参数被忽略。
+    let bust = if url.contains("raw.githubusercontent.com") {
+        let sep = if url.contains('?') { '&' } else { '?' };
+        format!("{url}{sep}v={}", timestamp())
+    } else {
+        url.clone()
+    };
+    let fetched = crate::install::download(&bust).await.ok();
     let text = match fetched {
         Some(bytes) => {
             let t = String::from_utf8_lossy(&bytes).to_string();
