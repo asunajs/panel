@@ -7,7 +7,7 @@ name: Release
 #   · 构建前必须先跑 `node tools/bundle/build.mjs` —— llrt_core 的 build.rs
 #     要读 vendor/llrt/bundle/js（不在 git 里，见 Cargo.toml 顶注）。
 #   · TLS 是硬依赖（native-tls，Linux = OpenSSL）：musl 静态链接必须带
-#     `--features vendored-openssl`，否则产物带 NEEDED 段、丢到别的设备跑不了。
+#     0.10.2 起没有 vendored-openssl 了：面板只剩 rustls，不链 OpenSSL，静态产物自包含。
 #     0.3 的 slim 档（--no-default-features 不带 TLS）在 0.4 不存在——
 #     fetch/通知都依赖 TLS，没有「功能残了但能跑」的中间态可发。
 #   · 没有 Windows 档：LLRT 不支持 Windows。
@@ -108,7 +108,7 @@ jobs:
           # OpenSSL 必须**静态编进**二进制（vendored）：「目标机不用装任何东西」与
           # 「tls:'native' 能谈 CBC 套件」同时成立。不带这个 feature 的话产物带
           # NEEDED 段，下面的断言会红 —— 也就是说这个组合跑不了。
-          cargo build --release --target ${{ matrix.target }} --features vendored-openssl
+          cargo build --release --target ${{ matrix.target }}
 
       - name: 校验产物（架构 + 静态链接）
         run: |

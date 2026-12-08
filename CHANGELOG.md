@@ -8,6 +8,11 @@ patch 只修 bug。
 
 ---
 
+## 0.10.3（2026-12-08）
+
+- `release.yml` 里还带着 `--features vendored-openssl` —— 那个 feature 0.10.2 已经删了，
+  于是 Linux 两个目标直接编不过（Windows 不走那条参数，所以它成功了，v0.10.2 只有 Windows 资产）。
+  现在去掉这个参数；顺带把 workflow 里两处讲 OpenSSL 的注释改成实情。
 ## 0.10.2（2026-12-08）
 
 **砍掉 native-tls / vendored OpenSSL。** 面板只剩一套 TLS：rustls + 内置根证书。
