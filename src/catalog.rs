@@ -156,7 +156,7 @@ pub fn has_legacy(root: &Path) -> bool {
         for ent in rd.flatten() {
             let p = ent.path();
             let name = ent.file_name().to_string_lossy().to_string();
-            if name == "node_modules" || name == "panel-host.mjs" || name.ends_with(".bak") {
+            if name == "node_modules" || name == "panel-host.mjs" || name.contains(".bak") {
                 continue;
             }
             if p.is_dir() {
@@ -204,9 +204,14 @@ pub fn version_gt(a: &str, b: &str) -> bool {
 }
 
 /// 备份目录（`<root>.bak-<时间戳>`）。
-fn backup(root: &Path) -> Result<PathBuf, String> {
+fn backup(root: &Path, data_dir: &Path, label: &str) -> Result<PathBuf, String> {
     let ts = timestamp();
-    let dst = PathBuf::from(format!("{}.bak-{ts}", root.display()));
+    // 备份一律放到 `<data>/plugin-backup/`：写进 `plugins/` 的话，单文件插件的 root 就是
+    // `plugins/`，下一轮扫描会扫到备份里的旧源码，又判成「0.9 写法」无限重装
+    // （2026-12-08 演练第二轮实测）。
+    let dir = data_dir.join("plugin-backup");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建备份目录失败：{e}"))?;
+    let dst = dir.join(format!("{label}-{ts}"));
     fn copy(src: &Path, dst: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(dst)?;
         for ent in std::fs::read_dir(src)?.flatten() {
@@ -378,7 +383,7 @@ async fn run(
         } else if let Some(b) = backed.get(&root) {
             Some(b.clone()) // 这一轮已经备份过这个 root
         } else {
-            match backup(&root) {
+            match backup(&root, data_dir, &name) {
                 Ok(b) => {
                     backed.insert(root.clone(), b.clone());
                     Some(b)
