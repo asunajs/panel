@@ -738,6 +738,12 @@ pub enum Cmd {
         exit_code: Option<i32>,
         /// 撞上预算被杀了。
         killed: bool,
+        /// 子进程 stderr 的尾巴（失败原因）。
+        ///
+        /// 必须带过来：插件失败时把原因写 stderr，而界面「结果」那一列原来只有
+        /// 「子进程退出码 Some(1)」—— 真正的原因在日志里，用户看到的是「未知错误」
+        /// （2026-12-08 cmcc 两次日常）。
+        stderr_tail: Option<String>,
     },
     /// 改一条任务的调度。`expr = None` 表示恢复插件注册的那条。
     SetSchedule {
@@ -1951,8 +1957,8 @@ impl Inner {
                 self.adopt_mode.remove(&plugin);
                 let _ = reply.send(n);
             }
-            Cmd::ChildFinished { run_id, exit_code, killed } => {
-                self.finish_child(run_id, exit_code, killed);
+            Cmd::ChildFinished { run_id, exit_code, killed, stderr_tail } => {
+                self.finish_child(run_id, exit_code, killed, stderr_tail);
                 // 子进程退了一个：等着的队列（手动连点）可以接着跑
                 let names: Vec<String> = self.pending.keys().cloned().collect();
                 for p in names {
@@ -3427,7 +3433,108 @@ impl Inner {
     /// 而这个 worker 紧接着被 `while(true){}` 占住 —— handler 也跟着卡住。
     /// 实测：手动点「运行」在 JS 跑完（30s）之后才收到响应，界面看起来像卡死。
     /// 子进程结束：写结果、推进计划线、喊一声。
-    fn finish_child(&mut self, run_id: i64, exit_code: Option<i32>, killed: bool) {
+    /// 一次运行收尾后要发的通知：失败 / 成功 / 刚熔断。
+    ///
+    /// 为什么单独一个函数：收尾有两条路 —— `finish`（进程内，只剩单测在走）和
+    /// `finish_child`（真进程，生产上只走这条）。通知原来只写在 `finish` 里，
+    /// 切到「一条任务一个进程」之后**再也没人发过**：2026-12-04 之后铃铛一条不涨，
+    /// 界面里还挂着 12-04 那几条（2026-12-08 现场）。两条路必须共用这一份判定。
+    fn notify_finished(
+        &self,
+        plugin: &str,
+        task: &str,
+        run_id: i64,
+        error: Option<&String>,
+        cancelled: bool,
+        was_tripped: bool,
+    ) {
+        // 失败和「刚刚熔断」都要通知：面板是没人的时候在跑东西的地方，
+        // 只把错误写进日志等于默认有人会去翻。
+        // 内部运行（一次性调用 / hidden 任务）是插件自己的实现细节：
+        // 成功不记，失败**进铃铛但不推送** —— 央视频 8 个号各挂一次就是 8 条推送。
+        let internal = self
+            .find(plugin, task)
+            .map(|i| self.tasks[i].hidden)
+            .unwrap_or(false);
+        if let Some(e) = error.filter(|_| !cancelled) {
+            crate::notify::record_bg(
+                self.db.clone(),
+                self.log.clone(),
+                self.config.clone(),
+                crate::notify::Notice {
+                    push: !internal,
+                    event: "task_fail",
+                    level: "error",
+                    plugin: plugin.to_string(),
+                    task: Some(task.to_string()),
+                    run_id: (run_id >= 0).then_some(run_id),
+                    title: format!("任务 {task} 失败"),
+                    body: e.clone(),
+                },
+            );
+        }
+        // 成功也通知：有人只想「跑完通知一声」，或者只订某个插件的每次运行。
+        // 但成功是高频事件，**先问一句有没有人订阅**再记 —— 否则每次运行都往铃铛表塞一条，
+        // 500 条上限几天就滚完，真故障反而被挤掉。
+        if error.is_none()
+            && !cancelled
+            && !internal
+            && crate::notify::wants_event(&self.config, "task_ok", plugin)
+        {
+            // ⚠ 用收尾时算好的时长，不要用 `now - last_run`：后者在 advance 里刚被
+            //   刷成本次完成时刻，减出来永远是 0.0 秒（2026-11-16 现场）。
+            let took = self
+                .find(plugin, task)
+                .and_then(|i| self.tasks[i].last_took_ms);
+            let body = match took {
+                Some(ms) => format!("任务 {task} 用时 {:.1} 秒，正常结束", ms as f64 / 1000.0),
+                None => format!("任务 {task} 正常结束"),
+            };
+            crate::notify::record_bg(
+                self.db.clone(),
+                self.log.clone(),
+                self.config.clone(),
+                crate::notify::Notice {
+                    push: true,
+                    event: "task_ok",
+                    level: "info",
+                    plugin: plugin.to_string(),
+                    task: Some(task.to_string()),
+                    run_id: (run_id >= 0).then_some(run_id),
+                    title: format!("任务 {task} 成功"),
+                    body,
+                },
+            );
+        }
+        let now_tripped = self
+            .find(plugin, task)
+            .map(|i| self.tasks[i].tripped)
+            .unwrap_or(false);
+        if now_tripped && !was_tripped {
+            crate::notify::record_bg(
+                self.db.clone(),
+                self.log.clone(),
+                self.config.clone(),
+                crate::notify::Notice {
+                    push: true,
+                    event: "circuit",
+                    level: "error",
+                    plugin: plugin.to_string(),
+                    task: Some(task.to_string()),
+                    run_id: None,
+                    title: format!("任务 {task} 已熔断"),
+                    body: "连续失败达到阈值，已暂停派发；检查完可以手动恢复".to_string(),
+                },
+            );
+        }
+    }
+    fn finish_child(
+        &mut self,
+        run_id: i64,
+        exit_code: Option<i32>,
+        killed: bool,
+        stderr_tail: Option<String>,
+    ) {
         let Some(child) = self.children.remove(&run_id) else {
             return; // 重复的 Finished（或重启前的旧 id）
         };
@@ -3437,12 +3544,35 @@ impl Inner {
             crate::runner::global().revoke(t);
         }
         let ok = exit_code == Some(0);
+        // 失败原因**优先用插件自己写的**（stderr 尾巴）：它才是「为什么」；
+        // 退出码只说明「死了」。两者都给出来，界面才不是「未知错误」。
+        // ⚠ 取**第一行带 Error 的那句**，不要取最后一行：插件写的是 `e.stack`，
+        // 最后一行永远是 `at async file:///…` 这种栈底帧 —— 界面与通知里就成了
+        // 「子进程退出码 Some(1)：at async file:///…」，等于没说（2026-12-08 现场）。
+        let tail = stderr_tail.as_deref().map(|t| {
+            let lines: Vec<&str> = t.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+            lines
+                .iter()
+                .find(|l| l.starts_with("Error") || l.contains("error:"))
+                .or_else(|| lines.first())
+                .map(|l| l.to_string())
+                .unwrap_or_default()
+        });
+        let tail = tail.as_deref().filter(|t| !t.is_empty());
         let (status, err) = if ok {
             ("ok", None)
         } else if killed {
-            ("error", Some(format!("超过预算被杀（退出码 {:?}）", exit_code)))
+            let base = format!("超过预算被杀（退出码 {:?}）", exit_code);
+            ("error", Some(match tail {
+                Some(t) => format!("{base}：{t}"),
+                None => base,
+            }))
         } else {
-            ("error", Some(format!("子进程退出码 {:?}", exit_code)))
+            let base = format!("子进程退出码 {:?}", exit_code);
+            ("error", Some(match tail {
+                Some(t) => format!("{base}：{t}"),
+                None => base,
+            }))
         };
         // runs 行由子进程自己回填（它可能比这里先写）；这里只补没写的，避免覆盖真实原因。
         let (db, log) = (self.db.clone(), self.log.clone());
@@ -3458,6 +3588,10 @@ impl Inner {
             });
         }
         // 记账：这一拍是 ok 还是失败，只影响统计与熔断，不影响计划线（已经走过了）。
+        let was_tripped = self
+            .find(&plugin, &task)
+            .map(|i| self.tasks[i].tripped)
+            .unwrap_or(false);
         if let Some(i) = self.find(&plugin, &task) {
             self.tasks[i].runs += 1;
             self.tasks[i].in_flight = false;
@@ -3486,6 +3620,9 @@ impl Inner {
             if ok { Level::Info } else { Level::Warn },
             format!("任务 {task} {}（{took} 秒）", if ok { "完成" } else { "失败" }),
         );
+        // 真进程这条路也要发通知（`finish` 那份是进程内的老路，生产上走不到）。
+        // `killed`（预算耗尽）是真失败，不是「被中止」——`cancelled` 给 false。
+        self.notify_finished(&plugin, &task, run_id, err.as_ref(), false, was_tripped);
     }
     /// 起一个一次性子进程跑这一拍（见 src/childrun.rs）。
     ///
@@ -3659,7 +3796,7 @@ impl Inner {
                 Ok(c) => c,
                 Err(e) => {
                     log.emit(&child.plugin, Some(run_id), Level::Error, format!("起子进程失败: {e}"));
-                    let _ = tx.send(Cmd::ChildFinished { run_id, exit_code: None, killed: false });
+                    let _ = tx.send(Cmd::ChildFinished { run_id, exit_code: None, killed: false, stderr_tail: None });
                     return;
                 }
             };
@@ -3703,7 +3840,7 @@ impl Inner {
                     log.emit(&child.plugin, Some(run_id), Level::Error, format!("子进程报错: {t}"));
                 }
             }
-            let _ = tx.send(Cmd::ChildFinished { run_id, exit_code, killed });
+            let _ = tx.send(Cmd::ChildFinished { run_id, exit_code, killed, stderr_tail });
         });
         // 界面要知道「这条在跑」：显示「已跑 mm:ss / 预算 …」，也是第二次执行排队的依据。
         if let Some(i) = self.find(&plugin, &task) {
@@ -4007,88 +4144,8 @@ impl Inner {
                 ),
             );
         }
-        // 失败和「刚刚熔断」都要通知：面板是没人的时候在跑东西的地方，
-        // 只把错误写进日志等于默认有人会去翻。
-        // 内部运行（一次性调用 / hidden 任务）是插件自己的实现细节：
-        // 成功不记（见下），失败**进铃铛但不推送** —— 央视频 8 个号各挂一次就是 8 条推送
-        // （现场：ServerChan 被灌满）。留痕可查，不打扰。
-        let internal = self
-            .find(plugin, task)
-            .map(|i| self.tasks[i].hidden)
-            .unwrap_or(false);
-        if let Some(e) = error.as_ref().filter(|_| !cancelled) {
-            crate::notify::record_bg(
-                self.db.clone(),
-                self.log.clone(),
-                self.config.clone(),
-                crate::notify::Notice {
-                    push: !internal,
-                    event: "task_fail",
-                    level: "error",
-                    plugin: plugin.to_string(),
-                    task: Some(task.to_string()),
-                    run_id: (run_id >= 0).then_some(run_id),
-                    title: format!("任务 {task} 失败"),
-                    body: e.clone(),
-                },
-            );
-        }
-        // 成功也通知：有人只想「跑完通知一声」，或者只订某个插件的每次运行。
-        // 但成功是高频事件，**先问一句有没有人订阅**再记 —— 否则每次运行都往铃铛表塞一条，
-        // 500 条上限几天就滚完，真故障反而被挤掉。
-        //
-        // 内部运行成功**根本不记**：同上，它们是实现细节。
-        if error.is_none()
-            && !cancelled
-            && !internal
-            && crate::notify::wants_event(&self.config, "task_ok", plugin)
-        {
-            // ⚠ 用收尾时算好的时长，不要用 `now - last_run`：后者在 advance 里刚被
-            //   刷成本次完成时刻，减出来永远是 0.0 秒（2026-11-16 现场）。
-            let took = self
-                .find(plugin, task)
-                .and_then(|i| self.tasks[i].last_took_ms);
-            let body = match took {
-                Some(ms) => format!("任务 {task} 用时 {:.1} 秒，正常结束", ms as f64 / 1000.0),
-                None => format!("任务 {task} 正常结束"),
-            };
-            crate::notify::record_bg(
-                self.db.clone(),
-                self.log.clone(),
-                self.config.clone(),
-                crate::notify::Notice {
-                    push: true,
-                    event: "task_ok",
-                    level: "info",
-                    plugin: plugin.to_string(),
-                    task: Some(task.to_string()),
-                    run_id: (run_id >= 0).then_some(run_id),
-                    title: format!("任务 {task} 成功"),
-                    body,
-                },
-            );
-        }
-        let now_tripped = self
-            .find(plugin, task)
-            .map(|i| self.tasks[i].tripped)
-            .unwrap_or(false);
-        if now_tripped && !was_tripped {
-            crate::notify::record_bg(
-                self.db.clone(),
-                self.log.clone(),
-                self.config.clone(),
-                crate::notify::Notice {
-                    push: true,
-                    event: "circuit",
-                    level: "error",
-                    plugin: plugin.to_string(),
-                    task: Some(task.to_string()),
-                    run_id: None,
-                    title: format!("任务 {task} 已熔断"),
-                    body: "连续失败达到阈值，已暂停派发；检查完可以手动恢复".to_string(),
-                },
-            );
-        }
+        // 通知逻辑在 notify_finished 里，和真进程那条路共用一份（见那里的注释）。
+        self.notify_finished(plugin, task, run_id, error.as_ref(), cancelled, was_tripped);
         if let Some(e) = error.as_ref().filter(|_| !cancelled) {
             self.log.emit(
                 plugin,
