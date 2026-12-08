@@ -8,32 +8,39 @@ patch 只修 bug。
 
 ---
 
-## 0.10.0（未发布）
+## 0.10.0（2026-12-08）
 
-**一条任务 = 一个进程。** 面板不再把插件装进自己的进程里跑，运行时可以换成 node。
+**一条任务 = 一个进程。** 面板不再把插件装进自己的进程里跑，运行时是外部 node / bun。
 
-- **任务**：到点 → 写一条运行记录 → 起一个子进程（panel __run）跑 handler → 退出。
+- **任务**：到点 → 写一条运行记录 → 起一个子进程（`panel __run`）跑 handler → 退出。
   插件忙不忙、在不在内存里，都不再影响「这一拍跑不跑」。
-- **界面**：/plugins/<名字>/… 的非静态请求同样起一个进程（panel __web）。
+- **界面**：`/plugins/<名字>/…` 的非静态请求同样起一个进程（`panel __web`）。
   静态文件照旧由面板直接发，不需要插件在内存里。
-- **声明**：安装 / 重载 / 启动扫描时跑一次 panel __declare，拿到这个插件注册了哪些 cron。
-- **运行时可选**：plugins.runtime = "node" 时用 Node 跑（plugins.node_bin 指定 node 路径）；
-  缺省仍是 **llrt** —— 换运行时是行为变更，必须显式开。
-- **同步 API 有桥**：http_fetch / sqlite_*_sync / ws_* 在 node 下也能用
-  （worker + 共享内存实现「阻塞等异步」；WS 连接仍由面板代管）。
-- **host.run_once 语义变了**：以前是「同一个 runtime 里排队」，现在每个请求起一个进程，
-  **真并行**（受 run.max_concurrent 限制），请求落库，子进程崩了也不丢。
-- readyz 的 plugins 改成「装了几个」，另加 loaded（真正有 runtime 的个数）。
-- **删掉 `host.run_once`**：并发与拆分交回插件（Node 里 `Promise.all`，llrt 里顺序循环）。
-  它原来是「避免占住唯一执行位」的手段，一条任务一个进程之后这个理由不成立了；`oneoff` 表一并 DROP。
-- **`set_job_*` 在声明期和运行期都能用了**：面板不再加载插件之后，子进程里没有调度器，
-  这两个时机调 `set_job_summary/blockers/paused/schedule` 会报「没有任务表」。现在声明期攒着
-  随声明带回、运行期直接 POST 回面板。
-- **node 插件的 WebUI 声明补全**：`register_web` 与 `host.sidebar` 之前没映射到调度器，
-  侧栏入口和「这个插件有没有界面」的判定都会丢（shop 声明时报「0 条注册」）。
+- **声明**：安装 / 重载 / 启动扫描时跑一次 `panel __declare`，拿到这个插件注册了哪些 cron。
+- **运行时**：`plugins.runtime` = `node`（缺省）或 `bun`，`plugins.runtime_bin` 指路径。
+  **llrt 不再是运行时** —— 它 0.9 时编在面板二进制里（`panel:host` 就是它的 native module），
+  0.10 起面板自己不带 JS 引擎，`vendor/llrt` 与 `panel-js` 一起下线。
+- **host 只有一种写法**：`import host from './panel-host.mjs'`（面板把这份文件写在插件根）。
+  0.9 的 `import host from 'panel:host'` 在 node 里解析不了。
+- **同步 API 删了**：`http_fetch` / `sqlite_query_sync` / `sqlite_exec_sync` 与 `ws_*` 同步版，
+  一律改 `await host.fetch` / `host.sqlite_query` / `host.ws_*`。
+- **删掉 `host.run_once`**：并发与拆分交回插件（node 里 `Promise.all`，要串行就 `for await`）。
+  它原来是「避免占住唯一执行位」的手段，一条任务一个进程之后这个理由不成立了。
+- **`set_job_*` 在声明期与运行期都能用**：声明期攒着随声明带回，运行期直接 POST 回面板。
+- **node 插件的 WebUI 声明补全**：`register_web` 与 `host.sidebar` 现在都会映射到调度器。
+- **日志按 400ms 一行行冲**：不再攒够 32 条或等进程退出才发，长任务看着不再像卡死。
+- **插件按货架自动换新**：启动时、加载插件之前，面板读商店货架（`plugins.catalog_url`），
+  把「源码里还有 0.9 写法」或「货架版本更新」的插件整包换成新版；旧目录备份到
+  `<data>/plugin-backup/<名字>-<时间戳>/`。**升级不需要按顺序做任何事。**
 
-没做：面板里那条 **llrt 常驻路径**还在（默认运行时就是它）。要彻底删掉它，前提是所有人都
-用 node —— 那是 0.10.x 之后的决定，不是这一版。
+**升级前必读**
+
+1. 0.9 的插件包直接升上来**跑不起来**（`ERR_UNSUPPORTED_ESM_URL_SCHEME`，插件商店也一样）。
+   面板会按上面那条从货架自动换成新版；货架里没有的私有插件，要自己把导入改成
+   `'./panel-host.mjs'` 再装。
+2. 用了 0.9 同步 API 的插件，即使换到 0.10 也得改代码（改成 `await` 那一版）。
+3. 机器上要有 **node ≥ 20.6**（或 bun ≥ 1.1），在设置 → 插件运行时里选。
+4. `<data>/runtime/…` 之类外接运行时目录不再使用，可以删。
 ## 0.9.11（2026-12-02）
 
 **点一次「现在跑一次」，下一次定时就不跑了 —— 这个吃拍的 bug 修掉了。**

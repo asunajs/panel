@@ -637,8 +637,7 @@ cron 到点 / 界面请求
 
 | 运行时 | 从哪来 | 最低版本 |
 |---|---|---|
-| `llrt`（默认） | 编在面板二进制里，机器上不用装任何东西 | 跟随面板 |
-| `node` | 机器上的 node | 20.6（`--import` 起才有） |
+| `node`（默认） | 机器上的 node | 20.6（`--import` 起才有） |
 | `bun` | 机器上的 bun | 1.1 |
 | 其它（deno 等） | 机器上的同名命令 | 不保证 —— 按 node 语法跑，不兼容的后果用户自负 |
 
@@ -646,11 +645,11 @@ cron 到点 / 界面请求
 保存后立刻探测 `--version` 并显示 `node v24.16.0 ✓ 满足 ≥ 20.6` / `⚠ 需要 ≥ 1.1` / `未找到`。
 **版本太低不拦**：照跑，只是设置页标出来 —— 用户的机器用户说了算。
 
-冷启动（真插件实测）：llrt 230–320 ms，node 50–80 ms。常驻内存都是 0（不跑就没有进程）。
+冷启动（真插件实测）：node 50–80 ms。常驻内存都是 0（不跑就没有进程）。
 
-`host.*` 的来源分两种：llrt 由 rquickjs 直接注入；其它运行时通过 `/api/_runner/*` 回调面板
-（同步 API 用 worker + `Atomics.wait`）。插件看到的是一份 host 实现写在插件目录里的
-`panel-host.mjs`，所以 `import host from './panel-host.mjs'` 在哪都一样。
+`host.*` 只有一条来源：面板把实现写成插件目录里的 `panel-host.mjs`，插件 `import host
+from './panel-host.mjs'`。调用走 `/api/_runner/*` 回调面板；**全是 async**（同步 API 已删）。
+0.9 的 `import host from 'panel:host'` 是内置 llrt 的 native module，0.10 起没有这条路。
 
 ### 权限边界
 
