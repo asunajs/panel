@@ -49,11 +49,11 @@ fn s(v: &Value, k: &str) -> String {
 }
 
 pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| format!("货架不是合法 JSON：{e}"))?;
+    let v: Value = serde_json::from_str(text).map_err(|e| format!("商店清单不是合法 JSON：{e}"))?;
     let list = v
         .get("plugins")
         .and_then(|x| x.as_array())
-        .ok_or_else(|| "货架里没有 plugins 数组".to_string())?;
+        .ok_or_else(|| "商店清单里没有 plugins 数组".to_string())?;
     let mut out = Vec::new();
     for p in list {
         let id = s(p, "id");
@@ -344,14 +344,14 @@ async fn fetch_with_cache(data_dir: &Path, cfg: &Value) -> (Vec<Entry>, String, 
             return (
                 v,
                 format!("{url}（本地缓存）"),
-                Some(format!("取不到货架，改用本地缓存：\n  {}", why.join("\n  "))),
+                Some(format!("取不到商店清单，改用本地缓存：\n  {}", why.join("\n  "))),
             );
         }
     }
     (
         Vec::new(),
         url.clone(),
-        Some(format!("取不到货架，本地也没有缓存：\n  {}", why.join("\n  "))),
+        Some(format!("取不到商店清单，本地也没有缓存：\n  {}", why.join("\n  "))),
     )
 }
 
@@ -412,7 +412,7 @@ pub async fn sync_now(plugins_dir: &Path, data_dir: &Path, cfg: &Value, log: &Lo
     rep.total = entries.len();
     if let Some(e) = net_err {
         rep.problems.push(e.clone());
-        log.emit("panel", None, Level::Warn, format!("按货架换插件：{e}"));
+        log.emit("panel", None, Level::Warn, format!("从商店更新插件：{e}"));
     }
     if entries.is_empty() {
         rep.ok = false;
@@ -525,7 +525,7 @@ pub async fn sync_now(plugins_dir: &Path, data_dir: &Path, cfg: &Value, log: &Lo
                     None,
                     Level::Info,
                     format!(
-                        "插件 {name} 已按货架换成 {}（{} 个文件{}）",
+                        "插件 {name} 已更新到 {}（{} 个文件{}）",
                         entry.version,
                         n.min(files + n),
                         bak.map(|b| format!("，旧目录备份 {}", b.display())).unwrap_or_default()
@@ -552,11 +552,17 @@ fn finish(data_dir: &Path, rep: Report) -> Report {
             "warn",
             "plugins-catalog",
             format!(
-                "按货架换插件：{} 项没换成功（第一条：{}）",
+                "从商店更新插件：{} 个没成功（第一条：{}）",
                 rep.problems.len(),
                 rep.problems
                     .first()
-                    .map(|p| p.lines().next().unwrap_or("").to_string())
+                    .map(|p| {
+                        p.lines()
+                            .next()
+                            .unwrap_or("")
+                            .trim_end_matches(['：', ':', ' '])
+                            .to_string()
+                    })
                     .unwrap_or_default()
             ),
         );
@@ -573,7 +579,7 @@ pub async fn sync_before_load(plugins_dir: &Path, data_dir: &Path, cfg: &Value, 
             "panel",
             None,
             Level::Warn,
-            format!("按货架换插件超了 {TOTAL_BUDGET_SECS} 秒，先启动；下次再试"),
+            format!("从商店更新插件超了 {TOTAL_BUDGET_SECS} 秒，先启动；下次再试"),
         ),
     }
 }

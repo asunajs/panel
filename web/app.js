@@ -8943,21 +8943,22 @@ function renderCatalogBar(c) {
 	const head = $("catalog-head");
 	const note = $("catalog-note");
 	if (!c || !c.at) {
-		if (head) head.textContent = "货架：还没跑过";
-		if (note) note.textContent = "点右边「按货架检查更新」把 0.9 写法的插件换成新版。";
+		if (head) head.textContent = "插件更新：还没检查过";
+		if (note) note.textContent = "点右边「从商店更新插件」把旧写法的插件换成新版。";
 		return;
 	}
 	const n = (c.changed || []).length;
 	const bad = (c.problems || []).length;
 	if (head) {
-		head.textContent = (c.ok ? "货架 " : "货架（有问题）") + c.at + (n > 0 ? " · 换了 " + n + " 个" : bad > 0 ? " · 没有换成" : " · 没有要换的");
+		head.textContent = "插件更新 " + c.at + (n > 0 ? " · 更新了 " + n + " 个" : bad > 0 ? " · 没更新成功" : " · 都是最新的");
 	}
 	const bits = [];
 	if (n > 0) {
 		bits.push((c.changed || []).slice(0, 3).map((x) => x.name + " " + (x.from || "旧") + " → " + x.to).join("、") + (n > 3 ? " 等" : ""));
 	}
+	const first = String((c.problems || [])[0] || "").split("\n")[0].replace(/[：:\s]+$/, "");
 	if (bad > 0) {
-		bits.push(bad + " 项没换成：" + String((c.problems || [])[0] || "").split("\n")[0] + (bad > 1 ? " …" : ""));
+		bits.push("没更新成功：" + first + (bad > 1 ? " …" : ""));
 	}
 	if (note) note.textContent = bits.join(" · ") || "一切正常。";
 }
@@ -8973,12 +8974,12 @@ async function runCatalogSync(btn) {
 		});
 		const n = (r.changed || []).length;
 		const bad = (r.problems || []).length;
-		if (n === 0 && bad === 0) toast("货架里没有要换的插件");
-		else if (n > 0 && bad === 0) toast("换了 " + n + " 个插件");
-		else if (n > 0) toast("换了 " + n + " 个，另有 " + bad + " 项失败", true);
-		else toast(bad + " 项没换成：" + String((r.problems || [])[0] || "").split("\n")[0], true);
+		if (n === 0 && bad === 0) toast("插件都是最新的");
+		else if (n > 0 && bad === 0) toast("已更新 " + n + " 个插件");
+		else if (n > 0) toast("更新了 " + n + " 个，另有 " + bad + " 个没成功", true);
+		else toast("没更新成功：" + String((r.problems || [])[0] || "").split("\n")[0], true);
 	} catch (e) {
-		toast("货架同步失败：" + (e.message || String(e)), true);
+		toast("连不上商店清单：" + (e.message || String(e)), true);
 	} finally {
 		btn.disabled = false;
 		btn.textContent = old;
