@@ -1,5 +1,10 @@
 # mcloud 插件迁移（旧面板 → panel-llrt）
 
+> **这份是历史记录，不是现状。** 写于 2026-11-12，那时插件还跑在 llrt 上。
+> 之后的变化：llrt 已下线（插件一律 node/bun）、同步桥与三个同步 op 已删除、
+> `tls:'native'` 不再需要考虑兼容。看当前契约请读 [host-api.md](host-api.md) 与
+> [plugins.md](plugins.md)；这里的读数、阶段与「未决」项都只代表当时。
+
 旧面板（`~/Library/Application Support/plugin-panel`，端口 3030）**已于 2026-11-11 23:5x 停掉**：
 `launchctl bootout com.asunajs.panel` + `…com.asunajs.panel.watchdog`，进程 56333 退出、3030 释放。
 plist 还在 `~/Library/LaunchAgents/`，要恢复就 `launchctl bootstrap`。
@@ -40,7 +45,13 @@ panel-llrt 的 `panel:host` 是**全 async**。插件里 `http_fetch`/`sqlite_*`
 | `smtp_send` | 没有 | v1 不做（插件里只在推送通道用到） |
 | `tls: 'native'`（legacy CBC 套件） | LLRT 用 rustls | 见 [engine.md](engine.md) §7 未决；live 的主机可能连不上 |
 
-## 3. 同步桥（新增能力，不是兼容垫片）
+## 3. 同步桥（已删除 —— 历史记录）
+
+> 这一节描述的东西**已经不存在了**：llrt 下线后插件一律 node/bun，
+> 同步桥（`sync-bridge.mjs` / `sync-worker.mjs`）连同 `http_fetch`、
+> `sqlite_query_sync`、`sqlite_exec_sync` 三个同步 op 已全部删除，
+> 插件改用 `await host.fetch` / `sqlite_query` / `sqlite_exec`。
+> 留在这里只为解释当初为什么加过它。
 
 面板侧加**同步 op**：`http_fetch` / `sqlite_query` / `sqlite_exec`。
 
