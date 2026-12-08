@@ -70,6 +70,7 @@ pub async fn run(args: &[String], is_web: bool) -> Result<i32, String> {
         sched: None,
         jobs: None,
         loading: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        loading_logged: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         data_dir: data_dir.clone(),
         plugin_root: root.clone(),
     };
@@ -287,6 +288,7 @@ pub async fn declare(args: &[String]) -> Result<i32, String> {
         sched: None,
         jobs: Some(jobs_tx),
         loading: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        loading_logged: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         data_dir: data_dir.clone(),
         plugin_root: root.clone(),
     };

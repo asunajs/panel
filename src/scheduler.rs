@@ -2677,6 +2677,7 @@ impl Inner {
             jobs: None,
             // 顶层求值阶段：加载期打的信息降成 debug（见 hostapi::emit）。
             loading: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        loading_logged: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             data_dir,
             plugin_root: root.clone(),
         };

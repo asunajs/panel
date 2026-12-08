@@ -1190,6 +1190,7 @@ async fn api_test_js(
             sched: None,
             jobs: None,
             loading: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        loading_logged: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             data_dir: st.data_dir.clone(),
             // 试跑不是某个插件目录里的文件，plugin_dir() 回 null
             plugin_root: None,

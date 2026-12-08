@@ -95,13 +95,23 @@ let loading = false;
 /// 导出给 declare.mjs 用：那边没有 host 实例（核心是 load() 进来的），只有模块级函数。
 export function setLoading(v) {
   loading = !!v;
+  // 每次进入加载期重新计数：一次进程只放行一条「开始加载」。
+  if (loading) loadingLogged = false;
 }
 
-// 加载期（入口文件顶层求值）的 info **直接丢**：一条任务一个进程，顶层每次都重跑，
+// 加载期（入口文件顶层求值）的 info 基本丢掉：一条任务一个进程，顶层每次都重跑，
 // 「插件已加载 v…」这类播报每轮刷一条。降到 debug 不够（日志页切「全部」照样满屏）。
 // 加载期只留 warn/error —— 那才是「这次加载出事了」。
+//
+// 但**第一条要放行**：否则「派发 → 插件第一行业务日志」之间是一个纯空白
+// （2026-12-07 mcloud-daily 有 3 分 9 秒），界面上看起来就是卡死。
+// 留一条就足以把「进程起来了、正在加载」和「根本没起来」区分开。
+let loadingLogged = false;
 const logFn = (level) => (message) => {
-  if (loading && level === 'info') return;
+  if (loading && level === 'info') {
+    if (loadingLogged) return;
+    loadingLogged = true;
+  }
   enqueueLog(level, message);
 };
 

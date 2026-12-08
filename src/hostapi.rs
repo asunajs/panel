@@ -52,6 +52,12 @@ pub struct HostHandle {
     /// 数据目录：插件自己的配置在 `<data_dir>/plugin-data/<name>/config.json`。
     /// 现在是不是「插件顶层正在求值」（加载期）。见 emit 里的 info 降级规则。
     pub loading: Arc<std::sync::atomic::AtomicBool>,
+    /// 这次加载已经放行过一条 info 了吗（只放第一条「开始加载」）。
+    ///
+    /// 为什么留一条：加载期整段静默的话，界面上「派发 → 插件第一行业务日志」
+    /// 之间是一个纯空白（2026-12-07 mcloud-daily 有 3 分 9 秒），看起来像卡死。
+    /// 留一条就足以把「进程起来了、正在加载」和「根本没起来」区分开。
+    pub loading_logged: Arc<std::sync::atomic::AtomicBool>,
     pub data_dir: std::path::PathBuf,
     /// 目录式插件自己的目录（`plugins/<name>/`）；单文件插件是 `None`。
     ///
@@ -330,7 +336,11 @@ fn emit(ctx: &Ctx<'_>, level: Level, msg: String) -> Result<()> {
     // 「插件 X 已声明（N 条注册，运行时 Y）」由面板在声明时记一条就够了。
     // 加载期只保留 warn/error —— 那才是「这次加载出事了」。
     if h.loading.load(std::sync::atomic::Ordering::SeqCst) && level == Level::Info {
-        return Ok(());
+        // 加载期只放行**第一条** info：它就是「开始加载」那个锚点。
+        // 其余照旧丢掉（顶层播报每轮都会重跑，全留会刷屏）。
+        if h.loading_logged.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
     }
     h.log.emit(&h.plugin, h.inv.run_id(), level, msg);
     Ok(())
