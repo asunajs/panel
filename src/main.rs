@@ -302,6 +302,7 @@ async fn main() -> Result<(), String> {
 
     // 插件在后台加载：监听先起来，界面立刻能打开。
     let plugins_dir_for_load = plugins_dir.clone();
+    let data_dir_for_load = data_dir.clone();
     let _load_task = {
         let sched = sched.clone();
         let log = log.clone();
@@ -315,6 +316,18 @@ async fn main() -> Result<(), String> {
             for name in panel_lib::db::plugin_suspended_names(&db).await {
                 let _ = sched.set_suspended(&name, true).await;
             }
+            // 0.9 → 0.10：插件契约换了（`panel:host` → `./panel-host.mjs`）。升上来的老包
+            // 一个都跑不起来（含插件商店，而商店是唯一的自救通道），所以**加载之前**
+            // 先从货架把需要的换成新版。带总超时、失败不挡启动；私有插件不动。
+            let cfg_json: serde_json::Value =
+                serde_json::from_str(&cfg.snapshot()).unwrap_or(serde_json::Value::Null);
+            panel_lib::catalog::sync_before_load(
+                &plugins_dir_for_load,
+                &data_dir_for_load,
+                &cfg_json,
+                &log,
+            )
+            .await;
             load_all(&plugins_dir_for_load, &sched, &log, &db, &errs, &cfg, &ui_version).await;
         })
     };

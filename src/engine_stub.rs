@@ -10,8 +10,8 @@ use serde_json::Value as Json;
 
 pub use crate::invocation::Invocation;
 
-const NO_ENGINE: &str = "这一版面板不带 JS 引擎：插件请用 node / bun 运行时，\
-或先下载 llrt 运行时（设置 → 插件运行时）";
+const NO_ENGINE: &str = "这一版面板不带 JS 引擎：插件请用 node / bun 运行时（设置 → 插件运行时）。\
+插件一律 import host from './panel-host.mjs'（面板会把它放在插件根）。";
 
 /// 与 `crate::engine::Plugin` 同名同签名；永远造不出来。
 pub struct Plugin;

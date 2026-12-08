@@ -13,6 +13,7 @@ use std::path::PathBuf;
 pub mod alerts;
 pub mod auth;
 pub mod backup;
+pub mod catalog;
 pub mod backup_crypto;
 pub mod config;
 pub mod config_store;
