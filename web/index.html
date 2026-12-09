@@ -1,9 +1,13 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" translate="no" class="notranslate" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
+    <!-- 不要翻译这一页：界面上有 INFO / WARN / ERROR / DEBUG 这类英文等级与 node、bun 之类的名字，
+         浏览器翻译会把它们也翻成中文（实测：INFO 旁边被插入一个「信息」，把 58px 的列宽挤爆）。
+         translate="no" + notranslate 是 Chrome/Edge/Google 翻译认的约定。 -->
+    <meta name="google" content="notranslate" />
     <title>插件面板</title>
     <!-- 主题必须在**第一帧之前**定下来（否则 dark 模式刷新时会闪白）。
          首屏 HTML 里写的是 data-theme="light"，用户选的深色是 app.js（255KB，在 body 末尾）

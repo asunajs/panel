@@ -8,6 +8,30 @@ patch 只修 bug。
 
 ---
 
+## 0.10.8（2026-12-09）
+
+**面板页面声明「不要翻译」。**
+
+浏览器翻译会把界面上的英文等级一起翻掉 —— 实测有用户看到日志列里 `INFO` 旁边被插入一个「信息」，
+把 58px 的列宽挤爆、行高也乱了。`node` / `bun` / `INFO` / `WARN` / `ERROR` / `DEBUG` 这些是**字面量**，
+翻过来既不对也放不下。
+
+三处 HTML 都加了：
+
+```html
+<html lang="zh-CN" translate="no" class="notranslate" data-theme="light">
+  <meta name="google" content="notranslate" />
+```
+
+- `web/index.html`（主界面）
+- `web/error.html`（错误页）
+- `web/ui-kit.html`（UI 套件预览）
+
+`translate="no"` + `notranslate` 类是 Chrome / Edge / Google 翻译认的约定；`meta google notranslate`
+是它更早的写法，两套一起给。实测三个页面从服务端发出来都带上了。
+
+（插件自己的界面（`<name>.webui/`）是插件提供的 HTML，面板不改它的字节；插件要禁翻译得自己在
+自己的 `index.html` 上写同样的属性。）
 ## 0.10.7（2026-12-09）
 
 **没有 node / bun 的机器，面板现在能帮用户装一份。**
