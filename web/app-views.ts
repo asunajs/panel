@@ -57,31 +57,26 @@ function renderCards() {
   if (!state.loaded) {
     clear(engine);
     clear(taskBox);
-    skeletonCards(engine, 4);
+    skeletonCards(engine, 3);
     skeletonCards(taskBox, 4);
     return;
   }
   const s = state.stats || {};
   const busy = state.plugins.filter((p) => p.busy).length;
   const tripped = state.tasks.filter((t) => t.tripped).length;
-  const jsNote = s.js_memory_bytes === null
-    ? (s.js_memory_total ? '这次没取到：插件正忙，runtime 锁在它手里' : '还没有已加载的插件')
-    : (s.js_memory_measured ?? 0) < (s.js_memory_total ?? 0)
-      ? s.js_memory_measured + '/' + s.js_memory_total + ' 个 runtime（在跑的不计入）'
-      : '各 runtime 合计';
+
   const heartbeat = s.heartbeat_ms === undefined ? '—' : s.heartbeat_ms.toFixed(1);
   // 磁盘余量**不上仪表盘**：读数留在 /api/state，低于 500 MiB 时由服务端发 alert。
   // 只有「卡片数量」变了才重建；数字（运行时长/圈数/心跳/库大小）每轮都在变，
   // 走 setCard 原地改 —— 每 5s 重造 12 张卡是这页「DOM 节点只涨不跌」的主犯。
   const built =
-    engine.querySelectorAll('.card').length === 4 &&
+    engine.querySelectorAll('.card').length === 3 &&
     taskBox.querySelectorAll('.card').length === 4 &&
-    sameAsLast('cards', [state.plugins.length, state.tasks.length, s.js_memory_bytes === null]);
+    sameAsLast('cards', [state.plugins.length, state.tasks.length]);
   if (built) {
     setCard(engine, '运行时长', humanMs(s.uptime_ms), '自进程启动');
     setCard(engine, '调度循环', String(s.ticks === undefined ? '—' : s.ticks), '每圈一次任务扫描');
     setCard(engine, '心跳', heartbeat, '最近一圈调度耗时', s.heartbeat_ms === undefined ? '' : 'ms');
-    setCard(engine, 'JS 内存', humanBytes(s.js_memory_bytes), jsNote);
     setCard(taskBox, '插件', String(state.plugins.length), busy ? busy + ' 个正在跑' : '全部空闲');
     setCard(taskBox, '任务', String(state.tasks.length), tripped ? tripped + ' 个熔断中' : '全部正常');
     setCard(taskBox, '单次预算', humanMs(s.default_budget_ms), '默认值；单条任务在「任务 → ⋯ → 计划」里改');
@@ -93,7 +88,6 @@ function renderCards() {
       card('运行时长', humanMs(s.uptime_ms), '自进程启动'),
       card('调度循环', String(s.ticks === undefined ? '—' : s.ticks), '每圈一次任务扫描'),
       card('心跳', heartbeat, '最近一圈调度耗时', s.heartbeat_ms === undefined ? '' : 'ms'),
-      card('JS 内存', humanBytes(s.js_memory_bytes), jsNote),
     );
     taskBox.append(
       card('插件', String(state.plugins.length), busy ? busy + ' 个正在跑' : '全部空闲'),

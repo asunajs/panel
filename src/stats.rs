@@ -55,7 +55,6 @@ impl Stats {
             "default_budget_ms": crate::scheduler::default_budget_ms(),
             "max_budget_ms": crate::scheduler::max_budget_ms(),
             // 默认 null（没量到），/api/state 会用量到的值覆盖它。
-            "js_memory_bytes": serde_json::Value::Null,
         })
     }
 }

@@ -2117,13 +2117,10 @@ async fn api_state(State(st): State<AppState>) -> Result<Json<Value>, ApiError> 
     // 排队等执行位的运行：界面上的「排队 N」和「临时调用」折叠区靠它
     let pending = st.sched.pending().await.map_err(internal)?;
     // JS 内存要拿各 runtime 的锁：给 2ms 的耐心，插件正忙就跳过它。
-    // 7 个插件最坏 14ms，而且测量在独立任务里跑（见 scheduler 的 Cmd::Memory）。
-    let (js_mem, measured, total) = st.sched.memory(std::time::Duration::from_millis(2)).await;
-    let mut stats = crate::stats::stats().snapshot();
-    // 一个都没量到就是 null，不报 0（0 会被当成真的测出来了）。
-    stats["js_memory_bytes"] = if measured == 0 { Value::Null } else { json!(js_mem) };
-    stats["js_memory_measured"] = json!(measured);
-    stats["js_memory_total"] = json!(total);
+    // 「JS 内存」不测了：0.10 起插件都跑在独立进程里，面板内没有 JS 引擎可量
+    // （engine_stub 的 memory_usage 恒为 None）。那张卡以前一直显示「— / 还没有已加载的插件」，
+    // 而旁边「插件 8 全部空闲」摆着 —— 自相矛盾的读数比没有更糟，直接删掉。
+    let stats = crate::stats::stats().snapshot();
     // 运行时：一个都没有时界面弹三选一窗口（有 node 或 bun 就完全不打扰，也不写任何文件）。
     let runtime_json = {
         let data_dir = st.data_dir.clone();

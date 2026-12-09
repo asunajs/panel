@@ -168,9 +168,6 @@ interface StatsRow {
   ticks?: number;
   heartbeat_ms?: number;
   /** null = 这次没取到（插件正忙，runtime 锁在它手里）。 */
-  js_memory_bytes?: number | null;
-  js_memory_total?: number;
-  js_memory_measured?: number;
   default_budget_ms?: number;
   max_budget_ms?: number;
   budget_kills?: number;

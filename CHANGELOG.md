@@ -8,6 +8,28 @@ patch 只修 bug。
 
 ---
 
+## 0.10.9（2026-12-09）
+
+**删掉仪表盘上的「JS 内存」卡片。**
+
+它一直显示「— / 还没有已加载的插件」，而正下方就是「插件 8 全部空闲」——自相矛盾的读数比没有更糟。
+
+根因：0.10 起插件跑在独立进程里（一个任务一个进程），面板内**没有 JS 引擎可量**，
+`engine_stub::memory_usage` 恒返回 `None`，所以这张卡永远拿不到数。整条链路一起删了：
+
+- `scheduler.rs`：`Cmd::Memory` 枚举项、`Scheduler::memory()`、处理分支
+- `web.rs`：`/api/state` 不再算 `js_memory_bytes` / `js_memory_measured` / `js_memory_total`
+- `stats.rs`：`js_memory_bytes` 字段
+- `web/app-views.ts`：卡片与 `jsNote` 文案；`web/app-base.ts`：三个类型字段
+- `web_tests.rs`：改成断言这三个字段**不该存在**
+
+仪表盘「引擎」区现在三张卡：运行时长、调度循环、心跳。
+
+实测（无头浏览器）：`engineCards: ["运行时长","调度循环","心跳"]`、`hasJsMem: false`、无 JS 异常；
+`/api/state` 的 `stats` 里已无任何 `memory` 字段。
+
+顺带：`scripts/ui-check.mjs` 里三条还在要求下拉列出 `llrt` 的断言（llrt 已于 0.10.0 下线）改成
+node / bun；「第二行给路径」那条改对判据 —— 按 PATH 名字找到时 `bin` 就是裸名，那时第二行本就为空。
 ## 0.10.8（2026-12-09）
 
 **面板页面声明「不要翻译」。**

@@ -1661,7 +1661,8 @@ async function main() {
   await sleep(700);
   const rtMenu = JSON.parse(await js("JSON.stringify((()=>{const m=document.querySelector('.dropdown-menu:not([hidden])'); if(!m) return {err:'no-menu'}; const items=[...m.querySelectorAll('.dropdown-item')]; return {names:items.map(li=>li.querySelector('span')?.textContent||''), subs:items.map(li=>li.querySelector('.sub')?.textContent||''), width:Math.round(m.getBoundingClientRect().width)};})())"));
   check('运行时下拉能打开', rtSel === 'ok' && !rtMenu.err, rtSel + ' ' + JSON.stringify(rtMenu).slice(0, 120));
-  check('下拉列出 llrt / node / bun 三个候选', (rtMenu.names || []).join('|').includes('llrt') && (rtMenu.names || []).includes('node') && (rtMenu.names || []).includes('bun'), JSON.stringify(rtMenu.names));
+  // llrt 已于 0.10 下线：候选只剩 node / bun（0.10.0 起）。
+  check('下拉列出 node / bun 两个候选', (rtMenu.names || []).includes('node') && (rtMenu.names || []).includes('bun') && !(rtMenu.names || []).includes('llrt'), JSON.stringify(rtMenu.names));
   check('选项里带运行时路径（不是只有名字）', (rtMenu.subs || []).some((s) => /^\//.test(s || '')), JSON.stringify(rtMenu.subs));
   check('下拉菜单够宽（路径放得下，不挤出边框）', Number(rtMenu.width) >= 300, String(rtMenu.width));
   // 版本号必须和名字在**同一行**（第二行是路径）。两行 flex 用 align-items:center 时
@@ -1670,8 +1671,10 @@ async function main() {
   check('版本号和名字同一行（不在两行中间飘）', Math.abs(Number(rtAlign.verTop) - Number(rtAlign.nameTop)) <= 4, JSON.stringify(rtAlign));
   // 内置运行时不该显示 exe 路径（那是面板自己），名字也要说清是「内置」。
   const llrtSub = (rtMenu.subs || [])[0] || '';
-  check('llrt 的第二行说清「面板自带（过渡）」或给外置路径', llrtSub === '面板自带（过渡）' || /^\//.test(llrtSub), llrtSub);
-  check('llrt 就是一个普通运行时名（不叫「内置」）', String((rtMenu.names || [])[0] || '') === 'llrt', JSON.stringify(rtMenu.names));  check('路径单独占第二行（不和版本叠在一起）', rtAlign.subTop === null || Number(rtAlign.subTop) >= Number(rtAlign.nameTop) + 10, JSON.stringify(rtAlign));
+  // 第二行给真实路径 —— 但按 PATH 名字找到时 bin 就是裸名（node），那时没有第二行，
+  // 这两者都是对的：有绝对路径就显示，没有就留空（不是「探测失败」）。
+  check('第一项的第二行要么是绝对路径要么留空（PATH 里按名字找到）', llrtSub === '' || /^\//.test(llrtSub), JSON.stringify(llrtSub));
+  check('第一项就是 node（node 优先，不叫「内置」）', String((rtMenu.names || [])[0] || '') === 'node', JSON.stringify(rtMenu.names));  check('路径单独占第二行（不和版本叠在一起）', rtAlign.subTop === null || Number(rtAlign.subTop) >= Number(rtAlign.nameTop) + 10, JSON.stringify(rtAlign));
   // 选一项要**真的生效**：触发器文案变、表单值变（用户 2026-12-05：「选择也无效」）。
   const pickBun = JSON.parse(await js("JSON.stringify((()=>{const m=document.querySelector('.dropdown-menu:not([hidden])'); if(!m) return {err:'no-menu'}; const it=[...m.querySelectorAll('.dropdown-item')].find(li=>li.dataset.value==='bun'); if(!it) return {err:'no-bun'}; it.click(); const box=document.querySelector('[data-runtime-select]'); const label=box?.querySelector('.dropdown-label')?.textContent||''; const hidden=document.querySelector('input[data-cfg=\"plugins.runtime\"]'); return {label, value: hidden?hidden.value:'(missing)'};})())"));
   check('选 bun 后触发器显示 bun', pickBun.label === 'bun', JSON.stringify(pickBun));
