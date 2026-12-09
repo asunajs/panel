@@ -8,6 +8,55 @@ patch 只修 bug。
 
 ---
 
+## 0.10.7（2026-12-09）
+
+**没有 node / bun 的机器，面板现在能帮用户装一份。**
+
+0.10 起插件一律跑在 node / bun 上，而很多人的机器上两个都没有（面板是单文件二进制，用户从没装过 node）。
+那时的表现是「插件全都没加载起来」，报错只说「如果 node 不在 PATH 里，在设置里填 plugins.runtime_bin」——
+用户不知道该填什么，也不知道有这条路。
+
+三条规矩：
+
+1. **有 node 或 bun 就什么都不做**：不下载、不写 `data/runtime/`、不弹窗、不告警。实测（有 node 的实例）：
+   `any_available=true`、`prompt=false`、`data/runtime` 不存在、`/api/alerts` 为空。
+2. **node 永远优先**：node 能装能跑就绝不装 bun；只有 node 不存在或装不上才降级 bun，且写明原因。
+3. **不自动下载**：56 MB 不该在用户不知情时发生，必须他自己点。
+
+改了什么：
+
+- `src/runtime_install.rs`（新）：现查最新 LTS（npmmirror → nodejs.org，6 小时缓存，查不到才用内置兜底）→
+  按平台算资产名 → 取 `SHASUMS256.txt` 校验 sha256（拿不到就**拒绝安装**）→ 只解出那一个可执行文件 →
+  跑一次 `--version` 自检 → 原子 rename 到 `data/runtime/<kind>/`。node 走 npmmirror/nodejs.org/unofficial-builds，
+  bun 走 GitHub（吃 `net.github_mirrors`）。
+- `config.rs`：`search_candidates` 补上 fnm（`~/.local/share/fnm/node-versions/*/installation/bin`）、
+  nvm（`~/.nvm/versions/node/*/bin`，按**数值**取最新）、asdf、`/opt/homebrew/opt/node/bin` 等位置；
+  `resolve_runtime` 统一决定用哪个（显式 → node → bun → 未找到），并给出 `degraded_from`；
+  `plugin_runtime()` 删掉回落到 `llrt` 的死分支。
+- 三条起进程的路（声明 / 任务 / 界面请求）都改用解析后的 bin，所以「配了 node 但机器上只有 bun」也能跑。
+- `web.rs`：`/api/runtime/probe` 多 `managed` / `managed_version` / `installable` / `any_available` / `prompt` /
+  `using` / `degraded_from`；`/api/state` 多 `runtime` 段；新增 `/api/runtime/lts`、`/install`、`/verify`、`/remove`。
+- 界面：`#runtime-gate` 三选一窗口（手动指定路径 / 我自己去装 / 帮我装 node），**只在两者都没有时弹**；
+  设置 → 插件运行时 顶部一条状态区（有运行时只如实显示，都没有才给三颗按钮）。
+
+实测：
+
+```
+干净环境（PATH=/usr/bin:/bin，空 HOME）
+  prompt=true、告警已推、data/runtime 不存在（不自动下载）
+  LTS 现查 → v26.14.0（source: live）
+点「帮我装 node」
+  12.2 秒装好，node v26.14.0（147239344 字节），managed=true，prompt 变 false
+用托管 node 跑 7 个真插件
+  readyz failed_plugins=0、tasks=5、0 条声明失败
+只有 bun 的机器（配的还是 runtime:node）
+  using=bun、degraded_from=node、7 插件全加载、tasks=5、data/runtime 不存在
+点「帮我装 bun」
+  67.9 秒装好 bun 1.4.5（88661024 字节）
+```
+
+单元测试新增 10 条（资产名 12 种组合、LTS 解析、SHASUMS 取哈希、zip/tar.gz 只取一个文件、
+托管目录删除白名单、nvm 数值排序、fnm 探测、托管版本号读回）。
 ## 0.10.6（2026-12-09）
 
 **issue #16 的三个前端问题 + 一条鉴权行为。**

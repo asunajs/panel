@@ -1835,6 +1835,7 @@ async function refresh() {
     render();
     // 侧栏的插件入口跟着这一轮状态重画（插件可能刚注册/刚卸载）
     renderPluginNav();
+    maybeShowRuntimeGate(data.runtime);
     // 首次成功读到状态后，跑一次「面板已打开」钩子（清单里声明了 on_panel_open 的插件）。
     // 不 await：检查更新是旁路，不能拖住首屏。
     runPanelOpenHooks();
@@ -2326,6 +2327,7 @@ function bind() {
   guardPluginFrame();
 
 
+  wireRuntimeGate();
   $('gate-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const value = ($('token') as HTMLInputElement).value.trim();
@@ -2677,6 +2679,119 @@ async function loadCurrentView(): Promise<void> {
   if (state.view === 'settings') await loadConfig();
 }
 
+
+
+/** 运行时三选一窗口。**只在 node 与 bun 都没有时出现**（服务端 prompt 字段判定），
+ *  有任意一个就永远不弹 —— 不下载、不写文件、不打扰。 */
+let runtimeGateShown = false;
+
+function showRuntimeGate(show: boolean): void {
+  const box = $('runtime-gate');
+  if (!box) return;
+  box.classList.toggle('hidden', !show);
+  if (show) runtimeGateShown = true;
+}
+
+/** 按当前探测结果决定要不要弹。只在「这次会话还没弹过」时弹一次。 */
+function maybeShowRuntimeGate(rt: Record<string, any> | null | undefined): void {
+  if (!rt || runtimeGateShown) return;
+  if (rt.prompt !== true) return;
+  showRuntimeGate(true);
+}
+
+/** 装一份运行时（kind: node / bun）。node 失败时问一句要不要改装 bun。 */
+async function installRuntime(kind: 'node' | 'bun', btn: HTMLButtonElement | null): Promise<boolean> {
+  const hint = $('rt-hint');
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = kind === 'node' ? '下载 node 中…' : '下载 bun 中…'; }
+  if (hint) { hint.textContent = '正在下载并校验（几十 MB，慢网要几分钟）…'; hint.className = 'hint'; }
+  try {
+    const r = await api('/api/runtime/install', { method: 'POST', body: { kind }, write: true });
+    toast('已装好 ' + kind + ' ' + (r.version || '') + '（面板托管）');
+    if (hint) { hint.textContent = '装好了：' + (r.bin || ''); hint.className = 'hint'; }
+    showRuntimeGate(false);
+    runtimeGateShown = true;
+    await loadRuntimeProbe();
+    await refresh();
+    void scanPlugins();
+    return true;
+  } catch (e) {
+    const msg = (e as Error).message || String(e);
+    if (hint) { hint.textContent = msg; hint.className = 'hint hint-err'; }
+    // node 装不上 → 问一句要不要改装 bun（不静默换后端，用户要知道自己在跑 bun）。
+    if (kind === 'node' && (await askConfirm('node 装不上：\n' + msg + '\n\n改装 bun 试试？', '改装 bun'))) {
+      return await installRuntime('bun', btn);
+    }
+    return false;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old; }
+  }
+}
+
+/** 「我自己去装」：给各平台的安装命令与官网，不下载。 */
+function renderSelfInstall(): void {
+  const box = $('rt-self-box');
+  if (!box) return;
+  clear(box);
+  const os = state.os || '';
+  const cmd = os === 'macos'
+    ? 'brew install node'
+    : os === 'windows'
+      ? 'winget install OpenJS.NodeJS.LTS'
+      : 'curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash - && sudo apt install -y nodejs';
+  box.append(el('p', 'muted', '装完回来点一下「重新探测」，或者直接刷新页面。'));
+  const pre = el('pre', 'settings-code', cmd);
+  box.append(pre);
+  const a = el('a', 'btn btn-sm', '打开官网下载页');
+  (a as HTMLAnchorElement).href = 'https://nodejs.org/zh-cn/download';
+  (a as HTMLAnchorElement).target = '_blank';
+  (a as HTMLAnchorElement).rel = 'noopener';
+  const acts = el('div', 'gate-actions');
+  acts.append(a);
+  box.append(acts);
+  box.classList.remove('hidden');
+}
+
+/** 「手动指定路径」：先让服务端验一次 --version，通过才落盘。 */
+async function saveRuntimePath(): Promise<void> {
+  const input = $('rt-path') as HTMLInputElement;
+  const hint = $('rt-hint');
+  const bin = input.value.trim();
+  if (!bin) { if (hint) { hint.textContent = '先填一个路径'; hint.className = 'hint hint-err'; } return; }
+  try {
+    const v = await api('/api/runtime/verify', { method: 'POST', body: { bin }, write: true });
+    const obj = configObject();
+    if (!obj) throw new Error('读不到配置');
+    cfgSet(obj, 'plugins.runtime', 'node');
+    cfgSet(obj, 'plugins.runtime_bin', bin);
+    await api('/api/config', { method: 'PUT', body: { text: JSON.stringify(obj, null, 2) }, write: true });
+    toast('已保存，node ' + (v.version || '') + ' 可用');
+    showRuntimeGate(false);
+    runtimeGateShown = true;
+    await loadRuntimeProbe();
+    await refresh();
+    void scanPlugins();
+  } catch (e) {
+    if (hint) { hint.textContent = (e as Error).message || String(e); hint.className = 'hint hint-err'; }
+  }
+}
+
+/** 接线：三颗按钮 + 两个子面板。 */
+function wireRuntimeGate(): void {
+  $('rt-pick-path')?.addEventListener('click', () => {
+    $('rt-path-box')?.classList.remove('hidden');
+    $('rt-self-box')?.classList.add('hidden');
+    ($('rt-path') as HTMLInputElement)?.focus();
+  });
+  $('rt-pick-self')?.addEventListener('click', () => {
+    $('rt-path-box')?.classList.add('hidden');
+    renderSelfInstall();
+  });
+  $('rt-pick-install')?.addEventListener('click', (ev) => {
+    void installRuntime('node', ev.currentTarget as HTMLButtonElement);
+  });
+  $('rt-path-ok')?.addEventListener('click', () => { void saveRuntimePath(); });
+}
 
 main();
 

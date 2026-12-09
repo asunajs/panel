@@ -845,7 +845,7 @@ async function loadConfig() {
 ///
 /// 这里只列**面板自己认得**的键；插件用的键一律留在下面的「高级：config.json」里，
 /// 保存时按「读原文 → 改表单管的键 → 写回原文」走，别人的键一个都不会丢。
-const CFG_GROUPS: { title: string; note?: string; fields: Record<string, any>[] }[] = [
+const CFG_GROUPS: { title: string; note?: string; extra?: string; fields: Record<string, any>[] }[] = [
   {
     title: '服务',
     note: '改了端口要重启；下面两个开关保存即生效',
@@ -940,6 +940,8 @@ const CFG_GROUPS: { title: string; note?: string; fields: Record<string, any>[] 
   {
     title: '插件运行时',
     note: '改了下一次运行生效（任务与界面请求都是新起的进程）',
+    // 顶部状态区：有 node 或 bun 时只如实显示用的是哪个；都没有才给三颗按钮。
+    extra: 'runtime-status',
     fields: [
       {
         path: 'plugins.runtime',
@@ -1423,6 +1425,93 @@ async function chooseRuntimePath() {
 /// 路径输入框变了（手打 / 选择器回填）：刷新下面那行版本结论。
 async function runtimePathChanged() {
   renderRuntimeFields();
+  renderRuntimeStatus();
+}
+
+
+/** 「插件运行时」卡片顶部的状态区。**如实显示，不主动劝**：
+ *  - node 可用 → 只说用的是哪个；
+ *  - 没 node 有 bun → 说「正在用 bun」（不加「去装 node」的提示）；
+ *  - 都没有 → 红字 + 三颗按钮（和弹窗同一套动作）。 */
+function renderRuntimeStatus(): void {
+  const box = $('runtime-status');
+  if (!box) return;
+  clear(box);
+  const d = RUNTIME_PROBE.data || {};
+  const list = (d.runtimes || []) as Record<string, any>[];
+  const node = list.find((r) => r.name === 'node') || null;
+  const bun = list.find((r) => r.name === 'bun') || null;
+  const using = d.using || '';
+  const degraded = d.degraded_from || '';
+  if (d.any_available) {
+    const who = using === 'bun' ? bun : node;
+    const ver = who && who.version ? ' v' + who.version : '';
+    const line = el('p', 'cfg-unit', '');
+    if (degraded) {
+      line.textContent = 'node 未找到，正在用 bun' + ver;
+    } else {
+      line.textContent = (using || 'node') + ver + ' ✓' + (who && who.managed ? '（面板托管）' : '');
+    }
+    box.append(line);
+    // 托管那份给个删除入口（删掉就回到用户自己那份）。
+    const managed = list.filter((r) => r.managed);
+    for (const m of managed) {
+      const row = el('div', 'cfg-inline');
+      row.append(el('span', 'cfg-unit', '面板托管的 ' + m.name + ' ' + (m.managed_version || '')));
+      const del = el('button', 'btn btn-sm', '删除');
+      del.type = 'button';
+      del.addEventListener('click', () => { void removeRuntime(m.name, del as HTMLButtonElement); });
+      row.append(del);
+      box.append(row);
+    }
+    return;
+  }
+  // 都没有：给三颗按钮，和首次弹窗同一套动作。
+  box.append(el('p', 'cfg-verdict warn', '这台机器上没有 node / bun —— 插件跑不起来。'));
+  const acts = el('div', 'cfg-inline');
+  const b1 = el('button', 'btn btn-sm', '我已经装了，只是没找到');
+  b1.type = 'button';
+  b1.addEventListener('click', () => {
+    // 不弹系统 prompt：页面里本来就有输入框（#rt-path），聚焦它让用户粘路径。
+    const input = $('rt-path') as HTMLInputElement;
+    if (input) {
+      input.focus();
+      toast('把 which node 的输出粘到下面这个框里，再点「验证并保存」');
+    }
+  });
+  const b2 = el('button', 'btn btn-sm', '我自己去装');
+  b2.type = 'button';
+  b2.addEventListener('click', () => {
+    const os = state.os || '';
+    const cmd = os === 'macos'
+      ? 'brew install node'
+      : os === 'windows'
+        ? 'winget install OpenJS.NodeJS.LTS'
+        : 'curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash - && sudo apt install -y nodejs';
+    void navigator.clipboard?.writeText(cmd);
+    toast('已复制安装命令：' + cmd);
+  });
+  const b3 = el('button', 'btn btn-sm btn-primary', '帮我装 node');
+  b3.type = 'button';
+  b3.addEventListener('click', () => { void installRuntime('node', b3 as HTMLButtonElement); });
+  acts.append(b1, b2, b3);
+  box.append(acts);
+}
+
+/** 删掉面板托管的那份运行时。 */
+async function removeRuntime(kind: string, btn: HTMLButtonElement): Promise<void> {
+  if (!(await askConfirm('删掉面板托管的 ' + kind + '？删完就回到系统里那份（没有就又是未找到）。', '删除'))) return;
+  btn.disabled = true;
+  try {
+    await api('/api/runtime/remove', { method: 'POST', body: { kind }, write: true });
+    toast('已删除');
+    await loadRuntimeProbe();
+    await refresh();
+  } catch (e) {
+    toast('删除失败：' + ((e as Error).message || String(e)), true);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function renderConfigForm() {
@@ -1439,6 +1528,12 @@ function renderConfigForm() {
     head.append(el('h3', 'cfg-group-title', g.title));
     if (g.note) head.append(el('span', 'cfg-group-note', g.note));
     sec.append(head);
+    // 卡片级的附加区（目前只有「插件运行时」用）：状态行 + 三颗按钮。
+    if (g.extra === 'runtime-status') {
+      const box = el('div', 'runtime-status');
+      box.id = 'runtime-status';
+      sec.append(box);
+    }
     for (const f of g.fields) {
       const row = el('div', 'cfg-row');
       row.dataset.path = f.path;

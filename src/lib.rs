@@ -37,6 +37,7 @@ pub mod instance;
 pub mod log;
 pub mod manifest;
 pub mod migrate;
+pub mod runtime_install;
 pub mod scheduler;
 pub mod notify;
 pub mod outbound;

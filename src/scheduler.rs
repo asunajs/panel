@@ -3755,7 +3755,12 @@ impl Inner {
             // 两个运行时的命令形状不同，但契约一样：argv + env + 退出码。
             let mut cmd = match (&node_dir, &token) {
                 (Some(dir), Some(_tok)) => {
-                    let mut c = tokio::process::Command::new(crate::config::runtime_bin(&cfg_json, &runtime));
+                    // 解析结果里的 bin：配了 node 但机器上没有时会降级到 bun。
+                    let resolved = crate::config::resolve_runtime(
+                        &cfg_json,
+                        &crate::resolve_dir("PANEL_DATA_DIR", "data"),
+                    );
+                    let mut c = tokio::process::Command::new(&resolved.bin);
                     c.arg(dir.join("run.mjs"))
                         .arg(&child.plugin)
                         .arg(&child.handler)

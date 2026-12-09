@@ -550,15 +550,11 @@ pub fn plugin_runtime() -> String {
             return v.to_ascii_lowercase();
         }
     }
-    // 没配就用「这台机器上真有的那个」：node 优先。
-    // 为什么是 node 而不是 llrt：插件的 CLI、单元测试、作者的开发环境都是 node，
-    // 所有插件本来就该在 node 上跑得起来（同步 API 也已经桥好了）；llrt 是面板管理的
-    // 外置运行时，留给「机器上压根没有 node」的场合（首次启动会自动下载）。
-    if runtime_bin(&serde_json::Value::Null, "node") != "node" {
-        "node".to_string()
-    } else {
-        "llrt".to_string()
-    }
+    // 没配就按「node 优先、没有才 bun」判；两个都没有也返回 node ——
+    // 那时插件跑不起来是事实，界面会问用户怎么处理（见 runtime_install）。
+    // ⚠ 这里**不再回落到 llrt**：llrt 已于 0.10 下线，回落到它只会给出更糊涂的报错。
+    let data = crate::resolve_dir("PANEL_DATA_DIR", "data");
+    resolve_runtime(&serde_json::Value::Null, &data).name
 }
 
 /// 外置的 llrt 运行时在哪：`<data>/runtime/llrt`（存在才算装了）。
@@ -584,18 +580,13 @@ pub fn runtime_bin_byname(runtime: &str) -> String {
     if let Some(p) = which_path(name) {
         return p.display().to_string();
     }
-    let home = std::env::var("HOME").unwrap_or_default();
-    let cands = [
-        format!("/opt/homebrew/bin/{name}"),
-        format!("/usr/local/bin/{name}"),
-        format!("{home}/.volta/bin/{name}"),
-        format!("{home}/.bun/bin/{name}"),
-        format!("{home}/.local/bin/{name}"),
-    ];
-    for c in cands {
-        if std::path::Path::new(&c).is_file() {
-            return c;
-        }
+    let home = crate::platform::home_dir().unwrap_or_default();
+    if let Some(p) = search_candidates(&home, name).into_iter().next() {
+        return p.display().to_string();
+    }
+    let data = crate::resolve_dir("PANEL_DATA_DIR", "data");
+    if let Some(p) = managed_bin(&data, name) {
+        return p.display().to_string();
     }
     name.to_string()
 }
@@ -617,6 +608,166 @@ pub fn runtime_for(plugin: &str, cfg: &serde_json::Value) -> String {
     } else {
         "node".to_string()
     }
+}
+
+/// 面板托管运行时的根：`<data>/runtime/<kind>`。
+///
+/// 用户点「帮我装」时装到这里 —— 不碰系统环境、不需要 root，删掉就回到「用户自己那份」。
+pub fn managed_root(data_dir: &std::path::Path, kind: &str) -> std::path::PathBuf {
+    data_dir.join("runtime").join(kind)
+}
+
+/// 托管那份运行时的可执行文件（存在且是文件才算装了）。
+pub fn managed_bin(data_dir: &std::path::Path, kind: &str) -> Option<std::path::PathBuf> {
+    let exe = if crate::platform::is_windows() {
+        format!("{kind}.exe")
+    } else {
+        kind.to_string()
+    };
+    let p = managed_root(data_dir, kind).join("bin").join(exe);
+    if p.is_file() { Some(p) } else { None }
+}
+
+/// 托管那份运行时写的版本号（`VERSION` 文件，内容如 `v26.14.0`）。
+pub fn managed_version(data_dir: &std::path::Path, kind: &str) -> Option<String> {
+    let p = managed_root(data_dir, kind).join("VERSION");
+    std::fs::read_to_string(p)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// 版本号目录名按**数值**降序排（`v22.3.0` 比 `v20.1.0` 新）。
+///
+/// 不能直接字符串排序：字典序里 `v9.0.0` 比 `v22.0.0` 大。
+fn newest_first(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut items: Vec<(Vec<u64>, std::path::PathBuf)> = rd
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let nums: Vec<u64> = name
+                .trim_start_matches('v')
+                .split(['.', '-', '+'])
+                .map(|x| x.parse::<u64>().unwrap_or(0))
+                .collect();
+            if nums.is_empty() { None } else { Some((nums, e.path())) }
+        })
+        .collect();
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    items.into_iter().map(|(_, p)| p).collect()
+}
+
+/// 按**真实查找顺序**列出候选路径（纯函数：`home` 由调用方给，不读环境变量，可单测）。
+///
+/// 顺序就是「谁的优先」：PATH 由调用方先查，这里给的是 PATH 之后的固定位置。
+/// 为什么要有这一层：fnm / nvm / asdf 装的 node 不在任何固定位置，面板由 launchd /
+/// systemd 拉起时 PATH 又只有 `/usr/bin:/bin` —— 用户「明明装了 node」却起不来。
+pub fn search_candidates(home: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    // ① 包管理器与系统的固定位置
+    for dir in [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/opt/homebrew/opt/node/bin",
+        "/usr/local/opt/node/bin",
+        "/opt/local/bin",
+    ] {
+        let p = std::path::Path::new(dir).join(name);
+        if p.is_file() && !out.contains(&p) { out.push(p); }
+    }
+    // ② 版本管理器（volta / bun 自己的目录 / 用户级 bin / asdf）
+    for dir in [".volta/bin", ".bun/bin", ".local/bin", ".asdf/shims"] {
+        let p = home.join(dir).join(name);
+        if p.is_file() && !out.contains(&p) { out.push(p); }
+    }
+    // ③ nvm / fnm：每个版本一个目录，取最新的那个有可执行文件的
+    for (base, tail) in [
+        (".nvm/versions/node", "bin"),
+        (".local/share/fnm/node-versions", "installation/bin"),
+    ] {
+        for ver in newest_first(&home.join(base)) {
+            let cand = ver.join(tail).join(name);
+            if cand.is_file() {
+                if !out.contains(&cand) { out.push(cand); }
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// 运行时的解析结果：用哪个、在哪、是不是降级来的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    pub name: String,
+    pub bin: String,
+    /// 降级时是从哪个运行时降下来的（只有 bun 顶替 node 时才有值）。
+    pub degraded_from: Option<String>,
+}
+
+/// 决定这次用哪个运行时。**规则单测钉死**（见 config_tests）：
+///
+/// 1. 用户显式配了 `plugins.runtime` → 照他的，不自动降级（跑不起来就照实报错）；
+/// 2. node 可用 → node；
+/// 3. bun 可用 → bun，并记 `degraded_from = node`（只用于日志与设置页显示，不弹窗）；
+/// 4. 都没有 → node（未找到态，交给界面问用户）。
+pub fn resolve_runtime(cfg: &Value, data_dir: &std::path::Path) -> Resolved {
+    let explicit = cfg
+        .get("plugins")
+        .and_then(|p| p.get("runtime"))
+        .and_then(Value::as_str)
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty());
+    let available = |name: &str| -> Option<String> {
+        // 显式路径只算给**当前这个**运行时；否则会把 node 的路径当成 bun 的。
+        if explicit.as_deref() == Some(name) {
+            let b = runtime_bin(cfg, name);
+            if b != name || which(name) {
+                return Some(b);
+            }
+        }
+        if which(name) {
+            return Some(name.to_string());
+        }
+        let home = crate::platform::home_dir().unwrap_or_default();
+        if let Some(p) = search_candidates(&home, name).into_iter().next() {
+            return Some(p.display().to_string());
+        }
+        managed_bin(data_dir, name).map(|p| p.display().to_string())
+    };
+    if let Some(want) = explicit.as_deref() {
+        let name = if want == "bun" { "bun" } else { "node" };
+        if let Some(bin) = available(name) {
+            return Resolved { name: name.to_string(), bin, degraded_from: None };
+        }
+        // 配了但**机器上压根没有**：降级到另一个（node 优先）。
+        // 「配了 node 而机器上没有 node」是升级上来的常见状态 —— 照旧给 node 只会让
+        // 每个插件都报 program not found，而旁边明明有个能用的 bun。
+        let other = if name == "bun" { "node" } else { "bun" };
+        if let Some(bin) = available(other) {
+            return Resolved {
+                name: other.to_string(),
+                bin,
+                degraded_from: Some(name.to_string()),
+            };
+        }
+        return Resolved {
+            name: name.to_string(),
+            bin: name.to_string(),
+            degraded_from: None,
+        };
+    }
+    if let Some(bin) = available("node") {
+        return Resolved { name: "node".to_string(), bin, degraded_from: None };
+    }
+    if let Some(bin) = available("bun") {
+        return Resolved { name: "bun".to_string(), bin, degraded_from: Some("node".to_string()) };
+    }
+    Resolved { name: "node".to_string(), bin: "node".to_string(), degraded_from: None }
 }
 
 /// 跑 node / bun 的可执行文件路径。
@@ -641,19 +792,16 @@ pub fn runtime_bin(cfg: &serde_json::Value, runtime: &str) -> String {
     if which(name) {
         return name.to_string();
     }
-    // PATH 里没有：探几个常见位置（launchd 下 PATH 只有 /usr/bin:/bin 之类）
-    let home = std::env::var("HOME").unwrap_or_default();
-    let cands = [
-        format!("/opt/homebrew/bin/{name}"),
-        format!("/usr/local/bin/{name}"),
-        format!("{home}/.volta/bin/{name}"),
-        format!("{home}/.bun/bin/{name}"),
-        format!("{home}/.local/bin/{name}"),
-    ];
-    for c in cands {
-        if std::path::Path::new(&c).is_file() {
-            return c;
-        }
+    // PATH 里没有：按 search_candidates 的顺序探（launchd 下 PATH 只有 /usr/bin:/bin，
+    // 而用户 shell 里 fnm / nvm / volta 装的 node 它一个都看不见）。
+    let home = crate::platform::home_dir().unwrap_or_default();
+    if let Some(p) = search_candidates(&home, name).into_iter().next() {
+        return p.display().to_string();
+    }
+    // 都没有再看面板托管那份（用户点「帮我装」装的）
+    let data = crate::resolve_dir("PANEL_DATA_DIR", "data");
+    if let Some(p) = managed_bin(&data, name) {
+        return p.display().to_string();
     }
     name.to_string()
 }

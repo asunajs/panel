@@ -456,7 +456,10 @@ pub async fn declare(
     } else {
         let dir = materialize(data_dir)?;
         let cfg_text = crate::config::load(data_dir).unwrap_or(Value::Null);
-        let mut c = tokio::process::Command::new(crate::config::runtime_bin(&cfg_text, runtime));
+        // 用解析结果里的 bin：node 配了但机器上没有时会降级到 bun（见 resolve_runtime）。
+        let data = crate::resolve_dir("PANEL_DATA_DIR", "data");
+        let resolved = crate::config::resolve_runtime(&cfg_text, &data);
+        let mut c = tokio::process::Command::new(&resolved.bin);
         c.arg(dir.join("declare.mjs")).arg(plugin);
         c
     };

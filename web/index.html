@@ -544,6 +544,30 @@ console.log(await import('node:crypto').then(m => typeof m.createHash));</textar
       </form>
     </div>
 
+    <!-- 运行时三选一：机器上 node 与 bun 都没有时弹一次。
+         有 node 或 bun 的机器永远看不到它 —— 不下载、不写文件、不打扰。 -->
+    <div class="gate hidden" id="runtime-gate">
+      <div class="gate-card">
+        <h2>这台机器上找不到 node / bun</h2>
+        <p class="muted">插件要靠 node 或 bun 才能跑。下面三种都行 —— 面板不会自己下载，选一种再往下走。</p>
+        <div class="runtime-choices">
+          <button class="btn" id="rt-pick-path" type="button">我已经装了，只是没找到</button>
+          <button class="btn" id="rt-pick-self" type="button">我自己去装</button>
+          <button class="btn btn-primary" id="rt-pick-install" type="button">帮我装 node</button>
+        </div>
+        <div class="hidden" id="rt-path-box">
+          <label for="rt-path">node 的完整路径</label>
+          <input id="rt-path" type="text" spellcheck="false" placeholder="把 which node 的输出粘进来" />
+          <div class="gate-actions">
+            <button class="btn btn-primary" id="rt-path-ok" type="button">验证并保存</button>
+          </div>
+        </div>
+        <div class="hidden" id="rt-self-box"></div>
+        <p class="hint" id="rt-hint"></p>
+        <p class="hint">装的放在 <code>data/runtime/node</code>，不碰系统环境、不需要 root。</p>
+      </div>
+    </div>
+
     <div class="drawer hidden" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
       <div class="drawer-backdrop" data-close="1"></div>
       <div class="drawer-panel" id="drawer-panel">

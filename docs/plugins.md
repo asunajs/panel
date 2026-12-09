@@ -838,3 +838,54 @@ bash scripts/prune-leftovers.sh --apply --keep 5
 
 为什么备份也要清：那是「装坏了能立刻换回来」的保险，不是版本库 —— 实测一天能堆到
 `backups/` 153 MB + `panel.bak-*` 105 MB，留 3 份足够覆盖「刚装坏」这个场景。
+
+## 运行时怎么找（0.10.7 起）
+
+插件跑在 node 或 bun 上，面板按这个顺序解析：
+
+```
+plugins.runtime_bin（显式路径）
+  → PATH
+  → 常见目录：/opt/homebrew/bin、/usr/local/bin、/opt/homebrew/opt/node/bin、
+    /usr/local/opt/node/bin、~/.volta/bin、~/.bun/bin、~/.local/bin、~/.asdf/shims
+  → nvm：~/.nvm/versions/node/*/bin（按版本号数值取最新）
+  → fnm：~/.local/share/fnm/node-versions/*/installation/bin（同上）
+  → 面板托管：<data>/runtime/node/bin/node
+  → 面板托管：<data>/runtime/bun/bin/bun（仅当 node 全都没有时）
+```
+
+**node 永远优先**。配了 `plugins.runtime: node` 但机器上只有 bun 时，会**降级用 bun** 并把
+`degraded_from: node` 报出来（日志、`/api/runtime/probe`、设置页都能看到）—— 否则每个插件都会
+报 `program not found`，而旁边明明有个能用的 bun。
+
+### 机器上两个都没有
+
+面板**不会自己下载**。它做三件事：
+
+1. 启动时推一条告警（`scope: runtime`）；
+2. `/api/state` 的 `runtime.prompt` 为 `true`，界面弹一次三选一窗口：
+   - 「我已经装了，只是没找到」→ 填路径，先跑一次 `--version` 验过才落盘；
+   - 「我自己去装」→ 给各平台的安装命令与官网；
+   - 「帮我装 node」→ 面板下载（失败会问一句要不要改装 bun）。
+3. 设置 → 插件运行时 顶部一条状态区，同样三种动作。
+
+有 node **或** bun 的机器看不到上面任何东西：不下载、不写 `data/runtime/`、不弹窗、不告警。
+
+### 面板托管的运行时
+
+用户点「帮我装」时装到 `<data>/runtime/<kind>/`，不碰系统环境、不需要 root：
+
+```
+data/runtime/node/bin/node     可执行文件（chmod 0755）
+data/runtime/node/VERSION      装的是哪个版本，如 v26.14.0
+```
+
+装的过程是**下载 → 校验 sha256 → 只解出那一个可执行文件 → 跑一次 --version 自检 → 原子 rename**。
+拿不到 `SHASUMS256.txt` 就拒绝安装（不装来路不明的二进制）；自检不过（典型：musl 机器下到了 glibc 版）
+会删掉临时目录并报错。
+
+版本是**现查最新 LTS**（npmmirror → nodejs.org，缓存 6 小时），查不到才用内置兜底版本；
+`PANEL_NODE_VERSION` 可以钉死（自建分发用）。删掉 `data/runtime/<kind>/` 就回到用户自己那份。
+
+接口：`GET /api/runtime/lts`、`POST /api/runtime/install {kind}`、`POST /api/runtime/verify {bin}`、
+`POST /api/runtime/remove {kind}`。

@@ -4338,6 +4338,8 @@ const CFG_GROUPS = [
 	{
 		title: "插件运行时",
 		note: "改了下一次运行生效（任务与界面请求都是新起的进程）",
+		// 顶部状态区：有 node 或 bun 时只如实显示用的是哪个；都没有才给三颗按钮。
+		extra: "runtime-status",
 		fields: [{
 			path: "plugins.runtime",
 			label: "运行时",
@@ -4834,6 +4836,94 @@ async function chooseRuntimePath() {
 /// 路径输入框变了（手打 / 选择器回填）：刷新下面那行版本结论。
 async function runtimePathChanged() {
 	renderRuntimeFields();
+	renderRuntimeStatus();
+}
+/** 「插件运行时」卡片顶部的状态区。**如实显示，不主动劝**：
+*  - node 可用 → 只说用的是哪个；
+*  - 没 node 有 bun → 说「正在用 bun」（不加「去装 node」的提示）；
+*  - 都没有 → 红字 + 三颗按钮（和弹窗同一套动作）。 */
+function renderRuntimeStatus() {
+	const box = $("runtime-status");
+	if (!box) return;
+	clear(box);
+	const d = RUNTIME_PROBE.data || {};
+	const list = d.runtimes || [];
+	const node = list.find((r) => r.name === "node") || null;
+	const bun = list.find((r) => r.name === "bun") || null;
+	const using = d.using || "";
+	const degraded = d.degraded_from || "";
+	if (d.any_available) {
+		const who = using === "bun" ? bun : node;
+		const ver = who && who.version ? " v" + who.version : "";
+		const line = el("p", "cfg-unit", "");
+		if (degraded) {
+			line.textContent = "node 未找到，正在用 bun" + ver;
+		} else {
+			line.textContent = (using || "node") + ver + " ✓" + (who && who.managed ? "（面板托管）" : "");
+		}
+		box.append(line);
+		// 托管那份给个删除入口（删掉就回到用户自己那份）。
+		const managed = list.filter((r) => r.managed);
+		for (const m of managed) {
+			const row = el("div", "cfg-inline");
+			row.append(el("span", "cfg-unit", "面板托管的 " + m.name + " " + (m.managed_version || "")));
+			const del = el("button", "btn btn-sm", "删除");
+			del.type = "button";
+			del.addEventListener("click", () => {
+				void removeRuntime(m.name, del);
+			});
+			row.append(del);
+			box.append(row);
+		}
+		return;
+	}
+	// 都没有：给三颗按钮，和首次弹窗同一套动作。
+	box.append(el("p", "cfg-verdict warn", "这台机器上没有 node / bun —— 插件跑不起来。"));
+	const acts = el("div", "cfg-inline");
+	const b1 = el("button", "btn btn-sm", "我已经装了，只是没找到");
+	b1.type = "button";
+	b1.addEventListener("click", () => {
+		// 不弹系统 prompt：页面里本来就有输入框（#rt-path），聚焦它让用户粘路径。
+		const input = $("rt-path");
+		if (input) {
+			input.focus();
+			toast("把 which node 的输出粘到下面这个框里，再点「验证并保存」");
+		}
+	});
+	const b2 = el("button", "btn btn-sm", "我自己去装");
+	b2.type = "button";
+	b2.addEventListener("click", () => {
+		const os = state.os || "";
+		const cmd = os === "macos" ? "brew install node" : os === "windows" ? "winget install OpenJS.NodeJS.LTS" : "curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash - && sudo apt install -y nodejs";
+		void navigator.clipboard?.writeText(cmd);
+		toast("已复制安装命令：" + cmd);
+	});
+	const b3 = el("button", "btn btn-sm btn-primary", "帮我装 node");
+	b3.type = "button";
+	b3.addEventListener("click", () => {
+		void installRuntime("node", b3);
+	});
+	acts.append(b1, b2, b3);
+	box.append(acts);
+}
+/** 删掉面板托管的那份运行时。 */
+async function removeRuntime(kind, btn) {
+	if (!await askConfirm("删掉面板托管的 " + kind + "？删完就回到系统里那份（没有就又是未找到）。", "删除")) return;
+	btn.disabled = true;
+	try {
+		await api("/api/runtime/remove", {
+			method: "POST",
+			body: { kind },
+			write: true
+		});
+		toast("已删除");
+		await loadRuntimeProbe();
+		await refresh();
+	} catch (e) {
+		toast("删除失败：" + (e.message || String(e)), true);
+	} finally {
+		btn.disabled = false;
+	}
 }
 function renderConfigForm() {
 	const box = $("cfg-form");
@@ -4849,6 +4939,12 @@ function renderConfigForm() {
 		head.append(el("h3", "cfg-group-title", g.title));
 		if (g.note) head.append(el("span", "cfg-group-note", g.note));
 		sec.append(head);
+		// 卡片级的附加区（目前只有「插件运行时」用）：状态行 + 三颗按钮。
+		if (g.extra === "runtime-status") {
+			const box = el("div", "runtime-status");
+			box.id = "runtime-status";
+			sec.append(box);
+		}
 		for (const f of g.fields) {
 			const row = el("div", "cfg-row");
 			row.dataset.path = f.path;
@@ -8084,6 +8180,7 @@ async function refresh() {
 		render();
 		// 侧栏的插件入口跟着这一轮状态重画（插件可能刚注册/刚卸载）
 		renderPluginNav();
+		maybeShowRuntimeGate(data.runtime);
 		// 首次成功读到状态后，跑一次「面板已打开」钩子（清单里声明了 on_panel_open 的插件）。
 		// 不 await：检查更新是旁路，不能拖住首屏。
 		runPanelOpenHooks();
@@ -8566,6 +8663,7 @@ function bind() {
 	}
 	// 插件 iframe 自己导航到面板页面时把它提到最外层（见 guardPluginFrame）
 	guardPluginFrame();
+	wireRuntimeGate();
 	$("gate-form").addEventListener("submit", async (ev) => {
 		ev.preventDefault();
 		const value = $("token").value.trim();
@@ -8952,6 +9050,145 @@ async function loadCurrentView() {
 	if (state.view === "runs") await loadRuns();
 	if (state.view === "logs") await backfillLogs();
 	if (state.view === "settings") await loadConfig();
+}
+/** 运行时三选一窗口。**只在 node 与 bun 都没有时出现**（服务端 prompt 字段判定），
+*  有任意一个就永远不弹 —— 不下载、不写文件、不打扰。 */
+let runtimeGateShown = false;
+function showRuntimeGate(show) {
+	const box = $("runtime-gate");
+	if (!box) return;
+	box.classList.toggle("hidden", !show);
+	if (show) runtimeGateShown = true;
+}
+/** 按当前探测结果决定要不要弹。只在「这次会话还没弹过」时弹一次。 */
+function maybeShowRuntimeGate(rt) {
+	if (!rt || runtimeGateShown) return;
+	if (rt.prompt !== true) return;
+	showRuntimeGate(true);
+}
+/** 装一份运行时（kind: node / bun）。node 失败时问一句要不要改装 bun。 */
+async function installRuntime(kind, btn) {
+	const hint = $("rt-hint");
+	const old = btn ? btn.textContent : "";
+	if (btn) {
+		btn.disabled = true;
+		btn.textContent = kind === "node" ? "下载 node 中…" : "下载 bun 中…";
+	}
+	if (hint) {
+		hint.textContent = "正在下载并校验（几十 MB，慢网要几分钟）…";
+		hint.className = "hint";
+	}
+	try {
+		const r = await api("/api/runtime/install", {
+			method: "POST",
+			body: { kind },
+			write: true
+		});
+		toast("已装好 " + kind + " " + (r.version || "") + "（面板托管）");
+		if (hint) {
+			hint.textContent = "装好了：" + (r.bin || "");
+			hint.className = "hint";
+		}
+		showRuntimeGate(false);
+		runtimeGateShown = true;
+		await loadRuntimeProbe();
+		await refresh();
+		void scanPlugins();
+		return true;
+	} catch (e) {
+		const msg = e.message || String(e);
+		if (hint) {
+			hint.textContent = msg;
+			hint.className = "hint hint-err";
+		}
+		// node 装不上 → 问一句要不要改装 bun（不静默换后端，用户要知道自己在跑 bun）。
+		if (kind === "node" && await askConfirm("node 装不上：\n" + msg + "\n\n改装 bun 试试？", "改装 bun")) {
+			return await installRuntime("bun", btn);
+		}
+		return false;
+	} finally {
+		if (btn) {
+			btn.disabled = false;
+			btn.textContent = old;
+		}
+	}
+}
+/** 「我自己去装」：给各平台的安装命令与官网，不下载。 */
+function renderSelfInstall() {
+	const box = $("rt-self-box");
+	if (!box) return;
+	clear(box);
+	const os = state.os || "";
+	const cmd = os === "macos" ? "brew install node" : os === "windows" ? "winget install OpenJS.NodeJS.LTS" : "curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash - && sudo apt install -y nodejs";
+	box.append(el("p", "muted", "装完回来点一下「重新探测」，或者直接刷新页面。"));
+	const pre = el("pre", "settings-code", cmd);
+	box.append(pre);
+	const a = el("a", "btn btn-sm", "打开官网下载页");
+	a.href = "https://nodejs.org/zh-cn/download";
+	a.target = "_blank";
+	a.rel = "noopener";
+	const acts = el("div", "gate-actions");
+	acts.append(a);
+	box.append(acts);
+	box.classList.remove("hidden");
+}
+/** 「手动指定路径」：先让服务端验一次 --version，通过才落盘。 */
+async function saveRuntimePath() {
+	const input = $("rt-path");
+	const hint = $("rt-hint");
+	const bin = input.value.trim();
+	if (!bin) {
+		if (hint) {
+			hint.textContent = "先填一个路径";
+			hint.className = "hint hint-err";
+		}
+		return;
+	}
+	try {
+		const v = await api("/api/runtime/verify", {
+			method: "POST",
+			body: { bin },
+			write: true
+		});
+		const obj = configObject();
+		if (!obj) throw new Error("读不到配置");
+		cfgSet(obj, "plugins.runtime", "node");
+		cfgSet(obj, "plugins.runtime_bin", bin);
+		await api("/api/config", {
+			method: "PUT",
+			body: { text: JSON.stringify(obj, null, 2) },
+			write: true
+		});
+		toast("已保存，node " + (v.version || "") + " 可用");
+		showRuntimeGate(false);
+		runtimeGateShown = true;
+		await loadRuntimeProbe();
+		await refresh();
+		void scanPlugins();
+	} catch (e) {
+		if (hint) {
+			hint.textContent = e.message || String(e);
+			hint.className = "hint hint-err";
+		}
+	}
+}
+/** 接线：三颗按钮 + 两个子面板。 */
+function wireRuntimeGate() {
+	$("rt-pick-path")?.addEventListener("click", () => {
+		$("rt-path-box")?.classList.remove("hidden");
+		$("rt-self-box")?.classList.add("hidden");
+		$("rt-path")?.focus();
+	});
+	$("rt-pick-self")?.addEventListener("click", () => {
+		$("rt-path-box")?.classList.add("hidden");
+		renderSelfInstall();
+	});
+	$("rt-pick-install")?.addEventListener("click", (ev) => {
+		void installRuntime("node", ev.currentTarget);
+	});
+	$("rt-path-ok")?.addEventListener("click", () => {
+		void saveRuntimePath();
+	});
 }
 main();
 /** 上传：单文件或 zip，body 是原始字节（服务端按 ?name= 决定落点）。 */

@@ -316,6 +316,13 @@ async fn main() -> Result<(), String> {
             for name in panel_lib::db::plugin_suspended_names(&db).await {
                 let _ = sched.set_suspended(&name, true).await;
             }
+            // 运行时检查：node 与 bun **都没有**时推一条告警（界面据此弹三选一窗口）。
+            // 有 node 或 bun 就什么都不做 —— 不下载、不写 data/runtime/、不打扰用户。
+            {
+                let cfg_json: serde_json::Value =
+                    serde_json::from_str(&cfg.snapshot()).unwrap_or(serde_json::Value::Null);
+                panel_lib::runtime_install::boot_check(&cfg_json, &data_dir_for_load, &log);
+            }
             // 0.9 → 0.10：插件契约换了（`panel:host` → `./panel-host.mjs`）。升上来的老包
             // 一个都跑不起来（含插件商店，而商店是唯一的自救通道），所以**加载之前**
             // 先从货架把需要的换成新版。带总超时、失败不挡启动；私有插件不动。

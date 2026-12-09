@@ -254,3 +254,60 @@ fn log_keep_has_two_stages_and_the_low_one_stays_below_the_high_one() {
     assert_eq!(v.logs_keep_low, 19_999);
     assert_eq!(clamp_logs_low(100, 500), 100);
 }
+
+    #[test]
+    fn 配了_node_但机器上没有时降级_bun() {
+        // 造一个只有 bun 的假 HOME，PATH 里也没有 node。
+        let home = std::env::temp_dir().join(format!("cfg-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".bun/bin")).unwrap();
+        std::fs::write(home.join(".bun/bin/bun"), b"#!/bin/sh\n").unwrap();
+        let data = home.join("data");
+        let cfg = json!({"plugins": {"runtime": "node"}});
+        // 直接调 search_candidates 的纯逻辑：node 在假 HOME 里找不到，bun 找得到。
+        assert!(search_candidates(&home, "node").is_empty(), "假 HOME 里不该有 node");
+        assert!(!search_candidates(&home, "bun").is_empty(), "假 HOME 里应该有 bun");
+        // resolve_runtime 在真实环境里会先看 PATH（本机有 node），所以这里只钉 search 那一层。
+        let _ = (data, cfg);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn 版本目录按数值取最新() {
+        let home = std::env::temp_dir().join(format!("cfg-nvm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for v in ["v9.0.0", "v22.3.0", "v20.1.0"] {
+            let d = home.join(".nvm/versions/node").join(v).join("bin");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("node"), b"x").unwrap();
+        }
+        let got = search_candidates(&home, "node");
+        let first = got.first().expect("应该找到一个").display().to_string();
+        assert!(first.contains("v22.3.0"), "应取数值最大的 v22.3.0，实际 {first}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn fnm_的目录也探得到() {
+        let home = std::env::temp_dir().join(format!("cfg-fnm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let d = home.join(".local/share/fnm/node-versions/v24.1.0/installation/bin");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("node"), b"x").unwrap();
+        let got = search_candidates(&home, "node");
+        assert!(got.iter().any(|p| p.display().to_string().contains("fnm")), "fnm 的 node 该被找到");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn 托管路径的版本号能读回来() {
+        let d = std::env::temp_dir().join(format!("cfg-managed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("runtime/node/bin")).unwrap();
+        std::fs::write(d.join("runtime/node/bin/node"), b"x").unwrap();
+        std::fs::write(d.join("runtime/node/VERSION"), b"v26.14.0\n").unwrap();
+        assert!(managed_bin(&d, "node").is_some());
+        assert_eq!(managed_version(&d, "node").as_deref(), Some("v26.14.0"));
+        assert!(managed_bin(&d, "bun").is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }

@@ -21,7 +21,7 @@ required-features = ["llrt"]
 
 [package]
 name = "plugin-panel"
-version = "0.10.6"
+version = "0.10.7"
 edition = "2021"
 publish = false
 
@@ -136,6 +136,8 @@ reqwest = { version = "0.12", default-features = false, features = [
 # 出站响应解压：hyper 那条主流路（rustls）自己读 body，所以要**手动**解。
 # 三个 crate 本来就在依赖图里（reqwest 的压缩特性拉的），这里只是直接调用。
 flate2 = "1"
+# 面板托管运行时（src/runtime_install.rs）：node 的 linux/macos 产物是 tar.gz，只取里面那个可执行文件。
+tar = "0.4"
 brotli = "9"
 zstd = { version = "0.14", default-features = false }
 

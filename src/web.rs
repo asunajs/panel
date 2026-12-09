@@ -705,6 +705,10 @@ pub fn router(st: AppState) -> Router {
         .route("/api/tasks/{plugin}/{name}", axum::routing::delete(task_delete))
         .route("/api/tasks/{plugin}/{name}/restore", post(task_restore))
         .route("/api/runtime/probe", get(api_runtime_probe))
+        .route("/api/runtime/lts", get(api_runtime_lts))
+        .route("/api/runtime/install", post(api_runtime_install))
+        .route("/api/runtime/verify", post(api_runtime_verify))
+        .route("/api/runtime/remove", post(api_runtime_remove))
         .route("/api/fs/list", get(api_fs_list))
         .route("/api/fs/roots", get(api_fs_roots))
         .route("/api/alerts", get(api_alerts))
@@ -2120,6 +2124,19 @@ async fn api_state(State(st): State<AppState>) -> Result<Json<Value>, ApiError> 
     stats["js_memory_bytes"] = if measured == 0 { Value::Null } else { json!(js_mem) };
     stats["js_memory_measured"] = json!(measured);
     stats["js_memory_total"] = json!(total);
+    // 运行时：一个都没有时界面弹三选一窗口（有 node 或 bun 就完全不打扰，也不写任何文件）。
+    let runtime_json = {
+        let data_dir = st.data_dir.clone();
+        let cfg: Value = serde_json::from_str(&st.config.snapshot()).unwrap_or(Value::Null);
+        let resolved = crate::config::resolve_runtime(&cfg, &data_dir);
+        json!({
+            "any_available": crate::runtime_install::any_available(&cfg, &data_dir),
+            "prompt": crate::runtime_install::should_prompt(&cfg, &data_dir),
+            "using": resolved.name,
+            "using_bin": resolved.bin,
+            "degraded_from": resolved.degraded_from,
+        })
+    };
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         // 一键更新进度（暂存 / 等待任务收尾 / 切换中）
@@ -2141,6 +2158,7 @@ async fn api_state(State(st): State<AppState>) -> Result<Json<Value>, ApiError> 
         "suspended": crate::db::plugin_suspended_names(&st.db).await,
         // 有文件、没禁用、但没加载起来：界面要能说清为什么，并给「重试」。
         "failed": failed_plugins(&st.load_errors),
+        "runtime": runtime_json,
         "tasks": tasks,
         // 排队中（手动执行 / 插件的一次性调用）：position=1 是下一个跑
         "pending": pending,
@@ -5922,7 +5940,9 @@ async fn call_plugin_web(
         // run_id 传 -1 表示「这不是一次运行」（和 llrt 侧 __web 的约定一致）。
         let dir = crate::runner::materialize(&st.data_dir)
             .map_err(|e| format!("准备 runner 脚本失败: {e}"))?;
-        let mut c = tokio::process::Command::new(crate::config::runtime_bin(&cfg, &runtime));
+        // 解析结果里的 bin：配了 node 但机器上没有时会降级到 bun。
+        let resolved = crate::config::resolve_runtime(&cfg, &st.data_dir);
+        let mut c = tokio::process::Command::new(&resolved.bin);
         // run.mjs 的 evt 走**第 4 个参数**（和任务派发同一条形状）；__web 那边走 stdin。
         c.arg(dir.join("run.mjs"))
             .arg(name)
@@ -7191,6 +7211,8 @@ pub fn runtime_targets(cfg: &Value) -> Vec<(String, String)> {
 }
 
 fn probe_value(cfg: &Value) -> Value {
+    let data_dir = crate::resolve_dir("PANEL_DATA_DIR", "data");
+    let resolved = crate::config::resolve_runtime(cfg, &data_dir);
     let list: Vec<Value> = runtime_targets(cfg)
         .into_iter()
         .map(|(name, bin)| {
@@ -7204,6 +7226,18 @@ fn probe_value(cfg: &Value) -> Value {
                 // 门槛给界面自己排版（满足时只说「满足 ≥」，不满足时说「需要 ≥」）
                 "min": crate::config::runtime_min_version(&p.name),
                 "note": p.note,
+                // 是不是面板托管那份（用户点「帮我装」装的）
+                "managed": crate::config::managed_bin(&data_dir, &p.name).is_some(),
+                "managed_version": crate::config::managed_version(&data_dir, &p.name),
+                // 本平台有没有对应产物（没有就只让用户手动指定或自己装）
+                "installable": crate::runtime_install::asset_name(
+                    &p.name,
+                    "v0.0.0",
+                    crate::platform::os_name(),
+                    crate::platform::arch_name(),
+                    cfg!(target_env = "musl"),
+                )
+                .is_ok(),
             })
         })
         .collect();
@@ -7212,9 +7246,97 @@ fn probe_value(cfg: &Value) -> Value {
         "configured": cfg.get("plugins").and_then(|p| p.get("runtime")).and_then(Value::as_str),
         "configured_bin": explicit_runtime_bin(cfg),
         "panel": crate::panelversion::current(),
+        // 一个可用运行时都没有 → 界面弹三选一窗口；有 node 或 bun 时是 false，
+        // 界面完全不管，也不写任何文件。
+        "any_available": crate::runtime_install::any_available(cfg, &data_dir),
+        "prompt": crate::runtime_install::should_prompt(cfg, &data_dir),
+        // 现在实际用哪个、是不是降级来的（bun 顶替 node 时 degraded_from = node）。
+        "using": resolved.name,
+        "using_bin": resolved.bin,
+        "degraded_from": resolved.degraded_from,
     })
 }
 
+/// `POST /api/runtime/install` 的请求体。
+#[derive(Debug, serde::Deserialize)]
+struct RuntimeInstallBody {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+/// `POST /api/runtime/verify` 的请求体。
+#[derive(Debug, serde::Deserialize)]
+struct RuntimeVerifyBody {
+    #[serde(default)]
+    bin: String,
+}
+
+/// `POST /api/runtime/remove` 的请求体。
+#[derive(Debug, serde::Deserialize)]
+struct RuntimeKindBody {
+    #[serde(default)]
+    kind: String,
+}
+/// `POST /api/runtime/install {kind}` —— 面板帮用户装一份运行时（node 优先）。
+///
+/// 同步等下载完成：这个动作本来就是「用户点了，等结果」，异步任务反而要多一套轮询。
+/// 最长 5 分钟（160 MiB 在慢网上也就这个量级）。
+async fn api_runtime_install(
+    State(st): State<AppState>,
+    h: HeaderMap,
+    JsonBody(body): JsonBody<RuntimeInstallBody>,
+) -> Result<Json<Value>, ApiError> {
+    guard_write(&h)?;
+    let kind = body.kind.trim().to_string();
+    let version = body.version.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let data_dir = st.data_dir.clone();
+    let log = st.log.clone();
+    let fut = crate::runtime_install::install(&data_dir, &kind, version.as_deref(), &log);
+    match tokio::time::timeout(std::time::Duration::from_secs(300), fut).await {
+        Ok(Ok(v)) => Ok(Json(v)),
+        Ok(Err(e)) => Err(bad(e)),
+        Err(_) => Err(bad("装运行时超时（5 分钟）—— 网太慢或通道都不通".to_string())),
+    }
+}
+
+/// `POST /api/runtime/verify {bin}` —— 手动指定的路径先验一次再落盘。
+async fn api_runtime_verify(
+    State(_st): State<AppState>,
+    h: HeaderMap,
+    JsonBody(body): JsonBody<RuntimeVerifyBody>,
+) -> Result<Json<Value>, ApiError> {
+    guard_write(&h)?;
+    let bin = body.bin.trim().to_string();
+    let v = tokio::task::spawn_blocking(move || crate::runtime_install::verify_bin(&bin))
+        .await
+        .map_err(|e| internal(format!("验证运行时失败: {e}")))?;
+    match v {
+        Ok(j) => Ok(Json(j)),
+        Err(e) => Err(bad(e)),
+    }
+}
+
+/// `POST /api/runtime/remove {kind}` —— 删掉面板托管的那份。
+async fn api_runtime_remove(
+    State(st): State<AppState>,
+    h: HeaderMap,
+    JsonBody(body): JsonBody<RuntimeKindBody>,
+) -> Result<Json<Value>, ApiError> {
+    guard_write(&h)?;
+    let kind = body.kind.trim().to_string();
+    crate::runtime_install::remove(&st.data_dir, &kind).map(Json).map_err(bad)
+}
+
+/// `GET /api/runtime/lts` —— 最新 LTS（界面用来显示「要装哪个版本」）。
+async fn api_runtime_lts() -> Result<Json<Value>, ApiError> {
+    let (version, live) = crate::runtime_install::latest_lts().await;
+    Ok(Json(json!({
+        "version": version,
+        "source": if live { "live" } else { "fallback" },
+    })))
+}
 /// GET /api/runtime/probe：候选运行时 + 版本（30 秒缓存）。
 async fn api_runtime_probe(State(st): State<AppState>) -> Result<Json<Value>, ApiError> {
     if let Ok(g) = probe_cache().lock() {
