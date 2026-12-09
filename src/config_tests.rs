@@ -304,7 +304,9 @@ fn log_keep_has_two_stages_and_the_low_one_stays_below_the_high_one() {
         let d = std::env::temp_dir().join(format!("cfg-managed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("runtime/node/bin")).unwrap();
-        std::fs::write(d.join("runtime/node/bin/node"), b"x").unwrap();
+        // Windows 上托管的是 node.exe：写死 "node" 在那边找不到（CI 抓过一次）。
+        let exe = if crate::platform::is_windows() { "node.exe" } else { "node" };
+        std::fs::write(d.join("runtime/node/bin").join(exe), b"x").unwrap();
         std::fs::write(d.join("runtime/node/VERSION"), b"v26.14.0\n").unwrap();
         assert!(managed_bin(&d, "node").is_some());
         assert_eq!(managed_version(&d, "node").as_deref(), Some("v26.14.0"));
