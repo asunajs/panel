@@ -73,18 +73,15 @@ Rust 侧 `Ctx::spawn` 挂到 tokio，返回 Promise。**没有 RPC，没有序�
 推送、备份/恢复、脚本任务、上传、完整鉴权面（先单令牌）、Bun/Node 外部运行时。
 **仍然不做**：市场、插件 UI 的 iframe 隔离源。面板自身的优雅自更新已有（`update.rs`），但不作为插件 host op 暴露。
 
-#### 同步 op（给「同步步骤机」风格的插件）
+#### 没有同步 op（2026-12-07 已删）
 
-| op | 说明 |
-|---|---|
-| `http_fetch(url, opts?)` | 和 `fetch` 同一份实现（SSRF 门、重定向、1 MiB 上限），但**阻塞** |
-| `sqlite_query_sync(sql, params?)` | 和 `sqlite_query` 同形，**阻塞** |
-| `sqlite_exec_sync(sql, params?)` | 和 `sqlite_exec` 同形，**阻塞** |
+`http_fetch` / `sqlite_query_sync` / `sqlite_exec_sync` **不存在**。同步桥（worker_threads +
+SharedArrayBuffer + Atomics.wait）只服务 llrt 时代的同步步骤机，插件全部迁到 async 之后删掉了。
 
-插件生态里有一族是同步步骤机写的（`const r = http_fetch(...)` 用了几百处，mcloud 就是），
-把工厂改 async 会连锁改到底。实现见 `src/sync_bridge.rs`：JS 线程阻塞等，实际工作在
-**独立线程**的 current-thread runtime 上跑（不在 tokio worker 里 `block_on`，也不占着 worker）。
-代价写清楚：同步 op 会占住这个插件的引擎线程，一次慢请求会推迟它自己的其它工作。
+插件里要发请求就 `await fetch(url, opts)`，要查库就 `await sqlite_query(...)`。
+**从 0.9 迁上来的插件如果还写着 `import { http_fetch } from './panel-host.mjs'`，加载期会直接报**
+`SyntaxError: The requested module './panel-host.mjs' does not provide an export named 'http_fetch'`
+（quark 0.3.0 就是这样，0.3.1 修好）。
 
 #### 注册任务
 
@@ -347,12 +344,12 @@ rquickjs-core 0.14 **没有 serde feature**，vendored LLRT 全树零 `serde_jso
 两处已知偏差（诚实记录）：① 不支持流式读（`.body` 流存在，`.text()` 一次拿全）；②
 `Response.redirected` 恒为 `false`（LLRT 的构造器不认这个 init 键），重定向本身照常发生。
 
-`host.fetch` / `host.http_fetch`（模块导入那两个）**保持 JSON 契约不变**——mcloud 那族
+`host.fetch`（模块导入那个）**保持 JSON 契约不变**——mcloud 那族
 靠它；要二进制响应就在模块入口用 `binary: true` 拿 `body_base64`（见上）。
 
 **要二进制，opts 传 `binary: true`**（2026-11-14 落地，上面的 ❓ 就此销账）：
 出参里 `body` 变空串、数据在 **`body_base64`**（原始字节的 base64，逐字节保真），
-`fetch` / `http_fetch` 两条路（rustls / native TLS）同语义。为什么是 opt-in 而不是
+只走 rustls 一条路（native TLS 已砍）。为什么是 opt-in 而不是
 永远都带：base64 会让每个响应多 33% 的体积，文本响应占绝大多数，让需要二进制的
 调用方自己付这个成本。不按 charset 自动解（latin1/GBK 各是各的坑）—— 插件拿到
 完整字节想怎么解都行，面板不做猜编码这种一定会错的事。
@@ -432,7 +429,7 @@ stop token 必须在 idle 之前拿到手，之后纯 Rust 触发。
 
 ## 出站响应压缩：走原生解压
 
-`host.fetch` / `host.http_fetch` 现在**由 Rust 侧**处理响应压缩（reqwest 的 gzip / deflate /
+`host.fetch` 现在**由 Rust 侧**处理响应压缩（reqwest 的 gzip / deflate /
 brotli / zstd 特性）：
 
 - 请求自动带 `Accept-Encoding: gzip, deflate, br, zstd`（调用方不用管，也没法覆盖成"不压缩"）；
@@ -483,7 +480,7 @@ smtp_send({
 | `ehlo` | EHLO 自报的名字，默认 `localhost` |
 
 - 失败**抛错**，错误文本是服务器那句原话（`535 bad credentials` / `553 authentication is required`）。
-- **阻塞调用**（和 `http_fetch` 同构），默认 15 秒，比默认执行预算长 —— 别放进要毫秒精度的链里。
+- **阻塞调用**（`smtp_send` 本身就是同步 op），默认 15 秒，比默认执行预算长 —— 别放进要毫秒精度的链里。
 - `tls: 'none'` 且 `user` 非空 ⇒ **拒绝**（明文通道上的 `AUTH` 只是 base64，等于明文过网）。
   这个开关只在宿主侧，插件打不开。
 - 信任库与 `fetch` / `ws_*` 同一份（`webpki-roots`），目标机不需要装 CA。
@@ -660,10 +657,8 @@ probe logs             = ok                      四级日志（log/info/warn/er
 probe panel_version    = 0.4.0                   panel_at_least('0.1.0') = true
 probe config_keys      = []                      没有 config.json 时是空对象，不报错
 probe rows_async       = {rows:[{c:2}]}          sqlite_exec/query 异步版
-probe rows_sync        = {rows:[{c:2}]}          sqlite_exec_sync/query_sync 同步版
 probe sleep_ms         = 42                      host.sleep 真挂起、可被重载打断
 probe fetch            = {status:403, …}         出站打通（这台机器的代理回 403，但链路是通的）
-probe http_fetch       = {status:403}            同步版同样通
 probe fetch_loopback   = 被挡住（对）：出站目标被 SSRF 防护拒绝：127.0.0.1（回环地址 127.0.0.0/8）
 probe notify           = ok                      没配渠道时只落发件箱，不报错
 probe bad_key          = 被拒绝（对）：set_job_schedule 的 opts 只认 expr / lead_ms，收到 "cron"
@@ -725,7 +720,7 @@ KEEP=1 node scripts/plugin-selftest.mjs   # 保留临时目录看现场
 ```
 
 24 条覆盖：插件加载 / 任务与入口登记 / `has_web` / probe 能派发并成功 / 四级日志 / `panel_version` /
-config / sqlite 异步与同步 / `sleep` 真挂起 / `fetch` 与 `http_fetch`（打本地对端 200）/
+config / sqlite 异步 / `sleep` 真挂起 / `fetch`（打本地对端 200）/
 回环被 SSRF 挡 / `notify` / WebSocket 回声 / SMTP 250 / 写错 opts 键名被拒 /
 `set_job_summary` / `blockers` / `schedule` 生效 / 静态 `index.html` / 插件路由的 GET 与 POST。
 

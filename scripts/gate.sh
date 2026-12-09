@@ -38,6 +38,7 @@ run "check-phone-leak"  node tools/plugin-shared/check-phone-leak.mjs
 run "check-ui-pack"   node tools/ui-pack.mjs --check
 run "check-plugin-shared" node scripts/check-plugin-shared.mjs
 run "check-plugin-compat" node scripts/check-plugin-compat.mjs
+run "check-plugin-host-exports" node scripts/check-plugin-host-exports.mjs --strict
 run "check-web-build"  bash scripts/check-web-build.sh
 run "check-ts"         bash scripts/check-ts.sh
 
