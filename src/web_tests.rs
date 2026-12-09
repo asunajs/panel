@@ -6049,3 +6049,58 @@ fn runtime_targets_include_config_value_once() {
     let got: Vec<String> = runtime_targets(&cfg).into_iter().map(|(_, b)| b).collect();
     assert!(got.contains(&"/opt/custom/nodejs/bin/node".to_string()), "{got:?}");
 }
+
+/// issue #16 附：好 Cookie + 坏头不能把正常会话打成 401。
+#[tokio::test]
+async fn a_bad_header_falls_back_to_the_session_cookie() {
+    let app = setup_authed().await;
+    let (status, cookie) = send_cookie(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri("/api/login")
+            .header("content-type", "application/json")
+            .header("x-panel", "1")
+            .body(Body::from(r#"{"token":"s3cret"}"#))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let pair = cookie.split(';').next().unwrap_or("").to_string();
+    for (name, value) in [
+        ("x-panel-token", "garbage-1"),
+        ("authorization", "Bearer garbage"),
+    ] {
+        let (st, _) = send(
+            &app,
+            Request::builder()
+                .uri("/api/state")
+                .header("x-panel", "1")
+                .header("cookie", &pair)
+                .header(name, value)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{name} 是坏的，但不该压掉有效会话");
+    }
+}
+
+/// 只有坏头、没有会话时仍是 401，文案要说清是「头没通过」。
+#[tokio::test]
+async fn a_bad_header_alone_says_the_header_failed() {
+    let app = setup_authed().await;
+    let (status, body) = send(
+        &app,
+        Request::builder()
+            .uri("/api/state")
+            .header("x-panel", "1")
+            .header("x-panel-token", "garbage-1")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let text = body["error"].as_str().unwrap_or("");
+    assert!(text.contains("校验没通过"), "{text}");
+}

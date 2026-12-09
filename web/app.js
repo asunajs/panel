@@ -8089,7 +8089,8 @@ async function refresh() {
 		runPanelOpenHooks();
 	} catch (e) {
 		if (e instanceof Unauthorized) {
-			showGate(true, state.token ? "令牌无效" : "需要令牌");
+			stopPolling();
+			showGate(true, state.token ? "口令不对" : "需要登录");
 			return;
 		}
 		banner("读取面板状态失败：" + (e.message || e) + "（自动重试中）");
@@ -8584,7 +8585,10 @@ function bind() {
 			await api("/api/state");
 			showGate(false);
 			toast("已解锁");
-			refresh();
+			// 未登录时 logs / runs / settings 的请求全吃了 401，登录后要补一次；
+			// 只调 refresh() 的话只有仪表盘会被定时器自动补回来（issue #16 问题 3）。
+			await loadCurrentView();
+			startPolling();
 			streamLogs();
 		} catch (e) {
 			showGate(true, e instanceof Unauthorized ? "令牌不对" : e.message || "连不上面板");
@@ -8925,10 +8929,29 @@ async function main() {
 	if (state.view === "logs") await backfillLogs();
 	if (state.view === "settings") await loadConfig();
 	streamLogs();
-	setInterval(() => {
-		refresh();
-		if (state.view === "dashboard") loadDashboard();
+	startPolling();
+}
+/** 轮询定时器：401 必须**停** —— 否则一个没登录的页面会每 5 秒打一次 401，
+*  直到标签被关掉（issue #16 问题 2：实测 9 次请求 / 72 秒，日志一直涨）。登录成功再起。 */
+let pollTimer = 0;
+function startPolling() {
+	if (pollTimer !== 0) return;
+	pollTimer = window.setInterval(() => {
+		void refresh();
+		if (state.view === "dashboard") void loadDashboard();
 	}, POLL_MS);
+}
+function stopPolling() {
+	if (pollTimer === 0) return;
+	window.clearInterval(pollTimer);
+	pollTimer = 0;
+}
+/** 当前这一页的数据补一次：未登录时这些请求全吃了 401，登录后得补回来。 */
+async function loadCurrentView() {
+	await loadDashboard();
+	if (state.view === "runs") await loadRuns();
+	if (state.view === "logs") await backfillLogs();
+	if (state.view === "settings") await loadConfig();
 }
 main();
 /** 上传：单文件或 zip，body 是原始字节（服务端按 ?name= 决定落点）。 */

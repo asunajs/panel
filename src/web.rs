@@ -1555,26 +1555,37 @@ async fn require_token(
     // 令牌（请求头 / 插件页的 ?t=）优先；没有再认**会话 cookie** ——
     // 浏览器导航带不了自定义头，靠它才能「登录一次、之后直接开页面」。
     let mut ok = false;
-    match presented {
-        Some(t) => {
-            let a = auth.clone();
-            ok = tokio::task::spawn_blocking(move || a.verify(&t))
-                .await
-                .unwrap_or(false);
-        }
-        None => {
-            if let Some(c) = presented_session(req.headers()) {
-                ok = auth.verify_session(&c, now_secs());
-            }
+    let had_header = presented.is_some();
+    if let Some(t) = presented {
+        let a = auth.clone();
+        ok = tokio::task::spawn_blocking(move || a.verify(&t))
+            .await
+            .unwrap_or(false);
+    }
+    // 头/query 没通就**再试一次会话 Cookie**：头优先是为了「显式凭据压过环境凭据」，
+    // 但不该让一个坏头（代理、认证类扩展、企业策略塞的 Authorization）把本来完全正常的
+    // 会话打成 401（issue #16 附：实测 Cookie 有效 + 垃圾头 = 401）。
+    let had_session = presented_session(req.headers()).is_some();
+    if !ok && had_session {
+        if let Some(c) = presented_session(req.headers()) {
+            ok = auth.verify_session(&c, now_secs());
         }
     }
     if ok {
         return next.run(req).await;
     }
-    ApiError::unauthorized(
-        "需要令牌：用 ?t=… 进一次页面，或到 设置 → 安全 抄下令牌后带上 x-panel-token 请求头。",
-    )
-    .into_response()
+    // 文案要说得出口：磁盘上只有盐 + 哈希，**没有可抄的明文令牌** ——
+    // 「到 设置 → 安全 抄下令牌」是一条指向不存在操作的路（issue #16 问题 1）。
+    let detail = if had_header && !had_session {
+        "请求里带了 x-panel-token / Authorization，但校验没通过：去掉那个头，或在登录框重新输一次面板口令。"
+    } else if had_header && had_session {
+        "凭据头与会话都对不上：在登录框重新输一次面板口令（若是代理或浏览器扩展加的 Authorization，去掉它）。"
+    } else if had_session {
+        "会话已过期：在登录框重新输一次面板口令。"
+    } else {
+        "需要登录：在面板页的登录框输入面板口令（插件页可以用 ?t=<口令> 进一次）。"
+    };
+    ApiError::unauthorized(detail).into_response()
 }
 
 /// 从请求头取令牌。**`x-panel-token` 优先** —— `Authorization` 存在但不是 Bearer

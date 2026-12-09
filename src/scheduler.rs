@@ -3563,16 +3563,17 @@ impl Inner {
         let (status, err) = if ok {
             ("ok", None)
         } else if killed {
-            let base = format!("超过预算被杀（退出码 {:?}）", exit_code);
             ("error", Some(match tail {
-                Some(t) => format!("{base}：{t}"),
-                None => base,
+                Some(t) => format!("超过预算被杀：{t}"),
+                None => format!("超过预算被杀（退出码 {:?}）", exit_code),
             }))
         } else {
-            let base = format!("子进程退出码 {:?}", exit_code);
+            // 插件自己说了原因就**只显示它**：运行记录那一行不再顶一句
+            // 「子进程退出码 Some(1)：」，退出码对看结果的人没有信息量
+            // （2026-12-08 用户：不必强调）。没有原因时才退到退出码 —— 那时它是唯一线索。
             ("error", Some(match tail {
-                Some(t) => format!("{base}：{t}"),
-                None => base,
+                Some(t) => t.to_string(),
+                None => format!("子进程退出码 {:?}", exit_code),
             }))
         };
         // runs 行由子进程自己回填（它可能比这里先写）；这里只补没写的，避免覆盖真实原因。
