@@ -609,7 +609,7 @@ pub struct PluginView {
     pub has_web: bool,
     /// 侧栏入口（`host.sidebar({title, order})`）。`None` = 这个插件不要在侧栏出现。
     pub nav: Option<NavEntry>,
-    /// 这个插件现在用哪个运行时（llrt / node / bun / 自定义名）。
+    /// 这个插件现在用哪个运行时（node / bun；llrt 只在 `--features llrt` 构建里可能出现）。
     ///
     /// 为什么要带出来：一条任务一个进程之后，同一份插件代码可能跑在不同运行时上，
     /// 界面上必须能一眼看出「它跑在哪」（2026-12-06 用户：我无法知道用的是啥环境）。
@@ -661,7 +661,7 @@ pub enum Cmd {
     Unload {
         name: String,
     },
-    /// 告诉调度器插件目录在哪（空闲卸载后要能读回来）。
+    /// 告诉调度器插件目录在哪（算子进程入口路径要用它）。
     SetPluginsDir {
         dir: std::path::PathBuf,
     },
@@ -856,7 +856,7 @@ impl Scheduler {
         .await
     }
 
-    /// 告诉调度器插件目录（空闲卸载后要从这里把源码读回来）。
+    /// 告诉调度器插件目录（算子进程入口路径要用它）。
     pub fn set_plugins_dir(&self, dir: std::path::PathBuf) {
         let _ = self.tx.send(Cmd::SetPluginsDir { dir });
     }
@@ -1103,28 +1103,17 @@ impl Scheduler {
     }
 }
 
-/// 空闲卸载的判定。**纯函数**，因为这里错了的代价很大：
-/// 卸掉一个马上要跑定时任务的插件 = 那次任务直接漏跑。
+/// 「补跑」窗口：库里记着的那一拍**已经过去**，但只要没过这么久，就还算「该跑」
+/// （照跑一次，而不是顺延到下一拍）。
 ///
-/// 提前唤醒窗口：任务在这个窗口内要到点，就把已卸载的插件先装回来。
+/// 为什么要有补跑（用户 2026-11-17 报「8 点没跑」）：进程被冻结、机器休眠、或者派发
+/// 那一步卡住时，醒来时那一拍已经过期。签到类任务晚几小时无害，丢一整天才是真损失。
 ///
-/// ⚠ **这只是延迟优化，不是「能不能跑」的前提**（用户 2026-11-17 的原话：
-/// 「到点执行插件脚本和插件有没有唤醒有毛关系啊，到点了运行插件就行；旧面板的提前唤醒
-/// 是为了抢兑这种时间敏感的活准备的」）。
+/// 上限存在的理由只有一个：别让一个几周没跑过的插件在被人打开界面时突然跑起来。
 ///
-/// 装回来要读文件 + 跑顶层代码，通常几十到几百毫秒；`@every 1s` 这种卡秒的任务如果等到
-/// 触发那一刻才装，就慢了一拍。抢兑类任务另有一个按任务配置的 `lead_ms`（也是提前量）。
-/// 按需加载的插件「补跑」窗口：库里记着的那一拍**已经过去**，但只要没过这么久，
-/// 装回来后照样补跑一次（而不是顺延到下一拍）。
-///
-/// 为什么要有补跑（用户 2026-11-17 报「8 点没跑」）：唤醒是「到点前 3 分钟」，
-/// 进程被冻结、机器休眠、或者唤醒那一步卡住时，醒来时那一拍已经过期。
-///
-/// 注意这**不是**「省内存 vs 跑任务」的取舍 —— 旧面板闲时 JS 内存也是 0（运行时照卸），
-/// 到点照样跑。省内存和跑任务本来就不冲突：丢拍是这条唤醒路径的实现缺陷，不是它的代价。
-/// 所以补跑是修 bug，不是让步。签到类任务晚几小时无害，丢一整天才是真损失。
-///
-/// 上限存在的理由只有一个：别让一个几周没装过的插件在被人打开界面时突然跑起来。
+/// ⚠ 这段早先还兼着「空闲卸载 / 提前唤醒窗口」的判定 —— 那是 llrt 时代插件驻留内存时的
+/// 概念（卸掉 runtime 省内存、到点前先装回来）。node/bun 下插件不驻留，没有唤醒这回事，
+/// 那部分已删除；`CATCH_UP_MAX_MS` 只剩「补跑窗口」一个含义（2026-12-10 复查）。
 pub const CATCH_UP_MAX_MS: i64 = 7 * 24 * 3_600_000;
 
 /// 把库里记着的那一拍（`next_at`）放回任务上。
@@ -1162,11 +1151,13 @@ pub fn catch_up_at(saved_ms: i64, now_ms: i64) -> Option<i64> {
     Some(saved_ms)
 }
 
-/// 一个插件同时只有一个 JS 执行位（`Loaded::busy`）。忙的时候来的 HTTP 请求先**排队**：
-/// 插件界面里两个请求挨着发（`Promise.all`）是极常见的写法，直接 502 会让人以为
-/// 「有任务在跑」—— 其实是自己撞自己（pitfalls 89）。
+// ⚠ **llrt 遗留，node/bun 下走不到**：面板进程里不再有常驻插件 runtime，
+// 界面请求由 `web::call_plugin_web` 起一次性子进程处理 —— 每次请求一个进程，
+// 没有「JS 执行位」这回事，插件界面并发发请求（`Promise.all`）也不会互相撞。
+// 下面这两个常量与 `QueuedWeb` / `web_q` / `Cmd::Web` 一起，只服务单测那条
+// 进程内路径（`cfg!(test)`）。**别再照这段描述去理解生产行为**（2026-12-10 复查）。
 const WEB_QUEUE_MS: u64 = 8_000;
-/// 排队上限：超过就不排了，直接失败。队列是给「并发两三个」用的，不是无限缓冲。
+/// 同上：单测路径的排队上限。
 const WEB_QUEUE_MAX: usize = 16;
 
 /// 排队等执行位的一次 web 调用。
@@ -1183,7 +1174,7 @@ struct QueuedWeb {
 
 struct Loaded {
     plugin: Arc<Plugin>,
-    /// 同一 Context 同时只允许一个在途 invocation。
+    /// 同一 Context 同时只允许一个在途 invocation（llrt 路径；node/bun 下这个条目不存在）。
     busy: bool,
     /// 这份插件是**哪段源码**加载起来的（最后一次成功的那份）。
     ///
@@ -1192,27 +1183,32 @@ struct Loaded {
     /// 代价是每插件多存一份源码（几 KB）。
     source: String,
     /// 最后一次「有事发生」的时刻（ms）：加载、跑任务、被 web 调用。
-    /// 空闲卸载只看它 —— 用运行记录去猜太贵，也不准。
+    ///
+    /// ⚠ llrt 遗留字段：那时用来判「空闲卸载」（卸掉 runtime 省内存）。node/bun 下
+    /// 插件不驻留，没有卸载这回事 —— 这个字段目前只写不读，随 `Loaded` 一起待清。
     last_active: i64,
 }
 
-/// 排队中的一次运行。
-///
-/// 为什么要有队列：一个插件只有一个执行位（一个 `AsyncContext`，不能重入）。以前第二个请求
-/// 直接被拒（409「还有任务在跑，本次跳过」），用户点了没反应；现在**默认排队**，执行位空出来
-/// 就接着跑。定时到点那条本来就是这样等的（留在 due 里），这里把「手动执行」和「插件自己
-/// spawn 的一次性调用」也接进同一条队。
 /// 一个正在跑的一次性子进程（见 src/childrun.rs）。
 #[derive(Debug, Clone)]
 struct ChildRun {
     plugin: String,
     task: String,
-    /// Node runner 的回调令牌（LLRT 那条是 None，它直接在进程内实现 host）。
+    /// 这次运行的 runner 回调令牌（见 src/runner.rs）。
     token: Option<String>,
     /// 要调的 handler（一次性调用的任务名带 #N，handler 是插件给的那个名字）。
     handler: String,
     started: i64,
-}struct PendingRun {
+}
+
+/// 排队中的一次运行。
+///
+/// 为什么要有队列：**同一插件同一时间只跑一个** —— 理由见 `plugin_busy` 的注释
+/// （插件把状态写成 `plugin-data/<名字>/state.json`，两个进程同写会互相踩）。
+/// 以前第二个请求直接被拒（409「还有任务在跑，本次跳过」），用户点了没反应；
+/// 现在**默认排队**，前一条跑完就接着跑。定时到点那条本来就是这样等的（留在 due 里），
+/// 这里把「手动执行」和「插件自己 spawn 的一次性调用」也接进同一条队。
+struct PendingRun {
     plugin: String,
     /// 任务名，或一次性调用的名字（由插件给，重名加序号）。
     name: String,
@@ -1311,7 +1307,7 @@ struct Inner {
     cfg: TripConfig,
     plugins: HashMap<String, Loaded>,
     /// 因为**空闲**被卸载的插件：名字 → 卸载时刻。
-    /// 插件目录：空闲卸载后要能从磁盘把源码读回来。
+    /// 插件目录：算子进程入口路径要用它（一包多插件的查找规则在 pluginfs 里）。
     plugins_dir: Option<std::path::PathBuf>,
     /// 正在异步唤醒的插件（避免同一拍发两次 load）。
     waking: std::collections::HashSet<String>,
@@ -1323,6 +1319,8 @@ struct Inner {
     /// 「一条任务 = 一个进程」的记账处：调度器不再借插件的 busy 判断能不能派发，
     /// 只看这里还有几个在跑（上限 `run.max_concurrent`）。
     children: HashMap<i64, ChildRun>,
+    /// 在跑子进程的**停止信号**：run_id → 发送端。Cmd::Stop 通过它让等待任务杀掉进程。
+    child_stops: Arc<std::sync::Mutex<HashMap<i64, tokio::sync::oneshot::Sender<()>>>>,
     /// 「到点了但插件还没装回来」的那一拍（任务键 → 该拍的触发时刻）。
     ///
     /// 按需加载的插件醒来时那一拍往往已经过去，注册时恢复 `next_at` 依赖
@@ -1405,6 +1403,7 @@ pub fn start(
         waking: std::collections::HashSet::new(),
         beat_audit: std::collections::HashMap::new(),
         children: HashMap::new(),
+        child_stops: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
         missed: std::collections::HashMap::new(),
         waiters: std::collections::HashMap::new(),
         adopt_mode: std::collections::HashSet::new(),
@@ -1457,7 +1456,7 @@ pub fn start(
         // 到点时刻是**绝对**的，而且只缩不涨（修）。
         //
         // 原来每圈都新建一个定时器（sleep(sleep_hint(now))）：只要 30 秒里来一批命令
-        // （空闲卸载的 ticker 就是每 30 秒一次），定时器就被重置；而「没有已加载任务」时
+        // （日志/通知那几个 ticker 都是每 30 秒一次），定时器就被重置；而「没有已加载任务」时
         // sleep_hint 恒为 60 秒 —— 于是 fire_due 永远等不到。实测 90 秒一次没跑，
         // 连带「按需加载的插件到点前自动装回来」整条路成了摆设。
         let mut deadline = tokio::time::Instant::now();
@@ -1811,7 +1810,7 @@ impl Inner {
                 let _ = reply.send(self.views());
             }
             Cmd::Plugins { reply } => {
-                // 运行时按插件定（config 里 plugins.runtime / runtime_llrt 名单）：
+                // 运行时按 config 的 plugins.runtime 定（全局面板级；llrt 名单已作废）：
                 // 一次快照给整张表用，别每行都去 clone 一遍配置。
                 let cfg_snapshot: Json =
                     serde_json::from_str(self.config.snapshot().as_ref()).unwrap_or(Json::Null);
@@ -2192,12 +2191,49 @@ impl Inner {
                 let _ = reply.send(self.pending_view());
             }
             Cmd::Stop { plugin, reply } => {
-                // 只停这个插件自己的在途 invocation。基线 R1 High 就是停 A 打断了 B。
+                // 外部 runner 模式：在跑的东西在 **children**（一次性子进程）里，
+                // 不在 plugins 表 —— 0.10.9 及以前只查 plugins 表，子进程根本停不掉
+                // （2026-12-10 mcloud 直播实报：点停止后 node 进程照跑）。
+                // 停法：给等待任务发停止信号（杀进程 + 撤回调令牌，宿主调用当场失败），
+                // killed=true 会如实记进运行记录。
+                let run_ids: Vec<i64> = self
+                    .children
+                    .iter()
+                    .filter(|(_, c)| c.plugin == plugin)
+                    .map(|(rid, _)| *rid)
+                    .collect();
+                let mut stopped_child = false;
+                if !run_ids.is_empty() {
+                    {
+                        let mut stops = self.child_stops.lock().unwrap_or_else(|e| e.into_inner());
+                        for rid in &run_ids {
+                            if let Some(tx) = stops.remove(rid) {
+                                let _ = tx.send(());
+                                stopped_child = true;
+                            }
+                        }
+                    }
+                    for rid in &run_ids {
+                        if let Some(c) = self.children.get(rid) {
+                            if let Some(t) = c.token.as_deref() {
+                                crate::runner::global().revoke(t);
+                            }
+                        }
+                    }
+                    self.log.emit(
+                        &plugin,
+                        None,
+                        Level::Warn,
+                        format!("手动停止：杀掉 {} 个在跑的子进程（run_id {:?}）", run_ids.len(), run_ids),
+                    );
+                }
+                // 内存 runtime 的在途 invocation（llrt 加载路径 / 单测）照旧停。
+                // 基线 R1 High 就是停 A 打断了 B —— 这里只停这个插件自己的。
                 // 「本来就没在跑」不是错误（用户 2026-11-22 报：点一次停止就吃一条 400 + WARN）。
-                // 只有「插件根本没加载」才算对不上 —— 那说明用户看到的界面和后台状态不一致。
                 let out = match self.plugins.get(&plugin) {
+                    None if stopped_child => Ok(true),
                     None => Err(format!("插件未加载: {plugin}")),
-                    Some(l) if !l.busy => Ok(false),
+                    Some(l) if !l.busy && !stopped_child => Ok(false),
                     Some(l) => {
                         // 人点的停止：和重载/卸载区分开，落库的说法不一样。
                         l.plugin.invocation().stop_by_hand();
@@ -2307,9 +2343,9 @@ impl Inner {
 
     // ---------------------------------------------------------------- 运行队列
     //
-    // 一个插件只有一个执行位（一个 `AsyncContext`，不能重入）。所以「同时要跑两条」这件事
-    // 只能排队 —— 以前是直接拒（409「还有任务在跑，本次跳过」），用户点了像没反应。
-    // 现在统一进这条队：手动执行与「到点才允许跑」的请求。
+    // 同一插件同一时间只跑一个（理由见 `plugin_busy`：插件把状态写成文件，两个进程同写会互踩）。
+    // 所以「同时要跑两条」只能排队 —— 以前是直接拒（409「还有任务在跑，本次跳过」），
+    // 用户点了像没反应。现在统一进这条队：手动执行与「到点才允许跑」的请求。
 
     /// 入队。返回 1 基的位置（1 = 下一个跑）。
     fn enqueue(&mut self, run: PendingRun) -> Result<usize, String> {
@@ -2364,8 +2400,8 @@ impl Inner {
         loop {
             let now_ms = Local::now().timestamp_millis();
             self.drop_stale(plugin, now_ms);
-            // 忙的判据是「这个插件有子进程在跑」：面板不加载插件，
-            // 用 plugins.get().busy 的话 node/llrt 插件永远「忙」，排队的手动运行就永远轮不到。
+            // 忙的判据是「这个插件有子进程在跑」：面板不加载插件（plugins 表在生产上是空的），
+            // 用 plugins.get().busy 的话永远判不出忙，排队的手动运行就永远轮不到。
             if self.plugin_busy(plugin) {
                 return;
             }
@@ -2832,7 +2868,7 @@ impl Inner {
 
     /// 到点了就把这一拍跑掉 —— **不管插件刚才在不在内存里**。
     ///
-    /// 到点的是**任务**，不是插件。按需加载/空闲卸载只负责省内存，不负责决定跑不跑；
+    /// 到点的是**任务**，不是插件 —— 插件在不在内存里与它该不该跑无关；
     /// 插件刚被装回来时调一次，把已经过点、还没跑的那一拍派发出去（`dispatch` 自己会置
     /// `in_flight`，所以重复调用是幂等的）。
     ///
@@ -3646,8 +3682,8 @@ impl Inner {
                 return None;
             }
         };
-        // 每个插件可以单独指定运行时（`plugins.runtime_llrt` 名单）：同步 API 在 Node
-        // 里还没桥，用它的插件必须留 llrt。
+        // 运行时来自 config 的 `plugins.runtime`（node / bun）。`plugins.runtime_llrt` 那份
+        // 按插件指定 llrt 的名单已作废 —— 同步桥删除后不再需要按插件区分能力。
         self.log.emit(
             &plugin,
             Some(run_id),
@@ -3660,7 +3696,7 @@ impl Inner {
             match crate::runner::materialize(&self.data_dir) {
                 Ok(d) => Some(d),
                 Err(e) => {
-                    self.log.emit(&plugin, Some(run_id), Level::Error, format!("准备 node runner 失败（改用 llrt）: {e}"));
+                    self.log.emit(&plugin, Some(run_id), Level::Error, format!("准备 node runner 失败（这一拍不派发）: {e}"));
                     None
                 }
             }
@@ -3705,6 +3741,7 @@ impl Inner {
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         let tok_env = token.clone().unwrap_or_default();
+        let stops = self.child_stops.clone();
         tokio::spawn(async move {
             // 两个运行时的命令形状不同，但契约一样：argv + env + 退出码。
             let mut cmd = match (&node_dir, &token) {
@@ -3757,6 +3794,7 @@ impl Inner {
                 Ok(c) => c,
                 Err(e) => {
                     log.emit(&child.plugin, Some(run_id), Level::Error, format!("起子进程失败: {e}"));
+                    stops.lock().unwrap_or_else(|e| e.into_inner()).remove(&run_id);
                     let _ = tx.send(Cmd::ChildFinished { run_id, exit_code: None, killed: false, stderr_tail: None });
                     return;
                 }
@@ -3773,23 +3811,34 @@ impl Inner {
                 }
                 buf
             });
-            let waited = tokio::time::timeout(
-                std::time::Duration::from_millis(budget),
-                spawned.wait(),
-            )
-            .await;
-            let (exit_code, killed) = match waited {
-                Ok(Ok(st)) => (st.code(), false),
-                Ok(Err(e)) => {
-                    log.emit(&child.plugin, Some(run_id), Level::Warn, format!("等子进程失败: {e}"));
-                    (None, false)
-                }
-                Err(_) => {
+            // 停止信号：Cmd::Stop 通过这张表找到本 run 的发送端（见 Cmd::Stop 的说明）。
+            let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+            stops.lock().unwrap_or_else(|e| e.into_inner()).insert(run_id, stop_tx);
+            let (exit_code, killed) = tokio::select! {
+                r = tokio::time::timeout(
+                    std::time::Duration::from_millis(budget),
+                    spawned.wait(),
+                ) => match r {
+                    Ok(Ok(st)) => (st.code(), false),
+                    Ok(Err(e)) => {
+                        log.emit(&child.plugin, Some(run_id), Level::Warn, format!("等子进程失败: {e}"));
+                        (None, false)
+                    }
+                    // 超预算：杀掉，如实记成被打断
+                    Err(_) => {
+                        let _ = spawned.start_kill();
+                        let _ = spawned.wait().await;
+                        (None, true)
+                    }
+                },
+                // 人点的「停止」：杀进程。killed=true ⇒ 运行记录如实记成被打断。
+                _ = stop_rx => {
                     let _ = spawned.start_kill();
                     let _ = spawned.wait().await;
                     (None, true)
                 }
             };
+            stops.lock().unwrap_or_else(|e| e.into_inner()).remove(&run_id);
             let stderr_tail = err_task
                 .await
                 .ok()
