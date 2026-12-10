@@ -716,7 +716,6 @@ pub fn router(st: AppState) -> Router {
         .route("/api/export.csv", get(api_export_csv))
         // runner（子进程）回调用：只认 x-runner-token，不认面板登录令牌。
         .route("/api/_runner/log", post(crate::runner::log))
-        .route("/api/_runner/fetch", post(crate::runner::fetch))
         .route("/api/_runner/config", post(crate::runner::config))
         .route("/api/_runner/self_config", post(crate::runner::self_config))
         .route("/api/_runner/plugin_data_dir", post(crate::runner::plugin_data_dir))
@@ -724,10 +723,6 @@ pub fn router(st: AppState) -> Router {
         .route("/api/_runner/panel_at_least", post(crate::runner::panel_at_least))
         .route("/api/_runner/job", post(crate::runner::job))
         .route("/api/_runner/sqlite", post(crate::runner::sqlite))
-        .route("/api/_runner/ws_open", post(crate::runner::ws_open))
-        .route("/api/_runner/ws_send", post(crate::runner::ws_send))
-        .route("/api/_runner/ws_recv", post(crate::runner::ws_recv))
-        .route("/api/_runner/ws_close", post(crate::runner::ws_close))
         .route("/api/_runner/register_cron", post(crate::runner::register))
         .route("/api/_runner/register_handler", post(crate::runner::register))
         .route("/api/_runner/register_web", post(crate::runner::register))

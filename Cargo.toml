@@ -21,7 +21,7 @@ required-features = ["llrt"]
 
 [package]
 name = "plugin-panel"
-version = "0.10.9"
+version = "0.10.10"
 edition = "2021"
 publish = false
 

@@ -4705,7 +4705,7 @@ async fn runner_routes_need_their_own_token() {
     let (app, _plugins, _data, _store, _db) = setup_core_auth("runner-token", Some("s3cret")).await;
     for path in [
         "/api/_runner/log",
-        "/api/_runner/fetch",
+        // fetch 不在了：网络 op 已从插件契约删除（面板不向插件提供网络）。
         "/api/_runner/config",
         "/api/_runner/job",
     ] {

@@ -36,10 +36,21 @@ function hostKeys(file) {
 }
 
 /// 一个 .js/.ts/.mjs 里从 panel-host 具名导入了什么。
+/** 插件源码里还在**用**已删除的网络 op 吗（host.fetch / ws_open 这类调用点）。
+ *  与「import 了不存在的导出」是两类错：前者可能还没 import 就先用，一样装上去就挂。 */
+function removedNetworkUses(file) {
+  const s = readFileSync(file, 'utf8');
+  const hits = [];
+  for (const m of s.matchAll(/\b(host|panelHost)\.(fetch|ws_open|ws_send|ws_recv|ws_close)\s*\(/g)) {
+    hits.push('host.' + m[1] + '()');
+  }
+  return [...new Set(hits)];
+}
+
 function importedNames(file) {
   const s = readFileSync(file, 'utf8');
   const out = [];
-  for (const m of s.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"][^'"]*panel-host[^'"]*['"]/gs)) {
+  for (const m of s.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"][^'"]*(?:panel-host|panel:host)[^'"]*['"]/gs)) {
     for (const raw of m[1].split(',')) {
       const n = raw.trim().split(/\s+as\s+/)[0].trim();
       if (n) out.push(n);
@@ -57,7 +68,8 @@ function walk(dir, out = []) {
     let st;
     try { st = statSync(p); } catch { continue; }
     if (st.isDirectory()) walk(p, out);
-    else if (/\.(m?js|ts)$/.test(name) && !name.endsWith('.min.js')) out.push(p);
+    // .d.ts 是类型声明（describe 的是契约，不是运行的代码），不扫
+    else if (/\.(m?js|ts)$/.test(name) && !name.endsWith('.min.js') && !name.endsWith('.d.ts')) out.push(p);
   }
   return out;
 }
@@ -86,13 +98,18 @@ let scanned = 0;
 for (const root of roots) {
   for (const f of walk(root)) {
     const names = importedNames(f);
-    if (!names.length) continue;
+    const uses = removedNetworkUses(f);
+    if (!names.length && !uses.length) continue;
     scanned += 1;
     const missing = [...new Set(names)].filter((n) => !keys.has(n));
-    if (missing.length) {
+    if (missing.length || uses.length) {
       bad += 1;
       console.log(`  ✗ ${f.replace(ROOT + '/', '').replace(PARENT + '/', '')}`);
-      console.log(`      import 了 host.mjs 没有的: ${missing.join(', ')}`);
+      if (missing.length) console.log(`      import 了 host.mjs 没有的: ${missing.join(', ')}`);
+      if (uses.length) {
+        console.log(`      还在用已删除的网络 op: ${uses.join(', ')}`);
+        console.log('      改成插件自己的网络：await fetch(...)（node 内置）/ WebSocket（node 22+ 内置）');
+      }
     }
   }
 }

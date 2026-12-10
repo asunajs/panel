@@ -1,4 +1,4 @@
-# host API：能力、出站门（SSRF）、自检
+# host API：能力、自检
 
 ## host-api 契约
 
@@ -6,6 +6,45 @@
 
 **状态：Stage 1 已实现。** 本文描述的是 `src/hostapi.rs` 的现状；每条限额都标了
  enforcement 位置。Stage 0 的引擎判据在 [engine.md](engine.md)。
+
+### 0. 网络不在 host API（插件先用原生 fetch，面板随后删 op）
+
+**面板不向插件提供网络。** 这是 0.10 立项时就定的：「插件跑在 node 上，用自己的网络栈」。
+
+**发版顺序（2026-12-10 定）**：
+
+1. **插件先迁**（mcloud 3.9.5 / mgmusic 0.9.1 / cmcc 0.2.5 / shop 0.4.4 / quark 0.3.2）：
+   全部改用裸 `await fetch(...)` —— 在 0.10.0–0.10.9 上这个 fetch 是面板接管的那个
+   （返回真 Response，语义一致），在删掉 op 的面板上是 node 原生 —— **插件代码零改动**，
+   两个面板都能跑，`min_panel` 不抬；
+2. **面板随后删** `fetch` / `ws_open` / `ws_send` / `ws_recv` / `ws_close` / `http_fetch` /
+   `sqlite_*_sync`：等上面这批插件铺开之后，下一个面板版本才删 —— 届时已装的旧版插件
+   会因 import 失败而加载不了，必须先到商店升级插件。
+
+迁移后的插件要发请求：
+
+插件要发请求：
+
+```js
+const res = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(15000) });
+```
+
+- node 18+ / bun 全部内置 `fetch`（undici，OpenSSL TLS —— CBC 套件谈得下来，`tls` 选项没有存在理由）；
+- node 22+ / bun 内置 WebSocket 客户端；node 20 跑长连接的插件自己带 `ws` 包；
+- 超时用 `AbortSignal.timeout(ms)`；
+- **没有代理注入、没有 SSRF 门** —— 插件是完整 node 进程，那道门本来就拦不住 `node:https`。
+- 旧面板（0.10.x 未删 op）上 `.js` 插件要求 **node ≥ 20.19**（语法探测默认开的版本）；
+  面板写 `plugins/package.json`（`type: module`）的版本没有这个要求（node 20.6+）。
+
+删掉的理由（三个实证）：
+
+1. `tls:'native'` 是死选项：面板 0.10.1 砍掉平台 TLS 后，rustls 谈不了 CBC，
+   mcloud 直播整条链卡死（2026-12-09 群截图）；
+2. SSRF 门是装饰品：插件一行 `node:https` 就绕过；
+3. 「面板代发」的通道越多漏的越多：商店查 release 直连 api.github.com 被匿名限速
+   （2026-12-10，配了镜像前缀也没用）。
+
+面板**自己**的出站（更新检查 / 货架 / 插件包下载）保留原样 —— 那是面板的边界，不是插件的网络。
 
 ### 1. 全 async（已定）
 
@@ -29,7 +68,6 @@ Rust 侧 `Ctx::spawn` 挂到 tokio，返回 Promise。**没有 RPC，没有序�
 |---|---|
 | 日志 | `debug` / `info` / `warn` / `error`（debug 0.8.2 起：记「正常但没人想逐条看」的内部流程；照常落库，界面/查询单独 debug 档） |
 | DB | `sqlite_query` / `sqlite_exec` |
-| 网络 | `fetch` |
 | 时间 | `sleep` |
 | 注册 | `register_cron` / `register_handler` |
 | 通知 | `notify(title, body?)` —— 进面板通知列表；配了 `PANEL_NOTIFY_WEBHOOK` 也 POST 出去（见 [notify 一节](#通知)） |
@@ -192,9 +230,9 @@ if (panel.atLeast('0.3.0')) {
 
 #### 出站：邮件 / WebSocket / TLS 后端
 
-挪到单独一篇了：[host-api.md](host-api.md)。
-一句话：`smtp_send(opts)` 发邮件、`ws_open/send/recv/close` 长连接、
-`fetch` 只有一套 TLS（rustls + 内置根证书；`tls: 'native'` 已在 0.10.1 移除 —— 它只为 CBC-only 的主机存在，代价是 Linux 静态产物多约 6 MB，需要 CBC 的插件请用自己的 https）、`binary: true` 把响应字节装进 `body_base64`；三者共用一道 SSRF 门与一份信任库。
+一句话：宿主只剩 `smtp_send(opts)` 发邮件（走面板配置的 SMTP 账户）。
+`fetch` / `ws_*` 已删（见 [§0](#0-网络不在-host-api01010-已删)）—— 插件自己用 node 的
+fetch 与 WebSocket，TLS 栈就是 node 的 OpenSSL，没有 tls 选项可传。
 
 #### 通知
 
@@ -209,7 +247,7 @@ notify(title, body?, {level})：插件主动喊话。`level` 取 `info`（默认
 - **不阻塞调用方**：记录和投递都在后台，插件不会因为 webhook 慢而被拖住。
 - **失败也只进日志**：webhook 挂了不会让任务失败 —— 通知是旁路，不是依赖。
 - 任务失败、熔断由调度器自己发通知（level=error），插件不用操心。
-- URL 是**运维填的**（环境变量），不是插件给的，所以不套插件的 SSRF 门；
+- URL 是**运维填的**（环境变量），不是插件给的；
   插件只能决定标题和正文。
 
 #### 2.1 DB 必须走 host-api（已定）
@@ -371,9 +409,8 @@ stop token 必须在 idle 之前拿到手，之后纯 Rust 触发。
 ⚠ **stop token 绑 invocation，不绑插件、不绑全局**。基线 R1 High 就是绑错了层
 （`src/engine.rs:815-834`）。跨插件取消回归已 PASS。
 
-### 5. SSRF 门
-
-挪到单独一篇了：[host-api.md](host-api.md)（判定表、门挂在哪一层、每条出口的读数）。
+### 5. SSRF 门（已删）
+插件面的门随网络 op 一起删了（见 [§0](#0-网络不在-host-api01010-已删)）；面板自己的出站判定在 src/ssrf.rs。
 一句话：`src/outbound.rs` 里一道门，fetch / 重定向每一跳 / native TLS 都走它。
 
 ### 6. 日志脱敏（沿用基线的 6 道有序幂等）
@@ -504,137 +541,18 @@ smtp_send({
 却能通 —— 本项目的 ClientHello 带了 SNI 与 TLS1.3（已 dump 核对），所以不是「没发 SNI」。
 163 与自建服务器正常。主场景（自建 / 内网中继 / 常见服务商）不受影响，但这条没查清。
 
-#### WebSocket（长连接）
+#### WebSocket 与 TLS 后端（已删）
 
-| op | 说明 |
-|---|---|
-| `ws_open(url, opts?)` | 开一条连接，返回句柄（数字）。握手失败**抛错**，不留半死句柄 |
-| `ws_send(id, text)` | 发一帧文本，入队即返回 |
-| `ws_recv(id, timeout_ms?)` | 收一帧，**带超时**。默认 1500ms，最多 1800ms |
-| `ws_close(id)` | 关掉，**幂等** |
+`ws_open/send/recv/close` 随网络 op 一起删除（见 [§0](#0-网络不在-host-api01010-已删)）。长连接改用 node 22+/bun 的内置 WebSocket，或插件自带 ws 包（mcloud 就是这么迁的：worker 里跑 ws，主线程 Atomics.wait；连接生命周期 = 插件进程生命周期）。
+`tls: rustls | native` 选项随之消失：node 的 OpenSSL 谈 CBC 毫无问题（实测 v.cmcc-cs.cn 直接握上），「按主机选 TLS 后端」这个问题不再存在。
+## SSRF 门（已删）
 
-`ws_recv` 返回**五种形状**（不是异常）：`{type:'text',data}` / `{type:'binary',hex}` /
-`{type:'timeout'}` / `{type:'close',reason}` / `{type:'error',message}`。
-**超时是结果不是错误** —— 插件按「一次调用推进一步」写：`recv(1500)` 超时等于
-「这一步没收到东西」，状态落库、下次接着收，插件里不需要事件循环。
+插件面这层门随网络 op 一起删了（见 [§0](#0-网络不在-host-api01010-已删)）：插件是完整 node
+进程，node:https 一行就绕过 —— 它从来不是沙箱，只是装饰。判定表与「门挂在哪一层」的历史
+读数见 git 历史（本文件 0.10.9 及以前）。
 
-约束：同时最多 **8 条**连接；单帧 **256 KiB**（超了回 `error` 并关连接，不静默截断）；
-**不自动重连**（重连策略是插件的业务判断）；句柄活在进程内存里，**面板重启后失效**，
-插件拿到「句柄不存在」就应当重新 `ws_open`。
-
-实现见 `src/wsclient.rs`（tokio-tungstenite）。同步语义由 `sync_bridge::run_on` 桥到
-**进程级 runtime** 上 —— 长连接不能建在一次性 runtime 上：那个 runtime 一 drop，
-socket 的 reactor 就没了，后续 send 会报「context is being shutdown」。
-
-#### TLS 后端：`tls: 'rustls' | 'native'`
-
-`fetch` 与 `ws_open` 都认这个选项（同一个判据，见 `wsclient::tls_choice`）：
-
-| 值 | 传输 | 什么时候用 |
-|---|---|---|
-| `'rustls'`（默认） | LLRT 的 HTTP 客户端 / tungstenite + rustls | 绝大多数主机 |
-| `'native'` | reqwest + 平台 TLS（macOS Security.framework / Linux OpenSSL） | **只给 CBC 套件的主机** |
-
-rustls **不实现任何 CBC 套件**（设计选择，不是配置问题），所以只给 CBC 的主机在默认路径上
-必然握手失败。`tls:'native'` 走另一条传输，**每跳仍然过 SSRF 门**、仍然不自动跟重定向、
-正文上限与默认路径相同（2026-11-12 起不设上限；`binary: true` 同样给 `body_base64`）。
-
-实测（2026-11-12，mcloud 直播那两个主机）：
-
-```text
-GET https://v.cmcc-cs.cn/             rustls → 失败(Connect)      native → 200
-GET https://videoim.cmcc-cs.cn:20102  rustls → 失败(Connect)      native → 200
-WSS wss://videoim.cmcc-cs.cn:20102/   rustls → HandshakeFailure  native → 过了 TLS（HTTP 200，不是 101）
-```
-
-## SSRF 门
-
-> 从 [host-api.md](host-api.md) 拆出来的：它比「op 清单」长得快，单独一篇更好读。
-> 代码在 `src/outbound.rs`（fetch / 重定向 / native TLS 三条路共用同一道门）。
-
-### 判定表（沿用基线）
-
-**必须自己做。** LLRT 的 `llrt_net_policy` 已逐条核过：`set_deny_list` / `set_allow_list`
-是**公开** API（`vendor/llrt/libs/llrt_net_policy/src/lib.rs:23,28`），且被 fetch / net / dgram
-每个出口共用（`llrt_fetch/src/fetch.rs:106,480`、`llrt_net/src/socket.rs:245,249`、
-`llrt_dgram/src/socket.rs:375`）。但它当不了面板的门，两个硬缺口：
-
-1. **没有 CIDR**：`host_matches` 只做 IP 字面量相等或域名后缀匹配（`:202-216`），
-   表达不了 `127.0.0.0/8`、`169.254.0.0/16` 这类段 —— 而 SSRF 判定表全是段。
-2. **不做 DNS 解析**：`parse_host` 只规范化字面量（`:184-200`）。
-
-外加它是 `OnceLock` 进程级全局，不是 per-plugin。所以面板的门在 `src/ssrf.rs`，
-LLRT 那层只作为「出口已被关掉」之后的纵深防御备选，不依赖它。
-
-命中下表**直接报错，不发出连接**：
-
-| 被拒 | 为什么 |
-|---|---|
-| 回环 `127.0.0.0/8`、`::1`、`localhost` | 那就是**面板自己**。插件能打 `/api/login` 就能把登录退避桶打满、把运维锁在门外 |
-| 链路本地 `169.254.0.0/16`（含云元数据 `169.254.169.254`）、`fe80::/10` | 云上跑时这里能直接拿到实例凭据 |
-| `0.0.0.0` / `::`、组播、广播 | 没有正常用途 |
-| inet_aton 变体 `0x7f.0.0.1`、`0177.0.0.1`、`2130706433` | 换个写法就绕过上一条 |
-| 单标签主机名（`metadata`、`redis`）、`*.internal`、`*.localhost` | 云厂商/容器编排的内网别名 |
-
-**局域网放行**：`10/8`、`172.16/12`、`192.168/16`、`fc00::/7`、`*.local` ——
-家里的 NAS / 打印机 / Home Assistant 正是这个 API 的主要用途。
-
-⚠ 这一层**不做 DNS 解析后的校验**：挡的是字面量与常见内网别名，挡不住
-「公网域名解析到 127.0.0.1」的 DNS 重绑定。**插件是可信代码，这层是纵深防御，不是沙箱。**
-
-重定向：**≤3 跳，每跳重判**（基线 `src/hostapi.rs:868-897`：「重定向：**自己走**，
-每一跳都重新过 SSRF 判定（安全审计 H8）」，超 `MAX_HOPS` 中止）。
-门本身是 `ensure_outbound_url_allowed` / `ensure_outbound_url_allowed_with`（`:1982,1988`）。
-判定内核**不读环境**，开关作为参数传入 —— 基线注释写明了理由：单测并行跑，
-改进程环境会让别的用例看到随机开关状态。这条要照抄。
-
-### 门挂在哪一层（已定，已实现，有前后读数）
-
-**问题**：全局 `fetch` 在 LLRT 上是 `function`，插件能直接调。
-**只包一层 `host.fetch` 挡不住绕过**。修复前实测（靶子 = 本机面板自己的回环 `/healthz`）：
-
-```
-BLOCKED host.fetch        : 出站目标被 SSRF 防护拒绝：127.0.0.1（回环地址 127.0.0.0/8）
-BYPASS  global fetch      : 200
-BYPASS  import('https')   : ["Agent","default"]
-BYPASS  import('node:https'): ["Agent","default"]
-BYPASS  import('net')     : ["Server","Socket","connect",...]
-BYPASS  import('dgram')   : ["Socket","createSocket","default"]
-BYPASS  import('child_process'): ["default","execFile","spawn"]
-BYPASS  net.connect       : "connected"      ← 真连上了
-```
-
-**原建议是 `ModuleBuilder::new()` + 显式列举模块。没采纳**：`default()` 的清单有约 30 项
-且全是 feature-gated（`module_builder.rs:44-194`），手抄一份会随上游 feature 变化腐烂，
-也违背「能用 LLRT 的就别手写」。
-
-**实际做法**（`src/engine.rs`）：保留 `default()`，在**解析层**加一道闸 + 摘掉 fetch 全局：
-
-- `GatedResolver(ModuleResolver)` 实现公开的 `rquickjs::loader::Resolver`，
-  先让内层归一化（`node:` 前缀、CJS 前缀、结尾斜杠都在它里面处理），再按归一化后的名字拒
-  `["https", "net", "dgram", "child_process"]`。自己按原始名字判会漏掉 `node:https`。
-- `globals().remove("fetch")`：fetch 全局是 `default()` 挂的，直连 `HTTP_CLIENT`，
-  不过 hostapi 的 SSRF/限额。`Request/Response/Headers/FormData` 是纯数据类，留着。
-- `child_process` 也在禁用名单里：留着它，插件 spawn 一个 curl 就绕过整道门。
-
-修复后同一探针：
-
-```
-BLOCKED global fetch        : fetch is not defined
-BLOCKED import('https')     : https 被面板禁用：出站请求请用 panel:host 的 fetch
-BLOCKED import('node:https'): 同上（归一化生效）
-BLOCKED require('https')    : 同上（CJS 路径也过闸）
-BLOCKED net.connect         : 解析期就失败，连接没发出
-```
-
-**原 ❓ 已解决**：摘 fetch 全局不连带弄坏别的模块。回归测试
-`engine_tests::ordinary_modules_still_resolve` 钉着 buffer / zlib / crypto 仍可用；
-`the_fetch_global_is_gone` 钉着 `typeof fetch === 'undefined'`（走 miss 态）。
-
-**`fs` 与 `dns` 没禁 —— 已定不加 jail**（插件按可信代码对待）。
-`fs` 不受限意味着插件能读 `panel.db`，这比基线的 pluginfs jail 宽，是嵌入 LLRT 带来的
-**新**攻击面。补偿控制落在令牌上：明文不落盘、不进 `process.env`、文件里的哈希不能当
-令牌用（[engine.md §10](engine.md)、[api.md](api.md)）。
+面板**自己**的出站（更新检查 / 货架 / 插件包下载）仍走 src/ssrf.rs 那道门，那是面板的边界；
+判定实现与单测都在 src/ssrf.rs 与 src/ssrf_tests.rs，不再在插件契约文档里赘述。
 
 ## 把 host API 挨个跑一遍（examples/demo-plugin.js）
 

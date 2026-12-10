@@ -7,7 +7,10 @@
 
 use serde_json::{json, Map, Value as Json};
 
-pub(crate) const OP_NAMES: [&str; 29] = [
+// 网络类 op（fetch / ws_*）不在里面：0.10 立项就定了「面板不向插件提供网络」，
+// 插件自己用 node 的 fetch / WebSocket（见 docs/host-api.md 的「插件自己发请求」）。
+// 把名字加回这里 = 回到 tls 死选项 + SSRF 装饰门 + 代理前缀修不完的老路。
+pub(crate) const OP_NAMES: [&str; 24] = [
     // log 是 info 的别名：老插件有 `import { log }`（cmcc 就是），少这个导出整个插件加载失败。
     "log",
     "debug",
@@ -22,15 +25,10 @@ pub(crate) const OP_NAMES: [&str; 29] = [
     "plugin_data_dir",
     "sqlite_query",
     "sqlite_exec",
-    "fetch",
     "register_cron",
     "register_handler",
     "register_web",
     "sidebar",
-    "ws_open",
-    "ws_send",
-    "ws_recv",
-    "ws_close",
     "set_job_paused",
     "set_job_summary",
     "set_job_blockers",

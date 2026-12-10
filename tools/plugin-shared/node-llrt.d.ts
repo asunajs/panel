@@ -217,3 +217,28 @@ declare var TextEncoder: any;
 declare var URL: any;
 declare var atob: (s: string) => string;
 declare var btoa: (s: string) => string;
+
+// ---------------------------------------------------------------------------
+// 全局网络（0.10 起插件跑在真 Node 上，**网络由插件自己发**，面板不再代发）：
+// `fetch` 是 node 18+ 的内置全局（undici），`AbortSignal.timeout` 是 17.3+。
+// 与上面「最小子集」的约定一致：只声明插件用得到的形状，不搬整个 undici 类型。
+// ---------------------------------------------------------------------------
+declare function fetch(
+  input: string | URL,
+  init?: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: any;
+    signal?: any;
+    redirect?: string;
+  },
+): {
+  status: number;
+  ok: boolean;
+  headers: { get(name: string): string | null };
+  text(): Promise<string>;
+  json(): Promise<any>;
+  arrayBuffer(): Promise<ArrayBuffer>;
+};
+
+declare var AbortSignal: { timeout(ms: number): any };

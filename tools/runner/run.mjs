@@ -12,7 +12,7 @@ import path from 'node:path';
 // 相对路径：面板把 host 核心写到 <data>/runner/host.mjs，把实例写到每个插件的根目录
 // （插件侧 import 的是 './panel-host.mjs'）。一个相对路径 llrt 与 node 都认，不再要解析钩子。
 import { load } from './host.mjs';
-// host 核心：桥与 installFetch 都在 load() 里建好。**顺序有讲究** —— 必须在 import
+// host 核心：日志桥都在 load() 里建好。**顺序有讲究** —— 必须在 import
 // 插件入口之前，因为插件那份 './panel-host.mjs' 是另一个模块实例，要用这里的桥和原生 fetch。
 const host = await load();
 const [plugin, handler, runIdText, evtText] = process.argv.slice(2);

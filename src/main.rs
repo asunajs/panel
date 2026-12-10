@@ -94,6 +94,8 @@ async fn main() -> Result<(), String> {
     if let Err(e) = std::fs::create_dir_all(&plugins_dir) {
         eprintln!("建插件目录失败 {}: {e}（继续启动，插件页会是空的）", plugins_dir.display());
     }
+    // 插件默认 ESM：没有这份 package.json 时，.js 要靠 node 语法探测（20.19+ 才默认开）。
+    panel_lib::ensure_plugins_esm_marker(&plugins_dir);
     // 带上路径：机器上可能挂了多个盘，「Permission denied」不说清是哪一个的话，
     // 运维只能靠猜（只读目录下启动，报的就是一句没有路径的 Permission denied）。
     std::fs::create_dir_all(&data_dir)

@@ -305,6 +305,8 @@ async fn install(args: &[String]) -> Result<(), String> {
     let target = target.ok_or_else(usage)?.to_string();
     let dir = plugins_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("建 {} 失败: {e}", dir.display()))?;
+    // 插件默认 ESM：CLI 装的也要有这份标记（离线场景没有面板帮忙写）。
+    crate::ensure_plugins_esm_marker(&dir);
     let passphrase = std::env::var("PANEL_PLUGIN_PASSPHRASE").unwrap_or_default();
     let password_for = |name: &str| -> Option<&str> {
         if !passphrase.is_empty() && name.to_ascii_lowercase().ends_with(".zip") {

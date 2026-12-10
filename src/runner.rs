@@ -113,26 +113,6 @@ pub async fn log(
     Ok(ok(Value::Null))
 }
 
-/// `POST /api/_runner/fetch` —— 走面板的出站实现（SSRF 门 / 代理 / 限额 / 重定向）。
-pub async fn fetch(
-    State(st): State<AppState>,
-    h: HeaderMap,
-    JsonBody(body): JsonBody<Value>,
-) -> Result<Response, ApiError> {
-    let ctx = ctx_of(&st, &h)?;
-    let url = body.get("url").and_then(Value::as_str).unwrap_or("").to_string();
-    let opts = body.get("opts").cloned().unwrap_or(Value::Null);
-    // 界面请求（run_id < 0）放行回环：插件的 WebUI 会去打**面板自己**的 /plugins/<name>/...，
-    // 那是它自己的页面资源，不是可控出站。任务（run_id > 0）照旧过 SSRF 门。
-    // llrt 侧一直这么做（install_global_fetch 的 allow_loopback），node 侧漏了 ——
-    // 于是同样的插件在 node 上「创建失败：出站目标被 SSRF 防护拒绝：127.0.0.1」。
-    let allow_loopback = ctx.run_id < 0 || crate::ssrf::allow_private_outbound_targets();
-    let out = crate::outbound::fetch_json_with(url, &opts, None, allow_loopback)
-        .await
-        .map_err(ApiError::bad_gateway)?;
-    Ok(ok(out))
-}
-
 /// `POST /api/_runner/config` / `self_config` / `plugin_data_dir` / `panel_version` / `panel_at_least`
 pub async fn config(State(st): State<AppState>, h: HeaderMap) -> Result<Response, ApiError> {
     let _ctx = ctx_of(&st, &h)?;
@@ -578,65 +558,6 @@ pub async fn sqlite(
         Ok(text) => Ok(ok(serde_json::from_str(&text).unwrap_or(Value::Null))),
         Err(e) => Err(ApiError::new(axum::http::StatusCode::BAD_REQUEST, "bad_request", e)),
     }
-}
-
-/// `POST /api/_runner/ws_open` —— 面板代管 WebSocket 连接（插件侧是同步 API）。
-///
-/// 为什么连接在面板侧而不是插件进程里：插件进程是一次性的，跑完就退；弹幕这种要跨多次
-/// 运行活着的连接只能由面板持有。`wsclient` 本来就是干这个的（LLRT 侧同一份实现）。
-pub async fn ws_open(
-    State(st): State<AppState>,
-    h: HeaderMap,
-    JsonBody(body): JsonBody<Value>,
-) -> Result<Response, ApiError> {
-    let _ctx = ctx_of(&st, &h)?;
-    let url = body.get("url").and_then(Value::as_str).unwrap_or("").to_string();
-    let opts = body.get("opts").cloned().unwrap_or(Value::Null);
-    let id = crate::wsclient::open(&url, &opts)
-        .await
-        .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "ws_error", e))?;
-    Ok(ok(json!(id)))
-}
-
-pub async fn ws_send(
-    State(st): State<AppState>,
-    h: HeaderMap,
-    JsonBody(body): JsonBody<Value>,
-) -> Result<Response, ApiError> {
-    let _ctx = ctx_of(&st, &h)?;
-    let id = body.get("id").and_then(Value::as_i64).unwrap_or(-1);
-    let text = body.get("text").and_then(Value::as_str).unwrap_or("").to_string();
-    crate::wsclient::send(id, text)
-        .await
-        .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "ws_error", e))?;
-    Ok(ok(Value::Null))
-}
-
-pub async fn ws_recv(
-    State(st): State<AppState>,
-    h: HeaderMap,
-    JsonBody(body): JsonBody<Value>,
-) -> Result<Response, ApiError> {
-    let _ctx = ctx_of(&st, &h)?;
-    let id = body.get("id").and_then(Value::as_i64).unwrap_or(-1);
-    let ms = body.get("timeout_ms").and_then(Value::as_u64);
-    let frame = crate::wsclient::recv(id, ms)
-        .await
-        .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "ws_error", e))?;
-    Ok(ok(frame))
-}
-
-pub async fn ws_close(
-    State(st): State<AppState>,
-    h: HeaderMap,
-    JsonBody(body): JsonBody<Value>,
-) -> Result<Response, ApiError> {
-    let _ctx = ctx_of(&st, &h)?;
-    let id = body.get("id").and_then(Value::as_i64).unwrap_or(-1);
-    crate::wsclient::close(id)
-        .await
-        .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "ws_error", e))?;
-    Ok(ok(Value::Null))
 }
 
 /// 把 (op, value) 变成调度器的 JobOp —— `_runner/job` 端点与声明期回放共用。

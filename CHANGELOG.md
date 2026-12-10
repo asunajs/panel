@@ -8,6 +8,24 @@ patch 只修 bug。
 
 ---
 
+## 0.10.10（2026-12-10）
+
+**插件默认 ESM：面板现在会在插件目录写一份 package.json（type: module）。**
+
+.js 的模块类型由最近的 package.json 决定。plugins 树里没有这份文件时，默认是 CJS，
+ESM 语法的插件要靠 node 的语法探测兜底 —— 探测默认开是 node 22.7（20.19 回移），
+node 20.6～20.18 上 .js 插件直接 SyntaxError。写明 type: module 之后，
+plugins 树里全部 .js（含目录式子插件）在 node 20.6+ 全版本按 ESM 加载，bun 同样认。
+
+- 启动时写一次；panel plugin install 离线装也写；
+- 这份文件面板所有：用户 zip 里带 package.json 依旧在上传时拒收，不会互相顶掉；
+- .cjs 永远是 CJS，不受影响。
+
+**迁移预告（先插件、面板后删）**：网络 op（fetch / ws_* / http_fetch）已从主干删除，
+但随下一个面板版本发布 —— 本批插件（mcloud 3.9.5 / mgmusic 0.9.1 / cmcc 0.2.5 /
+shop 0.4.4 / quark 0.3.2）全部改用 await fetch(...)（node 内置），在 0.10.0–0.10.10
+任意版本上都能跑。先把插件升到这批版本，再升面板；顺序反了旧插件会加载不了。
+详见 host-api.md §0。
 ## 0.10.9（2026-12-09）
 
 **删掉仪表盘上的「JS 内存」卡片。**
