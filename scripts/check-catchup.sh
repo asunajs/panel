@@ -29,7 +29,7 @@ FIRE=$(( ($(date +%s) / 60 + 5) * 60 ))
 CRON="$(date -r "$FIRE" '+%M %H') * * *"
 
 cat > "$D/plugins/cp.js" <<JS
-import host from 'panel:host';
+import host from './panel-host.mjs';
 await host.register_handler('t', async () => { await host.log('补跑真的跑到了'); return 'ok'; });
 await host.register_cron('t', '$CRON', 30000, {});
 JS
@@ -56,10 +56,11 @@ start
 stop
 sleep 1
 
-# ② 第二次启动：cron-only → 按需加载（不在内存里）
+# ② 第二次启动：以前这里断言「按需加载省了内存」——llrt 下线后没有「加载」这回事了
+# （插件从不驻留，每次声明/运行都是一个新子进程），这条前提已经消失。
+# 下面的「补跑」才是这个脚本真正要守的东西，它不依赖加载模型。
 start
-if q "select count(*) from logs where message like '%这次启动没有加载它%'" | grep -q '^[1-9]';
-then ok "第二次启动按需加载（省了内存）"; else bad "没有按需加载，这条守卫的前提不成立"; fi
+echo '   ↷ 跳过「按需加载」断言（llrt 下线后无此机制，见 CATCH_UP_MAX_MS 的注释）'
 
 # ③ 触发前 60 秒冻住，触发后 45 秒放开 —— 跨过那一拍
 NOW=$(date +%s)

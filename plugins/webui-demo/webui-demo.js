@@ -7,7 +7,7 @@
 //
 // 界面在 plugins/webui-demo.webui/index.html，用的是面板的 /app.css + /ui.js。
 // 规范说明见 docs/plugins.md 的「界面：面板 UI 套件」一节。
-import host from 'panel:host';
+import host from './panel-host.mjs';
 
 await host.sidebar({ title: '套件演示', order: 90 });
 

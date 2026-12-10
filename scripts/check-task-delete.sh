@@ -19,7 +19,7 @@ bad() { printf '  \033[31m✗\033[0m %s\n' "$1"; FAIL=$((FAIL+1)); }
 [ -x "$BIN" ] || { echo "先 cargo build"; exit 1; }
 mkdir -p "$D"/{data,plugins,scripts}
 cat > "$D/plugins/demo.js" <<'JS'
-import host from 'panel:host';
+import host from './panel-host.mjs';
 await host.register_cron('tick', '@every 30m', 30000, { run: async () => 'ok' });
 JS
 

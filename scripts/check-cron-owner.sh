@@ -19,7 +19,7 @@ bad() { printf '  \033[31m✗\033[0m %s\n' "$1"; FAIL=$((FAIL+1)); }
 mkdir -p "$D"/{data,plugins,scripts}
 write_plugin() {
   cat > "$D/plugins/demo.js" <<JS
-import host from 'panel:host';
+import host from './panel-host.mjs';
 // 给一个 web 路由：这样它不会被按需加载跳过，重载/重启的行为才好观察
 await host.register_web(async () => ({ ok: true }));
 await host.register_cron('tick', '$1', 30000, { run: async () => 'ok' });

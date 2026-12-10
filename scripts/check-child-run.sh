@@ -9,6 +9,18 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 BIN="${PANEL_BIN:-$PWD/target/debug/panel}"
+
+# `__run` 只在带引擎的构建里，而它和不带引擎的构建共用同一个产物路径
+# （target/debug/panel）—— 门禁前面刚跑过 `cargo build` / `cargo test` 就会把它覆盖掉，
+# 于是这条测试报假红（2026-12-10 完整门禁撞上）。这里按需重建，别让人以为是代码坏了。
+# 注意 `|| true`：本脚本开了 pipefail，`panel __run` 在不带引擎时退出码是 2，
+# 直接放进管道会让 if 永远判假（试过，测试照样红）。
+ENGINE_PROBE="$("$BIN" __run __probe__ __probe__ 1 2>&1 || true)"
+if printf '%s' "$ENGINE_PROBE" | grep -q '不带 JS 引擎'; then
+  echo '   ↻ 当前 panel 不带引擎，重建 --features llrt'
+  cargo build --features llrt --offline >/dev/null 2>&1 || { echo '   构建失败'; exit 1; }
+fi
+
 T="$(mktemp -d)"
 PIDS=()
 cleanup() { for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done; rm -rf "$T"; }
