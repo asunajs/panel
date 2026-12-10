@@ -1205,6 +1205,12 @@ struct Loaded {
     last_active: i64,
 }
 
+/// 一次子进程运行的停止把手：(发信号给等待任务, 进程组 pid)。
+///
+/// pid 单独记是为了 `kill(-pid)` 带走整棵树 —— volta / nvm 的 node shim 会再 spawn
+/// 一层真 node，只 `start_kill` 直接子进程会留孤儿（2026-12-10 实测）。
+type ChildStop = (tokio::sync::oneshot::Sender<()>, Option<u32>);
+
 /// 一个正在跑的一次性子进程（见 src/childrun.rs）。
 #[derive(Debug, Clone)]
 struct ChildRun {
@@ -1337,8 +1343,9 @@ struct Inner {
     /// 「一条任务 = 一个进程」的记账处：调度器不再借插件的 busy 判断能不能派发，
     /// 只看这里还有几个在跑（上限 `run.max_concurrent`）。
     children: HashMap<i64, ChildRun>,
-    /// 在跑子进程的**停止信号**：run_id → 发送端。Cmd::Stop 通过它让等待任务杀掉进程。
-    child_stops: Arc<std::sync::Mutex<HashMap<i64, (tokio::sync::oneshot::Sender<()>, Option<u32>)>>>,
+    /// 在跑子进程的**停止信号**：run_id → (发送端, 进程组 pid)。
+    /// `Cmd::Stop` / `Cmd::Unload` 通过它杀进程并让等待任务收尸。
+    child_stops: Arc<std::sync::Mutex<HashMap<i64, ChildStop>>>,
     /// 「到点了但插件还没装回来」的那一拍（任务键 → 该拍的触发时刻）。
     ///
     /// 按需加载的插件醒来时那一拍往往已经过去，注册时恢复 `next_at` 依赖
@@ -1805,6 +1812,48 @@ impl Inner {
                 let _ = reply.send(());
             }
             Cmd::Unload { name } => {
+                // 先杀掉这个插件在跑的子进程：`Cmd::Stop` 修好之后这条仍是漏的 ——
+                // 禁用 / 重载 / 删除插件只清了内存条目，node 子进程照样在后台跑完
+                // （2026-12-10 复查 A3）。
+                let run_ids: Vec<i64> = self
+                    .children
+                    .iter()
+                    .filter(|(_, c)| c.plugin == name)
+                    .map(|(rid, _)| *rid)
+                    .collect();
+                if !run_ids.is_empty() {
+                    {
+                        let mut stops = self.child_stops.lock().unwrap_or_else(|e| e.into_inner());
+                        for rid in &run_ids {
+                            if let Some((tx, pid)) = stops.remove(rid) {
+                                // 先组杀（volta/nvm shim 的下层一起带走），再让等待任务收尸。
+                                if let Some(pid) = pid {
+                                    kill_process_group(pid);
+                                }
+                                let _ = tx.send(());
+                            }
+                        }
+                    }
+                    for rid in &run_ids {
+                        if let Some(c) = self.children.get_mut(rid) {
+                            // 面板收走的，不是插件自己失败：运行记录写「被手动停止」而不是红错。
+                            c.stopped_by_user = true;
+                            if let Some(t) = c.token.as_deref() {
+                                crate::runner::global().revoke(t);
+                            }
+                        }
+                    }
+                    self.log.emit(
+                        &name,
+                        None,
+                        Level::Warn,
+                        format!(
+                            "插件卸载：杀掉 {} 个在跑的子进程（run_id {:?}）",
+                            run_ids.len(),
+                            run_ids
+                        ),
+                    );
+                }
                 if let Some(l) = self.plugins.get(&name) {
                     l.plugin.invocation().stop();
                 }
