@@ -533,16 +533,14 @@ pub fn max_concurrent() -> usize {
     )
 }
 
-/// 插件跑在哪个运行时里（`plugins.runtime`）：`node`（默认）或 `llrt`。
+/// 插件跑在哪个运行时里（`plugins.runtime`）：`node` 或 `bun`。
 ///
-/// 为什么默认 node：插件就是普通 node 脚本，用户拿到的生态、报错、调试体验都更好；
-/// LLRT 留着是为了「机器上没有 node」的场景（单文件二进制、小内存盒子）。
+/// 没有 llrt 这个选项了：它于 2026-12-07 下线（引擎代码还编在仓库里、`--features llrt`
+/// 能跑，但面板不再把插件跑在它上面，设置页的下拉也只有 node / bun 两项）。
 /// 两种运行时走同一条契约（argv + 环境变量 + 退出码 + 日志），插件代码不用改。
-/// 默认运行时：**llrt**。
 ///
-/// 为什么不默认 node：面板发出去是一个单文件二进制，用户机器上不一定有 node；
-/// 而且换运行时是行为变更，必须由用户显式开（`plugins.runtime = "node"`），
-/// 不能因为升级就悄悄换掉。
+/// 缺省按机器上有什么判（node 优先、没有才 bun，见 `resolve_runtime`）；
+/// 环境变量 `PANEL_PLUGIN_RUNTIME` 可以强制指定，调试/测试用。
 pub fn plugin_runtime() -> String {
     if let Ok(v) = std::env::var("PANEL_PLUGIN_RUNTIME") {
         let v = v.trim();
@@ -574,7 +572,7 @@ pub fn external_llrt_path() -> Option<std::path::PathBuf> {
 ///
 /// 为什么要有它：`plugins.runtime_bin` 是「**当前这个**运行时的路径」，
 /// 把它套到每个候选上，会给 bun 也返回 node 的路径 —— 探测里 bun 直接消失
-/// （同一个 bin 去重掉了）。2026-12-05 现场：下拉里只剩 llrt 和 node。
+/// （同一个 bin 去重掉了）。2026-12-05 现场：下拉里只剩一个选项。
 pub fn runtime_bin_byname(runtime: &str) -> String {
     let name = if runtime == "bun" { "bun" } else { runtime };
     if let Some(p) = which_path(name) {
@@ -593,8 +591,10 @@ pub fn runtime_bin_byname(runtime: &str) -> String {
 /// 某个插件用哪个运行时：`plugins.runtime`（默认取 plugin_runtime()）。
 ///
 /// 只有 node 与 bun 两种，其它名字一律当 node（插件就是 ESM，node 语法）。
-/// llrt 在 2026-12-07 下线，`plugins.runtime_llrt` 那份「强制某几个插件走 llrt」的
-/// 名单随之作废 —— 同步 API 在 node 上已经桥好了，不再需要按插件区分能力。
+///
+/// `plugins.runtime_llrt` 那份「强制某几个插件走 llrt」的名单已作废：llrt 于 2026-12-07
+/// 下线，而它当初存在的理由（「某些插件还要用同步 API」）也一起没了 —— 同步桥已删除，
+/// 插件一律 async（`await host.sqlite_query` / 全局 fetch）。所以不再按插件区分能力。
 pub fn runtime_for(plugin: &str, cfg: &serde_json::Value) -> String {
     let _ = plugin;
     let want = cfg
@@ -833,7 +833,11 @@ fn which_path(name: &str) -> Option<std::path::PathBuf> {
 // - 版本不够**不拦**（ok=false + note）：面板不知道用户的插件有没有用到新语法，
 //   把门焊死等于替用户做决定；说清楚差在哪，让他自己换。
 
-/// llrt 运行时的「名字」：它不是机器上的命令，是面板自己的二进制（__declare / 跑脚本）。
+/// llrt 的「名字」。
+///
+/// ⚠ 它**不在候选里**（见下）：2026-12-07 下线后，面板不再把插件跑在它上面。
+/// 这个常量只剩两处用途 —— `--features llrt` 构建时 `runtime_path` 分支、以及
+/// 读老配置里残留的 `runtime: "llrt"` 时给个明确说法。别再把它当运行时选项用。
 pub const RUNTIME_LLRT: &str = "llrt";
 /// 候选运行时的展示顺序。
 ///
@@ -843,13 +847,15 @@ pub const RUNTIME_CANDIDATES: [&str; 2] = ["node", "bun"];
 
 /// 解析某个运行时真正要跑的可执行文件。
 ///
-/// llrt = 面板自己的路径（current_exe），node/bun 走 runtime_bin。
+/// node/bun 走 `runtime_bin`（配置里的路径 → 环境变量 → PATH）。
+/// llrt 是历史分支：外置产物在 `<data>/runtime/llrt`，没装就回落到面板自身
+/// （`--features llrt` 那份二进制才带引擎）。生产不走这条。
 /// exe 只给测试传：单测里 current_exe 是测试二进制，直接用它起进程只是噪音。
 pub fn runtime_path(cfg: &Value, runtime: &str, exe: Option<std::path::PathBuf>) -> String {
     if runtime == RUNTIME_LLRT {
-        // llrt 要**外置**：独立产物落在 <data>/runtime/llrt（设置里能下载）。
-        // 没装的时候回落到面板自带的那份（过渡期：二进制里还编着引擎），
-        // 这一步迟早会去掉 —— 那时这里只剩外置路径一种答案。
+        // llrt 是历史分支（2026-12-07 下线）：外置产物落在 <data>/runtime/llrt，
+        // 没装就回落到面板自身（只有 `--features llrt` 那份带引擎）。
+        // 生产路径不会走到这里 —— 保留是为了 `--features llrt` 构建能跑通。
         if let Some(p) = external_llrt_path() {
             return p.display().to_string();
         }
@@ -864,7 +870,7 @@ pub fn runtime_path(cfg: &Value, runtime: &str, exe: Option<std::path::PathBuf>)
 /// 运行时探测结果。字段名就是 GET /api/runtime/probe 给的形状，界面直接渲染。
 #[derive(Debug, Clone)]
 pub struct RuntimeProbe {
-    /// 运行时名：llrt / node / bun
+    /// 运行时名：node / bun（候选见 `RUNTIME_CANDIDATES`）
     pub name: String,
     /// 实际会起的可执行文件
     pub bin: String,
@@ -877,7 +883,9 @@ pub struct RuntimeProbe {
     pub note: String,
 }
 
-/// 版本门槛。llrt 特殊：跟面板同主次版本（补丁号不管）。
+/// 版本门槛。node 20.6.0（ESM 语法探测默认开的那版）、bun 1.1.0。
+///
+/// llrt 那一支跟面板同主次版本 —— 只在 `--features llrt` 构建里有意义。
 pub fn runtime_min_version(name: &str) -> String {
     match name {
         "node" => "20.6.0".to_string(),
@@ -895,8 +903,8 @@ pub fn runtime_min_version(name: &str) -> String {
 
 /// 从一个版本串里取版本号：取第一处「数字.数字[.数字]」。
 ///
-/// 三种输出各不相同 —— v24.16.0、llrt 0.10.0、1.3.13；llrt 当编译器用时前面还可能
-/// 有别的行。取错版本号比取不到更糟，所以只认有版本形状的第一处。
+/// 各运行时的输出形状不同 —— `v24.16.0`（node）、`1.3.13`（bun）。
+/// 取错版本号比取不到更糟，所以只认有版本形状的第一处。
 pub fn version_from_output(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let digit = |i: usize| b.get(i).map(|c| c.is_ascii_digit()).unwrap_or(false);
@@ -947,10 +955,10 @@ pub fn probe_runtime(cfg: &Value, name: &str, bin: &str) -> RuntimeProbe {
         note: String::new(),
     };
 
-    // ⚠ llrt 不是机器上的独立命令，是**面板自己的二进制**：给它 `--version` 会当成
-    // 「开始跑服务」—— 它会去抢数据目录的单实例锁、在 8787 上监听，子进程卡在那里（实测
-    // 3 秒超时、父进程随后被它挤到 /api/state 401）。面板的子命令是 `version`（6ms 返回）。
-    // 这条不能并进「统一 --version」：那正是把「探测」变成「起第二个面板」的那一步。
+    // llrt 分支（历史，候选里已没有它）：它不是机器上的独立命令，而是**面板自己的二进制**，
+    // 给它 `--version` 会当成「开始跑服务」—— 抢单实例锁、在 8787 监听，子进程卡在那里
+    // （实测 3 秒超时、父进程随后被它挤到 /api/state 401）。面板的子命令是 `version`。
+    // 只有 `--features llrt` 构建 + 老配置里写着 llrt 时才会走到这一支。
     let arg: &[&str] = if name == RUNTIME_LLRT { &["version"] } else { &["--version"] };
     let out = std::process::Command::new(bin)
         .args(arg)
@@ -977,21 +985,20 @@ pub fn probe_runtime(cfg: &Value, name: &str, bin: &str) -> RuntimeProbe {
         p.note = format!("读不出版本号（输出：{head}）");
         return p;
     };
-    // llrt 特殊：外置的那份（<data>/runtime/llrt）才算「装了运行时」；
-    // 只有面板自带的时候要把「过渡」说出来，别让人以为这就是最终形态。
+    // llrt 分支（历史）：外置的那份（<data>/runtime/llrt）才算「装了运行时」。
     if name == RUNTIME_LLRT {
         let external = crate::config::external_llrt_path();
         let min = runtime_min_version(name);
         p.ok = match (&external, &p.version) {
             (_, None) => false,
-            (None, Some(_)) => true, // 自带那份能跑，但仍是过渡
+            (None, Some(_)) => true, // 面板自身带引擎（--features llrt）
             (Some(_), Some(v)) => version_ok(v, &min).unwrap_or(false),
         };
         p.note = match (&external, &p.version) {
-            (Some(_), Some(v)) => format!("外置运行时 v{v}（{}）", p.bin),
-            (Some(_), None) => "外置运行时读不出版本".to_string(),
-            (None, Some(v)) => format!("面板自带 v{v}（过渡：等 panel-js 产物后应换成 <data>/runtime/llrt）"),
-            (None, None) => "没有外置运行时，面板也没带引擎".to_string(),
+            (Some(_), Some(v)) => format!("外置 llrt v{v}（{}）", p.bin),
+            (Some(_), None) => "外置 llrt 读不出版本".to_string(),
+            (None, Some(v)) => format!("面板自带引擎 v{v}（llrt 已下线，不建议再用）"),
+            (None, None) => "没有外置 llrt，这一版面板也没带引擎".to_string(),
         };
         return p;
     }

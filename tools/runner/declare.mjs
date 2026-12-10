@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 // 面板把 host 核心写在这一份脚本旁边；插件入口 import 的是它自己目录里的 './panel-host.mjs'
 // （实例，转发到核心）。两边是同一个进程里的两份模块 —— 先 load() 核心，插件那份才拿得到
-// 桥与原生 fetch。
+// 同一个 `__panelHost`（日志队列与令牌都是模块级的，实例只做无状态转发）。
 import { load, setLoading } from './host.mjs';
 
 await load();

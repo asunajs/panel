@@ -2145,8 +2145,7 @@ async fn api_state(State(st): State<AppState>) -> Result<Json<Value>, ApiError> 
         "plugins": plugins,
         // 有文件但被禁用（不在 plugins 里）：界面要能列出来并给「启用」。
         "disabled": crate::db::plugin_disabled_names(&st.db).await,
-        // 暂停：定时任务不触发；界面能开、手动能跑（但空闲卸载照样会把它收走 ——
-        // 用到时 ensure_loaded 自动装回来，所以「暂停」不等于「一定驻留内存」）。
+        // 暂停：定时任务不触发；界面能开、手动能跑。
         "suspended": crate::db::plugin_suspended_names(&st.db).await,
         // 有文件、没禁用、但没加载起来：界面要能说清为什么，并给「重试」。
         "failed": failed_plugins(&st.load_errors),
@@ -2621,7 +2620,7 @@ async fn scripts_upload(
 ///
 /// 与「停用」的区别（用户问过）：停用 = 卸载 + 重启后不加载（任务列表会消失）；
 /// 暂停 = 只停定时：任务照旧列在界面上、标「已暂停」，手动运行照旧能跑。
-/// 注意它**不保证插件驻留内存**（空闲卸载也会收走，用到时自动装回）。
+/// 插件平时不驻留内存（每次运行/界面请求都是一个新子进程），所以「暂停」只影响定时触发。
 async fn plugin_suspend(
     State(st): State<AppState>,
     Path(name): Path<String>,
@@ -3746,7 +3745,7 @@ async fn api_runs(
                         "ended_at": r.get::<_, Option<i64>>(4)?,
                         "status": r.get::<_, String>(5)?,
                         "error": r.get::<_, Option<String>>(6)?,
-                        // 这次跑在哪个运行时（llrt / node / bun）：事后查问题第一件事。
+                        // 这次跑在哪个运行时（node / bun）：事后查问题第一件事。
                         "runtime": r.get::<_, String>(7).unwrap_or_default(),
                     }))
                 })
@@ -7147,7 +7146,7 @@ async fn gate_versions(st: &AppState, name: &str) -> Result<(), ApiError> {
 
 /// probe 结果缓存 30 秒。
 ///
-/// 为什么要缓存：每次探测要起 3 个子进程（llrt / node / bun），每个 20–300ms；
+/// 为什么要缓存：每次探测要起 2 个子进程（node / bun），每个 20–300ms；
 /// 设置页一打开就拉，来回切页签会连敲。30 秒足够短（装了 node 之后最坏半分钟看到），
 /// 又足够长（手点几次不会反复起进程）。
 const PROBE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
@@ -7169,7 +7168,7 @@ fn explicit_runtime_bin(cfg: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// 一组要探测的运行时的名字：llrt / node / bun + **当前配置值**（按 bin 去重）。
+/// 一组要探测的运行时的名字：`RUNTIME_CANDIDATES`（node / bun）+ **当前配置值**（按 bin 去重）。
 ///
 /// plugins.runtime_bin 只填了路径，没说是 node 还是 bun。判法：文件名以 bun 开头 → bun，
 /// 否则 node（填绝对路径的人 99% 是 node；判错也只是门槛数字不同，不影响能不能跑）。
@@ -7179,8 +7178,8 @@ pub fn runtime_targets(cfg: &Value) -> Vec<(String, String)> {
     for name in crate::config::RUNTIME_CANDIDATES {
         // 显式路径只属于**当前配置的那个运行时**；其它候选按名字找，
         // 否则 bun 会拿到 node 的路径、探测里直接被去重掉。
-        // llrt 就是面板自己：永远用当前可执行文件，和「哪个运行时被配置」无关。
-        // 其它候选：配了显式路径的那个按显式走，剩下的按名字在 PATH / 常见目录里找。
+        // 配了显式路径的那个按显式走，剩下的按名字在 PATH / 常见目录里找。
+        // （`RUNTIME_LLRT` 那一支是历史分支，候选里没有它，这里不会命中。）
         let bin = if name == crate::config::RUNTIME_LLRT || name == configured {
             crate::config::runtime_path(cfg, name, None)
         } else {

@@ -1,4 +1,9 @@
-//! panel：Rust 宿主 + 进程内嵌 LLRT（二进制叫 panel，包名沿用上游 plugin-panel）。
+//! panel：Rust 宿主 + **外置** JS 运行时（node / bun）跑插件
+//! （二进制叫 panel，包名沿用上游 plugin-panel）。
+//!
+//! 面板本体**不带 JS 引擎**：插件在子进程里活一次，由外置运行时的 runner 脚本承担
+//! （`panel __run` / `__web` / `__declare` 那套 llrt 子命令只在 `--features llrt` 下存在，
+//! 已不是运行时选项）。
 //!
 //! 启动顺序有依赖：DB actor → LogHub → 调度器 → 加载插件 → HTTP。
 //! 插件加载放在 HTTP 之前，这样首个请求看到的任务表已经是全的。
@@ -172,7 +177,7 @@ async fn main() -> Result<(), String> {
         Err(e) => log.emit("panel", None, Level::Warn, format!("收尾未完成的运行记录失败: {e}")),
     }
     let (sched, _sched_task) = panel_lib::scheduler::start(db.clone(), log.clone(), config.clone(), data_dir.clone());
-    // 空闲卸载后要能从磁盘读回源码。
+    // 调度器要用它算子进程的入口路径（一包多插件的查找规则在 pluginfs 里）。
     sched.set_plugins_dir(plugins_dir.clone());
 
     // 脚本：独立目录 + 自己的排程循环（不进任务表，见 src/scripts.rs）。
@@ -397,8 +402,10 @@ async fn main() -> Result<(), String> {
 }
 
 
-/// 扫 `plugins/*.js` 逐个加载。**一个插件失败不影响其它插件** ——
-/// 这正是不用 `Vm::from_options` 的理由。
+/// 扫插件目录逐个**声明**（起 `__declare` 子进程），把注册交给调度器。
+///
+/// 一个插件声明失败只记进 `errors`、不影响其它插件 —— 每个插件是独立子进程，
+/// 崩一个不会带走面板。
 async fn load_all(
     dir: &std::path::Path,
     sched: &panel_lib::scheduler::Scheduler,
@@ -496,7 +503,7 @@ async fn load_all(
                 );
             }
         }
-        // 一律「跑一次声明」：面板进程不加载插件（llrt 也一样，走 panel __declare）。
+        // 一律「跑一次声明」：面板进程不加载插件，声明由子进程做。
         let runtime = {
             let text = cfg.snapshot();
             let v: serde_json::Value =

@@ -3164,7 +3164,7 @@ async fn query_params_that_are_typoed_are_rejected() {
     let (status, out) = get(&app, "/api/logs?level=INFO").await;
     assert_eq!(status, StatusCode::OK, "{out}");
 
-    // debug 是第四个档：空闲卸载那类生命周期流水走它。
+    // debug 是第四个档：生命周期流水那类走它。
     // 白名单漏掉它 = 界面上点「debug」直接 400（看着像「没有这类日志」的反面：报错）。
     let (status, out) = get(&app, "/api/logs?level=DEBUG").await;
     assert_eq!(status, StatusCode::OK, "{out}");

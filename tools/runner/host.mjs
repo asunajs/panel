@@ -4,8 +4,8 @@
 // 插件侧看到的是它的**实例**：<插件根>/panel-host.mjs = `export default createHost()`，
 // 并且点名 re-export 这里的所有导出。
 // 为什么分两半：插件不能再写裸说明符 `panel:host`，只能 import 自己目录里的相对路径 ——
-// 那是**另一个模块实例**。若它自带队列/桥，runner 的 flush 就管不到它
-// （实测：日志丢、同步 API 报「桥没初始化」）。实例只做无状态转发。
+// 那是**另一个模块实例**。若它自带日志队列，runner 的 flush 就管不到它
+// （实测：日志全丢）。实例只做无状态转发。
 //
 // 每个 op 都映射成对面板的一次 HTTP 调用（面板侧见 src/runner.rs）。为什么走 HTTP 而不是
 // 直连 sqlite/文件：面板已经在这些 op 上做了脱敏、限额、SSRF、镜像、串行落库，插件绕过它
@@ -116,7 +116,7 @@ const logFn = (level) => (message) => {
 };
 
 /// 建一份 host 实例（插件侧那份 `./panel-host.mjs` 就是 `export default createHost()`）。
-/// 实例只放**无状态**的转发；队列 / 桥 / 令牌都是模块级的（一个进程一份）。
+/// 实例只放**无状态**的转发；日志队列 / 令牌都是模块级的（一个进程一份）。
 export function createHost() {
   return {
   debug: logFn('debug'),
@@ -183,25 +183,23 @@ export function createHost() {
   // 完整 node 进程，node:https 一行就绕过 —— 装饰品；③ 商店查 release 直连被打匿名
   // 限速，「面板代发」的通道越多漏的越多。
 
-  // 同步 API：Node 里做不到「阻塞等 HTTP」而不引入 worker/子进程，
-  // 所以先明确报错 —— 宁可插件作者看到这句话，也不要静默给出错误结果。
-  // 同步 fetch：和 host.fetch 同一条出站（代理 / SSRF / 限额），只是阻塞等待。
   // 老插件 `import { log } from 'panel:host'`（cmcc 就是），别名到 info。
   log: logFn('info'),
-  // 异步 sqlite：以前 node 侧只有 *_sync，用异步 API 的插件换到 node 会拿到 undefined。
+  // sqlite 一律异步：同步版本（*_sync）随同步桥一起删了 —— 插件写 `await host.sqlite_query`。
   sqlite_query: (sql, params) => call('sqlite', { op: 'query', sql: String(sql), params: params ?? null }),
   sqlite_exec: (sql, params) => call('sqlite', { op: 'exec', sql: String(sql), params: params ?? null }),
 
   };
 }
 
-/// runner 脚本的入口：把「一个进程一份」的东西建好并挂到全局，返回 host 实例。
+/// runner 脚本的入口：建 host 实例、挂到全局，返回它。
 ///
 /// 这里**必须最先执行**（import 它 + `await load()`，在 import 插件入口之前）：
-/// `nativeFetch` 要先抓住原生那个，插件里再装面板的 fetch 才不会递归。
+/// 模块顶层的 `nativeFetch` 要抓住**原生**那个 —— 插件可能改写全局 `fetch`（包装、
+/// 加头、打日志），runner 自己的回调（`/api/_runner/*`）不能被它套进去。
 ///
-/// 同步桥已经不在了：插件一律 async（await host.fetch / sqlite_query / ws_*），
-/// 没有「阻塞等结果」这回事，也就不需要 worker + Atomics。
+/// 没有同步 API，也没有桥：插件一律 async（`await host.sqlite_query`、自己用全局
+/// `fetch` / WebSocket），没有「阻塞等结果」这回事，不需要 worker + Atomics。
 export async function load() {
   const host = createHost();
   globalThis.__panelHost = host;

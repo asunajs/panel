@@ -825,6 +825,22 @@ pub struct Scheduler {
     tx: mpsc::UnboundedSender<Cmd>,
 }
 
+#[cfg(unix)]
+pub fn kill_process_group(pid: u32) {
+    // 负数 pid = 杀整个进程组（spawn 时 process_group(0) 让子进程自成一组）。
+    // 走 /bin/kill 而不是 libc::kill：本仓 crate 级禁 unsafe，杀进程这个 best-effort
+    // 动作值得为它破例 shell-out（失败只留日志，由调用方 start_kill 兜底）。
+    let _ = std::process::Command::new("/bin/kill")
+        .args(["-9", &format!("-{pid}")])
+        .status();
+}
+
+#[cfg(not(unix))]
+pub fn kill_process_group(pid: u32) {
+    // Windows：node 一般是直接 exe（没有 shim 再包一层），直接子进程的 start_kill 够用。
+    let _ = pid;
+}
+
 impl Scheduler {
     pub async fn call<T>(
         &self,
@@ -968,7 +984,7 @@ impl Scheduler {
         rx.await.unwrap_or(false)
     }
 
-    /// 手动跑一次。执行位被占就**排队**（返回 `Queued { position }`），不再 409。
+    /// 手动跑一次。同一插件已有进程在跑就**排队**（返回 `Queued { position }`），不再 409。
     /// 手动跑一次。`params` 是这一次的覆盖（界面「只跑这个号」靠它）：
     /// 同一个 handler 换参数跑，不必给每个账号各注册一条任务。`None` = 用任务注册时的 params。
     pub async fn run_now(
@@ -1160,7 +1176,7 @@ const WEB_QUEUE_MS: u64 = 8_000;
 /// 同上：单测路径的排队上限。
 const WEB_QUEUE_MAX: usize = 16;
 
-/// 排队等执行位的一次 web 调用。
+/// 排队等执行位的一次 web 调用（llrt 遗留，node/bun 下走不到，见 `WEB_QUEUE_MS` 的注释）。
 struct QueuedWeb {
     /// 排队编号：超时定时器回来时按它找，找到了才回失败（可能已经被派出去了）。
     id: u64,
@@ -1199,6 +1215,8 @@ struct ChildRun {
     /// 要调的 handler（一次性调用的任务名带 #N，handler 是插件给的那个名字）。
     handler: String,
     started: i64,
+    /// 用户点了「停止」⇒ killed 的措辞要写成手动停止，不是「超过预算」。
+    stopped_by_user: bool,
 }
 
 /// 排队中的一次运行。
@@ -1286,11 +1304,11 @@ struct Inner {
     declared: std::collections::BTreeSet<String>,
     /// 优雅更新排水中：到点任务不派发，手动/一次性/界面调用不再接收。
     draining: bool,
-    /// 等执行位的 web 调用（插件名 → 队列）
+    /// 等执行位的 web 调用（插件名 → 队列）。llrt 遗留，生产恒空。
     web_q: std::collections::HashMap<String, std::collections::VecDeque<QueuedWeb>>,
     /// 排队编号（单调递增，只用来认领超时）
     next_qid: u64,
-    /// 排队等执行位的**运行**（插件名 → 队列）。手动执行、插件的一次性调用都进这里。
+    /// 排队等**同一插件空出来**的运行（插件名 → 队列）。手动执行、插件的一次性调用都进这里。
     pending: HashMap<String, std::collections::VecDeque<PendingRun>>,
     /// 一次性调用的名字序号（只增不减）。
     ///
@@ -1320,7 +1338,7 @@ struct Inner {
     /// 只看这里还有几个在跑（上限 `run.max_concurrent`）。
     children: HashMap<i64, ChildRun>,
     /// 在跑子进程的**停止信号**：run_id → 发送端。Cmd::Stop 通过它让等待任务杀掉进程。
-    child_stops: Arc<std::sync::Mutex<HashMap<i64, tokio::sync::oneshot::Sender<()>>>>,
+    child_stops: Arc<std::sync::Mutex<HashMap<i64, (tokio::sync::oneshot::Sender<()>, Option<u32>)>>>,
     /// 「到点了但插件还没装回来」的那一拍（任务键 → 该拍的触发时刻）。
     ///
     /// 按需加载的插件醒来时那一拍往往已经过去，注册时恢复 `next_at` 依赖
@@ -2088,7 +2106,7 @@ impl Inner {
                 if let Some(l) = self.plugins.get_mut(&plugin) {
                     l.busy = false;
                 }
-                // 执行位空出来了：把排队的那个派出去
+                // 执行位空出来了（llrt 路径）：把排队的那个派出去
                 self.pump_web(&plugin);
                 // 插件可能在这次 web 调用里改了任务状态——
                 // 执行位刚空出来，正好接着跑。不在这里放行的话，要等到下一次
@@ -2207,14 +2225,19 @@ impl Inner {
                     {
                         let mut stops = self.child_stops.lock().unwrap_or_else(|e| e.into_inner());
                         for rid in &run_ids {
-                            if let Some(tx) = stops.remove(rid) {
+                            if let Some((tx, pid)) = stops.remove(rid) {
+                                // 先组杀（shim 的下层一起带走），再发信号让等待任务收尸记 killed。
+                                if let Some(pid) = pid {
+                                    kill_process_group(pid);
+                                }
                                 let _ = tx.send(());
                                 stopped_child = true;
                             }
                         }
                     }
                     for rid in &run_ids {
-                        if let Some(c) = self.children.get(rid) {
+                        if let Some(c) = self.children.get_mut(rid) {
+                            c.stopped_by_user = true;
                             if let Some(t) = c.token.as_deref() {
                                 crate::runner::global().revoke(t);
                             }
@@ -3552,6 +3575,12 @@ impl Inner {
         let tail = tail.as_deref().filter(|t| !t.is_empty());
         let (status, err) = if ok {
             ("ok", None)
+        } else if killed && child.stopped_by_user {
+            // 用户点的停止：如实说，别写成「超过预算」（2026-12-10，mcloud 直播那个会话的口径）
+            ("error", Some(match tail {
+                Some(t) => format!("被手动停止：{t}"),
+                None => "被手动停止".to_string(),
+            }))
         } else if killed {
             ("error", Some(match tail {
                 Some(t) => format!("超过预算被杀：{t}"),
@@ -3724,6 +3753,7 @@ impl Inner {
             handler: handler.clone(),
             token: token.clone(),
             started,
+            stopped_by_user: false,
         };
         self.children.insert(run_id, child.clone());
         let tx = self.tx.clone();
@@ -3790,6 +3820,11 @@ impl Inner {
             cmd.env("PANEL_CHILD_TASK", &child.task)
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
+            // unix 上放进**独立进程组**：volta / nvm 的 node shim 会再 spawn 一层真 node，
+            // 只 start_kill 直接子进程会留孤儿（2026-12-10 实测：停止后真 node 还在跑）。
+            // 独立进程组让 kill(-pgid) 一次带走整棵树。
+            #[cfg(unix)]
+            cmd.process_group(0);
             let mut spawned = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) => {
@@ -3811,9 +3846,10 @@ impl Inner {
                 }
                 buf
             });
-            // 停止信号：Cmd::Stop 通过这张表找到本 run 的发送端（见 Cmd::Stop 的说明）。
+            // 停止信号 + 进程组 id：Cmd::Stop 按它杀整棵树（见 Cmd::Stop 的说明）。
             let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-            stops.lock().unwrap_or_else(|e| e.into_inner()).insert(run_id, stop_tx);
+            let child_pid = spawned.id();
+            stops.lock().unwrap_or_else(|e| e.into_inner()).insert(run_id, (stop_tx, child_pid));
             let (exit_code, killed) = tokio::select! {
                 r = tokio::time::timeout(
                     std::time::Duration::from_millis(budget),
@@ -3824,8 +3860,11 @@ impl Inner {
                         log.emit(&child.plugin, Some(run_id), Level::Warn, format!("等子进程失败: {e}"));
                         (None, false)
                     }
-                    // 超预算：杀掉，如实记成被打断
+                    // 超预算：杀掉整棵树（shim 的下层一起），如实记成被打断
                     Err(_) => {
+                        if let Some(pid) = child_pid {
+                            crate::scheduler::kill_process_group(pid);
+                        }
                         let _ = spawned.start_kill();
                         let _ = spawned.wait().await;
                         (None, true)
@@ -3833,6 +3872,9 @@ impl Inner {
                 },
                 // 人点的「停止」：杀进程。killed=true ⇒ 运行记录如实记成被打断。
                 _ = stop_rx => {
+                    if let Some(pid) = child_pid {
+                        crate::scheduler::kill_process_group(pid);
+                    }
                     let _ = spawned.start_kill();
                     let _ = spawned.wait().await;
                     (None, true)

@@ -1,8 +1,13 @@
 //! 阻塞桥：让「同步风格」的插件也能调 async 能力。
 //!
-//! 面板的 host-api 是全 async 的，但 mcloud 那一族插件的执行模型是**同步步骤机**
-//! （`const res = http_fetch(...)` 用了几百处）。把插件改成 async 等于重写，
-//! 所以这里提供反向能力：**JS 线程阻塞等结果**，实际工作在独立线程上跑。
+//! ⚠ **已不再使用**（2026-12-10 复查）：这个模块存在的唯一理由是「mcloud 那一族是
+//! 同步步骤机（`const res = http_fetch(...)` 用了几百处），改成 async 等于重写」。
+//! 但 mcloud / cmcc / mgmusic 都已经迁到 async（`await host.sqlite_query`、自己用全局
+//! fetch），node 侧的同步桥（`sync-bridge.mjs` / `sync-worker.mjs`）与 `OP_NAMES` 里
+//! 那三个同步 op 也已删除。
+//!
+//! 现在只剩 `hostapi.rs` 的 llrt 分支还引用它（`--features llrt` 才编译），随引擎一起待清。
+//! 新代码不要再用。
 //!
 //! 三条约束：
 //! 1. 不能在 tokio worker 里 `Handle::block_on`（会 panic），所以另起线程；

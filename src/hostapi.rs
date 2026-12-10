@@ -270,7 +270,7 @@ fn ops<'js>(ctx: &Ctx<'js>) -> Result<Vec<(&'static str, Value<'js>)>> {
         ("info", Func::from(Async(op_info)).into_js(ctx)?),
         ("warn", Func::from(Async(op_warn)).into_js(ctx)?),
         ("error", Func::from(Async(op_error)).into_js(ctx)?),
-        // debug：第四级日志（面板侧 0.8.0 起就有，空闲卸载那类走它）。照常落库、可查：
+        // debug：第四级日志（面板侧 0.8.0 起就有，生命周期流水那类走它）。照常落库、可查：
         // API 的 level 白名单（docs/api.md）与界面 debug 档都在。插件用它记「内部流程」，
         // 比如「票不认，换一张重试」—— 那不是用户的问题，不该占 info。
         ("debug", Func::from(Async(op_debug)).into_js(ctx)?),
@@ -295,7 +295,8 @@ fn ops<'js>(ctx: &Ctx<'js>) -> Result<Vec<(&'static str, Value<'js>)>> {
             Func::from(Async(op_sqlite_exec)).into_js(ctx)?,
         ),
         ("fetch", Func::from(Async(op_fetch)).into_js(ctx)?),
-        // 同步版：给「同步步骤机」风格的插件（mcloud 那一族），见 sync_bridge.rs
+        // 同步版三个 op：**没有插件再用了**（都迁到 async 了，node 侧 OP_NAMES 里也已删）。
+        // 只剩 llrt 分支还注册着，随引擎一起待清。见 sync_bridge.rs 的文件头。
         ("http_fetch", Func::from(op_http_fetch).into_js(ctx)?),
         ("sqlite_query_sync", Func::from(op_sqlite_query_sync).into_js(ctx)?),
         ("sqlite_exec_sync", Func::from(op_sqlite_exec_sync).into_js(ctx)?),
@@ -478,7 +479,7 @@ async fn op_sqlite_query(ctx: Ctx<'_>, sql: String, params: Undefined<String>) -
     db_query(h.db.clone(), sql, binds).await.map_err(|e| err(&ctx, e))
 }
 
-/// 同步版查询：阻塞 JS 线程，SQL 在独立线程上跑（见 `sync_bridge.rs`）。
+/// 同步版查询（已无插件使用，见 `sync_bridge.rs` 文件头）：阻塞 JS 线程，SQL 在独立线程上跑。
 fn op_sqlite_query_sync(ctx: Ctx<'_>, sql: String, params: Undefined<String>) -> Result<String> {
     let h = host(&ctx)?;
     let binds = params_of(params.0, &ctx)?;
@@ -539,7 +540,7 @@ async fn op_fetch_loopback(ctx: Ctx<'_>, url: String, opts: Undefined<String>) -
     Ok(out.to_string())
 }
 
-/// 同步版 `fetch`：给同步风格的插件用（见 `sync_bridge.rs`）。
+/// 同步版 `fetch`（已无插件使用，见 `sync_bridge.rs` 文件头）。
 fn op_http_fetch(ctx: Ctx<'_>, url: String, opts: Undefined<String>) -> Result<String> {
     let o: Json = match opts.0 {
         Some(text) => serde_json::from_str(&text).map_err(|e| err(&ctx, format!("opts 不是合法 JSON: {e}")))?,

@@ -240,7 +240,7 @@ fn emit_err(log: &crate::log::LogHub, plugin: &str, handler: &str, e: String) ->
 
 /// `panel __declare <插件>`：跑一遍插件顶层，把它注册了什么打到 stdout（一行 JSON）。
 ///
-/// 这是面板**唯一**获取 llrt 插件声明的方式 —— 面板进程自己不再加载插件。
+/// llrt 插件只有这一条声明路径（node/bun 走 runner::declare）—— 面板进程自己不加载插件。
 /// 输出形状和 node 侧 declare.mjs 完全一致（`runner::regs_of` 两边共用）。
 pub async fn declare(args: &[String]) -> Result<i32, String> {
     let plugin = args

@@ -371,7 +371,7 @@ pub fn provision(data_dir: &Path, env_token: Option<String>) -> Result<Provision
                 }
             };
             // 关键一步：在**任何插件 ctx 建起来之前**把明文从环境里删掉。
-            // LLRT 的 process.env 是 std::env::vars() 的快照，晚一步插件就读得到。
+            // 插件子进程会继承父进程的环境变量，晚一步起进程就读得到。
             scrub_env();
             Ok(Provisioned {
                 auth: Some(auth),
@@ -396,8 +396,9 @@ pub fn provision(data_dir: &Path, env_token: Option<String>) -> Result<Provision
 /// 从环境变量取令牌：**非 UTF-8 一律拒绝启动**。
 ///
 /// 不能把 `var_os` 的错误当成「没设置」：那会静默变成完全不鉴权（实测过，见
-/// docs/api.md §1.5）。也不能放过非 UTF-8 的值 —— LLRT 的 `process.env` 是
-/// `std::env::vars()` 的快照，遇到非 UTF-8 会 panic，而 panic 的消息里带着**明文**。
+/// docs/api.md §1.5）。也不能放过非 UTF-8 的值 —— 令牌要作为 `PANEL_RUN_TOKEN`
+/// 传给插件子进程，而 node 的 `process.env` 是字符串映射，非 UTF-8 传不过去；
+/// 而且报错路径会把值打进日志（等于把令牌写进日志文件）。
 pub fn token_from_env() -> Result<Option<String>, String> {
     match std::env::var_os(ENV_TOKEN) {
         None => Ok(None),
@@ -406,8 +407,8 @@ pub fn token_from_env() -> Result<Option<String>, String> {
             Ok(s) => Ok(Some(s)),
             Err(_) => Err(format!(
                 "{ENV_TOKEN} 含非 UTF-8 字节，拒绝启动。\n\
-                 两个理由：① LLRT 的 process.env 遇到非 UTF-8 会 panic；\n\
-                 ② 那条 panic 消息会把令牌明文打进 stderr。\n\
+                 两个理由：① 插件子进程的 process.env 是字符串映射，非 UTF-8 传不过去；\n\
+                 ② 报错路径会把值打进日志，等于把令牌写进日志文件。\n\
                  换一个纯 UTF-8 的令牌，或先 unset {ENV_TOKEN}。"
             )),
         },

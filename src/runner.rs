@@ -166,8 +166,8 @@ pub async fn job(
         ));
     };
     // `plugin/task` 形式要拆开：mcloud 那个服务插件会替 mcloud-daily / -live / -exchange
-    // 写摘要与就绪原因（跨插件写，同组 mcloud-* 才允许）。llrt 侧一直这么解析
-    // （hostapi::job_target），node 侧漏了 —— 于是 mcloud 写摘要全回
+    // 写摘要与就绪原因（跨插件写，同组 mcloud-* 才允许）。`hostapi::job_target` 一直
+    // 这么解析，node 侧当初漏了 —— 于是 mcloud 写摘要全回
     // 「没有这个任务: mcloud-daily/mcloud-daily/日常」（2026-12-07 日志里那串 400）。
     let (target, task) = match name.split_once('/') {
         Some((p, t)) if !p.is_empty() && !t.is_empty() => {

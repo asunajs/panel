@@ -125,9 +125,10 @@ fn get_str(o: &Json, k: &str) -> Option<String> {
 
 /// 出站响应压缩：**在 Rust 里解开**。
 ///
-/// 为什么面板要自己干：主流那条路是 hyper + rustls，body 由本模块逐段读入，
-/// 框架不负责解压；而插件那边只有 LLRT 的 `node:zlib`（子集），让每个插件自己
-/// gunzip 既重复又容易漏（2026-11-20 那批 502 就是"插件里自己拼一层"的后果）。
+/// 为什么面板要自己干：面板自己的出站走 hyper + rustls，body 由本模块逐段读入，
+/// 框架不负责解压 —— 不解开的话 notify / update / catalog 拿到的是一团压缩字节。
+///
+/// （插件不在这一层：它们自己用 node 的 fetch，压缩由 node 处理。）
 ///
 /// 认 gzip / deflate(zlib) / br / zstd；多个 encoding 按 RFC 反向依次解。
 /// 解开之后 `content-encoding` / `content-length` 不再透传（已经不是那个字节数了）。
