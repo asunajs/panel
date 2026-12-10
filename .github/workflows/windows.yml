@@ -20,16 +20,17 @@ name: Windows
 # =============================================================================
 
 on:
+  # 只在**要出包**的时候跑（tag），以及 PR 上跑。
+  #
+  # 为什么去掉了 `push: branches: [main]`（2026-12-10）：它让**每一次提交**都跑一遍
+  # Windows 全量单测（约 5 分钟），红了就往维护者邮箱里塞一封 failure 邮件 ——
+  # 而日常提交既不发版、也不产出 Windows 产物，这些邮件纯属噪音（用户原话：
+  # 「面板没改我为啥收到了 action 邮件」）。代价是 Windows 的问题发现得晚一点：
+  # 由 release.yml 的 Windows 目标在 tag 时兜住，PR 上也能提前看到。
+  # ⚠ tag 触发下**不能**再写 `paths`：GitHub 对 push 的 paths 与 tags 同时出现时
+  # 判定为永不匹配（文档：paths 只在 branches 下生效）。tag 出来就是要出包，全跑。
   push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'web/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tools/bundle/**'
-      - 'scripts/**'
-      - '.github/workflows/windows.yml'
+    tags: ['v*']
   pull_request:
     paths:
       - 'src/**'
