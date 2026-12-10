@@ -24,7 +24,6 @@ pub const DEFAULT_CATALOG: &str =
 const TOTAL_BUDGET_SECS: u64 = 60;
 /// 单个地址的重试次数（通道本身已经有多个候选，这里只管抖动）。
 const TRIES: u32 = 3;
-const LAST_FILE: &str = "catalog-last.json";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -211,10 +210,6 @@ fn timestamp() -> String {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     format!("{secs}")
-}
-
-fn now_hms() -> String {
-    chrono::Local::now().format("%H:%M:%S").to_string()
 }
 
 fn catalog_url(cfg: &Value) -> String {
