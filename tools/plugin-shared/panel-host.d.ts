@@ -71,7 +71,8 @@ declare module 'panel:host' {
     /**
      * 注册定时任务（**建议**，采纳与删除是用户的事）。
      * 真签名（src/hostapi.rs `op_register_cron`）：`(名称, cron 串, 预算毫秒?, opts JSON?)`，
-     * opts 认 `{ params, lead_ms }`；cron 在这里就校验，写错当场报。
+     * opts 认 `{ params, lead_ms, catchUp }`；cron 在这里就校验，写错当场报。
+     * `catchUp: false` = 错过/被打断的拍**不补跑**（固定窗口任务用；缺省 true = 补）。
      */
     register_cron(
       name: string,

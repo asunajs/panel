@@ -16,6 +16,10 @@ pub enum Registration {
         params: Option<Json>,
         /// 在 cron 目标前多久唤醒（毫秒）。
         lead_ms: u64,
+        /// 错过/被打断的拍要不要补跑（`register_cron(n, c, b, {catchUp:false})` 关）。
+        /// 缺省 true = 补：重启跨过、待采纳期间到点的拍都补跑一次。
+        /// 固定窗口任务（秒杀、场次）关掉它——错过的窗口补跑必失败。
+        catch_up: bool,
     },
     Handler {
         plugin: String,

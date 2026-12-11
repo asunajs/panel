@@ -161,22 +161,24 @@ async fn main() -> Result<(), String> {
     panel_lib::outbound::set_prefix(&pfx, &pfx_hosts);
     let config = panel_lib::config_store::ConfigStore::new(&cfg_value);
     // 上次没跑完的运行记录（进程被杀/崩溃）在这里收尾，别让界面一直显示「运行中」。
+    let mut interrupted: Vec<(String, String)> = Vec::new();
     match panel_lib::db::reap_stale_runs(&db).await {
-        Ok(n) if n > 0 => {
+        Ok(list) if !list.is_empty() => {
             log.emit(
                 "panel",
                 None,
                 Level::Warn,
-                format!("有 {n} 条运行记录上次没跑完（进程被杀或崩溃），已标成失败"),
+                format!("有 {} 条运行记录上次没跑完（进程被杀或崩溃），已标成失败", list.len()),
             );
             // 也发一条通知：面板是「没人看着也在跑东西」的地方，被杀掉的那次正是
             // 最该让人知道的事 —— 只写进日志等于默认有人会去翻。
-            panel_lib::notify::record(&db, &log, &config, panel_lib::db::stale_notice(n)).await;
+            panel_lib::notify::record(&db, &log, &config, panel_lib::db::stale_notice(list.len())).await;
+            interrupted = list;
         }
         Ok(_) => {}
         Err(e) => log.emit("panel", None, Level::Warn, format!("收尾未完成的运行记录失败: {e}")),
     }
-    let (sched, _sched_task) = panel_lib::scheduler::start(db.clone(), log.clone(), config.clone(), data_dir.clone());
+    let (sched, _sched_task) = panel_lib::scheduler::start(db.clone(), log.clone(), config.clone(), data_dir.clone(), interrupted);
     // 调度器要用它算子进程的入口路径（一包多插件的查找规则在 pluginfs 里）。
     sched.set_plugins_dir(plugins_dir.clone());
 

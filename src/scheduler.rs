@@ -209,6 +209,10 @@ struct Task {
     suggest_lead_ms: u64,
     /// 这条任务只是建议、还没被采纳（插件更新引入的新任务名）→ 不调度、界面标「待采纳」。
     pending_adopt: bool,
+    /// 错过/被打断的拍**不补跑**（`register_cron(…, {catchUp:false})`）。
+    /// 固定窗口任务用：错过的场次补跑必失败，如实跳过、按表达式排下一拍。
+    /// 只影响「过去的那一拍」；未来的 next_at 照常恢复（重启不漂移的契约不受影响）。
+    no_catch_up: bool,
     /// 用户在界面上改的调度；Some 时 `cron` 是它的副本。
     override_expr: Option<String>,
     /// 插件自己写的一行摘要（卡片上显示），set_job_summary。
@@ -366,6 +370,7 @@ impl Task {
             override_budget: None,
             suggest_lead_ms: lead_ms,
             pending_adopt: false,
+            no_catch_up: false,
             cron,
             override_expr: None,
             summary: None,
@@ -408,6 +413,7 @@ impl Task {
             override_budget: None,
             suggest_lead_ms: 0,
             pending_adopt: false,
+            no_catch_up: false,
             override_expr: None,
             summary: None,
             blockers: Vec::new(),
@@ -1144,6 +1150,10 @@ pub const CATCH_UP_MAX_MS: i64 = 7 * 24 * 3_600_000;
 /// 已经在熔断/冷却里、或者太久远（超补跑窗口）的就不动它（`catch_up_at` 把关）。
 fn restore_saved_beat(t: &mut Task, saved_ms: Option<i64>, now_ms: i64) {
     let Some(ms) = saved_ms else { return };
+    // no_catch_up 的任务只恢复「未来的拍」（重启不漂移），过去的那拍如实跳过。
+    if t.no_catch_up && ms < now_ms {
+        return;
+    }
     let Some(ms) = catch_up_at(ms, now_ms) else { return };
     if let Some(dt) = chrono::DateTime::from_timestamp_millis(ms) {
         let at = dt.with_timezone(&Local);
@@ -1353,6 +1363,9 @@ struct Inner {
     /// 在跑子进程的**停止信号**：run_id → (发送端, 进程组 pid)。
     /// `Cmd::Stop` / `Cmd::Unload` 通过它杀进程并让等待任务收尸。
     child_stops: Arc<std::sync::Mutex<HashMap<i64, ChildStop>>>,
+    /// 上次进程里**被中断**的任务（重启时 runs 表里还是 running 的那些）。
+    /// 注册落地后补跑一次；任务声明 `catchUp:false` 则跳过。见 docs/beat-contract.md。
+    interrupted: std::collections::HashSet<(String, String)>,
     /// 「下一拍对不上账」这条 warn 上次是什么时候说的（每个任务每小时最多一次）。
     /// 等某个插件装完的调用方：ensure_loaded 的 reply，
     /// Loaded（成功或失败）时一起放行 —— 两条通道，谁先到都得有个交代。
@@ -1406,6 +1419,7 @@ pub fn start(
     log: LogHub,
     config: std::sync::Arc<crate::config_store::ConfigStore>,
     data_dir: std::path::PathBuf,
+    interrupted: Vec<(String, String)>,
 ) -> (Scheduler, tokio::task::JoinHandle<()>) {
     let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
     let (reg_tx, mut reg_rx) = mpsc::unbounded_channel::<Registration>();
@@ -1431,6 +1445,7 @@ pub fn start(
         beat_audit: std::collections::HashMap::new(),
         children: HashMap::new(),
         child_stops: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
+        interrupted: interrupted.into_iter().collect(),
         waiters: std::collections::HashMap::new(),
         adopt_mode: std::collections::HashSet::new(),
         tasks: Vec::new(),
@@ -1504,7 +1519,17 @@ pub fn start(
                     None => break,
                 },
                 reg = reg_rx.recv() => match reg {
-                    Some(r) => inner.register(r),
+                    Some(r) => {
+                        let p = match &r {
+                            crate::registration::Registration::Cron { plugin, .. }
+                            | crate::registration::Registration::Handler { plugin, .. }
+                            | crate::registration::Registration::Web { plugin }
+                            | crate::registration::Registration::Sidebar { plugin, .. } => plugin.clone(),
+                        };
+                        inner.register(r);
+                        // 注册可能入队了中断补跑：立刻消费一次，别等下一个事件。
+                        inner.pump(&p).await;
+                    }
                     None => break,
                 },
                 _ = tokio::time::sleep_until(deadline) => {
@@ -1985,6 +2010,8 @@ impl Inner {
                 for r in regs {
                     self.register(r);
                 }
+                // 注册可能入队了中断补跑（node 运行时走 declare，不经 reg 通道）：立刻消费。
+                self.pump(&plugin).await;
                 // 声明过就是声明过：哪怕一条注册都没有（纯声明式插件，界面全在
                 // declared.panel.json 里），也要记下来 —— 否则侧栏入口、界面判定、
                 // 重新启用之后都找不到它（2026-12-06：启用后侧栏不回来）。
@@ -3002,6 +3029,7 @@ impl Inner {
                 budget_ms,
                 params,
                 lead_ms,
+                catch_up,
             } => {
                 // cron 归面板所有，插件这里只是**建议**。
                 //
@@ -3053,6 +3081,8 @@ impl Inner {
                             self.tasks[i].override_budget,
                         );
                         self.tasks[i].suggest_lead_ms = lead_ms;
+                        // catchUp 声明跟着插件注册走：每次重载都重判（插件改了声明要生效）
+                        self.tasks[i].no_catch_up = !catch_up;
                         // 参数只能由插件给（是运行时 payload，不是配置）
                         self.tasks[i].params = params;
                         // 占位任务被「迟到唤醒」时，库里那拍可能已经过去。
@@ -3121,6 +3151,7 @@ impl Inner {
                         };
                         // 库里记着的下一次到点优先：占位任务在 Loaded 里被清掉、
                         // 注册又晚到时会走到这儿，这时重算会把 @every 推到下一个周期 → 漏跑一拍。
+                        t.no_catch_up = !catch_up;
                         //
                         // **已经过去的那一拍也恢复**（catch_up_at）。以前这里只认
                         // 「还没到」的时刻，于是按需加载的插件被唤醒晚了就静默丢一拍：
@@ -3188,6 +3219,47 @@ impl Inner {
                         } else {
                             self.deferred_jobs.insert(key.clone(), vec![op]);
                             break;
+                        }
+                    }
+                }
+                // 上次被中断的那拍：补跑一次（catchUp:false / 已删除 / 已停用则跳过）。
+                // 走运行队列而不是直接派发：注册是同步路径，派发（async）由循环里的 pump 消费。
+                if self.interrupted.remove(&key) {
+                    if let Some(i) = self.find(&plugin, &name) {
+                        let skip = self.tasks[i].no_catch_up
+                            || self.tasks[i].deleted_at.is_some()
+                            || !self.tasks[i].enabled;
+                        if skip {
+                            self.log.emit(
+                                &plugin,
+                                None,
+                                Level::Debug,
+                                format!("任务 {name} 上次执行被中断，按声明不补跑"),
+                            );
+                        } else {
+                            let now = Local::now().timestamp_millis();
+                            let run = PendingRun {
+                                plugin: plugin.clone(),
+                                name: name.clone(),
+                                params: self.tasks[i].params.clone(),
+                                source: RunSource::Manual,
+                                ready_at: now,
+                                enqueued_at: now,
+                            };
+                            match self.enqueue(run) {
+                                Ok(_) => self.log.emit(
+                                    &plugin,
+                                    None,
+                                    Level::Info,
+                                    format!("任务 {name} 上次执行被中断（宿主重启），补跑一次"),
+                                ),
+                                Err(e) => self.log.emit(
+                                    &plugin,
+                                    None,
+                                    Level::Warn,
+                                    format!("任务 {name} 的中断补跑没能排队: {e}"),
+                                ),
+                            }
                         }
                     }
                 }

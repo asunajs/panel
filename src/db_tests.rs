@@ -23,8 +23,8 @@ async fn reap_marks_stale_running_runs_as_error() {
     seed_run(&db, "running").await;
     seed_run(&db, "ok").await;
 
-    let n = reap_stale_runs(&db).await.unwrap();
-    assert_eq!(n, 2, "两条 running 要被收尾");
+    let reaped = reap_stale_runs(&db).await.unwrap();
+    assert_eq!(reaped.len(), 2, "两条 running 要被收尾");
 
     let rows = db
         .call(|c| {
@@ -56,9 +56,9 @@ async fn reap_is_a_noop_when_nothing_is_running() {
     let db = Db::open(std::path::Path::new(":memory:")).unwrap();
     seed_run(&db, "ok").await;
     seed_run(&db, "error").await;
-    assert_eq!(reap_stale_runs(&db).await.unwrap(), 0);
+    assert!(reap_stale_runs(&db).await.unwrap().is_empty());
     // 再来一次也不出错（幂等）
-    assert_eq!(reap_stale_runs(&db).await.unwrap(), 0);
+    assert!(reap_stale_runs(&db).await.unwrap().is_empty());
 }
 
 /// 收尾通知的文案：要能一眼看出「几条」「为什么」「去哪看」。

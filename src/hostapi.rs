@@ -924,7 +924,7 @@ async fn op_register_cron(
         Some(t) => serde_json::from_str(t)
             .map_err(|e| err(&ctx, format!("register_cron 的 opts 不是合法 JSON: {e}")))?,
     };
-    only_keys(&o, &["params", "lead_ms"], "register_cron").map_err(|e| err(&ctx, e))?;
+    only_keys(&o, &["params", "lead_ms", "catchUp"], "register_cron").map_err(|e| err(&ctx, e))?;
     let params = match o.get("params") {
         None | Some(Json::Null) => None,
         Some(v) => Some(v.clone()),
@@ -940,6 +940,7 @@ async fn op_register_cron(
         ));
     }
     let budget = budget_ms.0.unwrap_or(crate::scheduler::default_budget_ms());
+    let catch_up = o.get("catchUp").and_then(Json::as_bool).unwrap_or(true);
     h.reg
         .send(Registration::Cron {
             plugin: h.plugin.clone(),
@@ -948,6 +949,7 @@ async fn op_register_cron(
             budget_ms: budget,
             params,
             lead_ms: lead,
+            catch_up,
         })
         .map_err(|_| err(&ctx, "调度器已退出".into()))
 }

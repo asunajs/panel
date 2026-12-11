@@ -474,17 +474,27 @@ pub fn stale_notice(n: usize) -> crate::notify::Notice {
     }
 }
 
-pub async fn reap_stale_runs(db: &Db) -> Result<usize, String> {
+pub async fn reap_stale_runs(db: &Db) -> Result<Vec<(String, String)>, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     db.call(move |c| {
+        // 先取再收：这份清单要交给调度器 —— 被中断的拍默认补跑一次
+        //（任务声明 catchUp:false 则跳过），见 docs/beat-contract.md。
+        let rows: Vec<(String, String)> = c
+            .prepare("SELECT plugin, task FROM runs WHERE status = 'running'")
+            .map_err(|e| e.to_string())?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
         c.execute(
             "UPDATE runs SET status='error', ended_at=?1, error=?2 WHERE status='running'",
             rusqlite::params![now, "面板重启：这次运行没有跑完（进程被杀或崩溃）"],
         )
-        .map_err(|e| format!("收尾未完成的运行记录失败: {e}"))
+        .map_err(|e| format!("收尾未完成的运行记录失败: {e}"))?;
+        Ok(rows)
     })
     .await
 }

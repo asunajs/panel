@@ -497,6 +497,7 @@ pub fn regs_of(plugin: &str, v: &Value) -> Vec<crate::registration::Registration
             budget_ms: c.get("budget_ms").and_then(Value::as_u64).unwrap_or(default_budget),
             params: opts.get("params").filter(|x| !x.is_null()).cloned(),
             lead_ms: opts.get("lead_ms").and_then(Value::as_u64).unwrap_or(0),
+            catch_up: opts.get("catchUp").and_then(Value::as_bool).unwrap_or(true),
         });
     }
     for h in v.get("handlers").and_then(Value::as_array).cloned().unwrap_or_default() {
