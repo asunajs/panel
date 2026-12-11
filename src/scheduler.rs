@@ -3142,6 +3142,17 @@ impl Inner {
                         self.tasks[i].suggest_lead_ms = lead_ms;
                         if adopt {
                             self.adopt_suggestion(i);
+                            // ⚠ adopt_suggestion 里的 set_schedule 会**按现在重算** next_fire，
+                            // 把上面 restore_saved_beat 刚放回去的那一拍又抹掉。
+                            // 而 `adopt` 判据是「库里有没有这个插件的 surface 记录」——
+                            // 插件没写 summary 时它每次都成立，于是每次启动都白 restore 一次
+                            // （2026-12-11 实测：库里设 40 秒后 → 重启后又变 1 小时后，
+                            //  `@every` 类任务因此每重启推迟一拍）。这里再放回去一次。
+                            restore_saved_beat(
+                                &mut self.tasks[i],
+                                saved_next,
+                                Local::now().timestamp_millis(),
+                            );
                         } else if self.tasks[i].pending_adopt {
                             self.log.emit(
                                 &plugin,
