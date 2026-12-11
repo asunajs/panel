@@ -7,16 +7,17 @@
 
 use serde_json::{json, Map, Value as Json};
 
-// 网络类 op（fetch / ws_*）不在里面：0.10 立项就定了「面板不向插件提供网络」，
-// 插件自己用 node 的 fetch / WebSocket（见 docs/host-api.md 的「插件自己发请求」）。
-// 把名字加回这里 = 回到 tls 死选项 + SSRF 装饰门 + 代理前缀修不完的老路。
-pub(crate) const OP_NAMES: [&str; 24] = [
+// 网络 op 只剩 fetch（ws_* 已删）：fetch 的实现 = host.mjs 里 node 原生 fetch 的
+// 老形状包装（不走面板、没有 SSRF 门），老插件（shop 0.4.3 等）的 host.fetch 调用不能断。
+// ws_* 不回来：mcloud 旧版以外的 WS 用户都迁到了插件自己的 WebSocket。
+pub(crate) const OP_NAMES: [&str; 25] = [
     // log 是 info 的别名：老插件有 `import { log }`（cmcc 就是），少这个导出整个插件加载失败。
     "log",
     "debug",
     "info",
     "warn",
     "error",
+    "fetch",
     "notify",
     "sleep",
     "config",

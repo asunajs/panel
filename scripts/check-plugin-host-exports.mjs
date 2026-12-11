@@ -41,7 +41,7 @@ function hostKeys(file) {
 function removedNetworkUses(file) {
   const s = readFileSync(file, 'utf8');
   const hits = [];
-  for (const m of s.matchAll(/\b(host|panelHost)\.(fetch|ws_open|ws_send|ws_recv|ws_close)\s*\(/g)) {
+  for (const m of s.matchAll(/\b(host|panelHost)\.(ws_open|ws_send|ws_recv|ws_close)\s*\(/g)) {
     hits.push('host.' + m[1] + '()');
   }
   return [...new Set(hits)];

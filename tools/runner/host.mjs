@@ -118,6 +118,9 @@ const logFn = (level) => (message) => {
 /// 建一份 host 实例（插件侧那份 `./panel-host.mjs` 就是 `export default createHost()`）。
 /// 实例只放**无状态**的转发；日志队列 / 令牌都是模块级的（一个进程一份）。
 export function createHost() {
+  // 此刻的全局 fetch：新面板 = node 原生（undici）；0.10.x 旧面板 = 此时还没被
+  // installFetch 接管，也是原生的。**抓在这里**，保证 host.fetch 永远不被面板改道。
+  const ownFetch = globalThis.fetch;
   return {
   debug: logFn('debug'),
   info: logFn('info'),
@@ -177,11 +180,25 @@ export function createHost() {
   plugin_dir: () => process.env.PANEL_PLUGIN_ROOT || null,
   plugin_data_dir: () => call('plugin_data_dir'),
 
-  // 网络不在 host API 里（0.10 立项就定了）：插件自己用 node 的 fetch / WebSocket。
-  // 为什么删（三个实证）：① tls:'native' 这种面板 TLS 栈选项随面板砍掉 native TLS
-  // 而变成死选项，mcloud 直播监听就挂在这；② SSRF 门只拦走 host.fetch 的请求，插件是
-  // 完整 node 进程，node:https 一行就绕过 —— 装饰品；③ 商店查 release 直连被打匿名
-  // 限速，「面板代发」的通道越多漏的越多。
+  // host.fetch：**名字保留，实现换掉**（0.10.10 起）。老插件（shop 0.4.3 / mgmusic 0.9.0 /
+  // 旧版 mcloud）还在 host.fetch(...)，直接删名字 = 它们的商店与签到一起死，而商店死了
+  // 又没法自更新（2026-12-11 实报）。实现 = createHost 时抓的 ownFetch（node 原生，
+  // 不走面板、没有 SSRF 门），包成老契约形状 { status, headers 平铺, body 文本 }；
+  // binary: true 给 body_base64；网络层失败照旧抛错，HTTP 状态码交给插件自己判。
+  fetch: async (url, opts) => {
+    const o = opts ?? {};
+    const init = { method: o.method ?? "GET", headers: o.headers ?? {} };
+    if (o.body !== undefined && o.body !== "") init.body = String(o.body);
+    if (typeof o.timeout_ms === "number" && o.timeout_ms > 0) init.signal = AbortSignal.timeout(o.timeout_ms);
+    const res = await ownFetch(String(url), init);
+    const headers = {};
+    res.headers.forEach((v, k) => { headers[k] = v; });
+    if (o.binary === true) {
+      const buf = await res.arrayBuffer();
+      return { status: res.status, headers, body: "", body_base64: Buffer.from(buf).toString("base64"), body_error: null, truncated: false };
+    }
+    return { status: res.status, headers, body: await res.text(), body_error: null, truncated: false };
+  },
 
   // 老插件 `import { log } from 'panel:host'`（cmcc 就是），别名到 info。
   log: logFn('info'),
