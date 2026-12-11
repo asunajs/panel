@@ -96,11 +96,11 @@ declare module 'panel:host' {
     /** 请面板立刻跑另一个已注册的一次性任务 */
     run_once(name: string, opts?: { params?: unknown; budget_ms?: number }): Promise<{ queued?: boolean; position?: number } | null>;
     sleep(ms: number): Promise<void>;
-    /** 任务状态微调（面板侧还在演进，先宽松） */
-    set_job_paused(paused: boolean): Promise<void>;
-    set_job_summary(text: string): Promise<void>;
-    set_job_blockers(list: unknown): Promise<void>;
-    set_job_schedule(spec: Record<string, unknown>): Promise<void>;
+    /** 任务状态微调：运行时形状都是 (任务名, 值)——与 hostapi.rs 的 op_* 签名一致 */
+    set_job_paused(name: string, paused: boolean): Promise<void>;
+    set_job_summary(name: string, text: string): Promise<void>;
+    set_job_blockers(name: string, list: unknown): Promise<void>;
+    set_job_schedule(name: string, spec: Record<string, unknown>): Promise<void>;
 
     // ── 通知 / 日志 ────────────────────────────────────────────
     /** 面板铃铛通知（标题, 正文） */
