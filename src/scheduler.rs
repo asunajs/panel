@@ -1353,13 +1353,7 @@ struct Inner {
     /// 在跑子进程的**停止信号**：run_id → (发送端, 进程组 pid)。
     /// `Cmd::Stop` / `Cmd::Unload` 通过它杀进程并让等待任务收尸。
     child_stops: Arc<std::sync::Mutex<HashMap<i64, ChildStop>>>,
-    /// 「到点了但插件还没装回来」的那一拍（任务键 → 该拍的触发时刻）。
-    ///
-    /// 按需加载的插件醒来时那一拍往往已经过去，注册时恢复 `next_at` 依赖
-    /// 库里那份快照，遇到「注册比 Loaded 先到 / 后到」两种顺序会走出不同结果 —— 实测
-    /// 同样的场景一次补跑成功、一次被吃掉。所以单独记一份：只要这一拍是「该跑没跑」，
-    /// 装回来后**一定**把它排回队首，不再靠快照猜。
-    missed: std::collections::HashMap<(String, String), i64>,
+    /// 「下一拍对不上账」这条 warn 上次是什么时候说的（每个任务每小时最多一次）。
     /// 等某个插件装完的调用方：ensure_loaded 的 reply，
     /// Loaded（成功或失败）时一起放行 —— 两条通道，谁先到都得有个交代。
     waiters: std::collections::HashMap<String, Vec<oneshot::Sender<Result<(), String>>>>,
@@ -1437,7 +1431,6 @@ pub fn start(
         beat_audit: std::collections::HashMap::new(),
         children: HashMap::new(),
         child_stops: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
-        missed: std::collections::HashMap::new(),
         waiters: std::collections::HashMap::new(),
         adopt_mode: std::collections::HashSet::new(),
         tasks: Vec::new(),
@@ -1721,14 +1714,6 @@ impl Inner {
                         }
                         // 占位任务里没有被真正 register_cron 顶掉的，说明插件已经不注册它了
                         // （改了名字、删了任务）：留着会让任务表显示不存在的东西。
-                        // 迟到唤醒：把「该跑没跑」的那一拍排回队首。
-                        // 注册可能比这条 Loaded 先到、已经按「现在」把 next_fire 重算成下一拍；
-                        // 也可能后到，走 register 里的那条路。两边都调一次，谁先到都不丢。
-                        for i in 0..self.tasks.len() {
-                            if self.tasks[i].plugin == name {
-                                self.apply_missed(i);
-                            }
-                        }
                         // 记下「这个插件有没有界面」：下次启动据此决定要不要省这一次加载
                         self.note_surface_async(&name);
                         // 记下指纹：扫描要能回答「改没改」。以前只在
@@ -2946,45 +2931,6 @@ impl Inner {
         });
     }
 
-    /// 这一拍「该跑没跑」的，装回来就立刻排回队首（补跑一次）。
-    ///
-    /// 为什么不用库里那份 `next_at`：注册和 `Loaded` 谁先到不确定，两条路各有各的恢复点，
-    /// 实测同一场景一次补跑成功、一次被吃掉。改成「谁该跑没跑」这件事自己记账，就不看顺序了。
-    fn apply_missed(&mut self, i: usize) {
-        let key = (self.tasks[i].plugin.clone(), self.tasks[i].name.clone());
-        let Some(beat) = self.missed.remove(&key) else {
-            return;
-        };
-        if self.tasks[i].schedule.is_none()
-            || !self.tasks[i].enabled
-            || self.tasks[i].deleted_at.is_some()
-        {
-            return;
-        }
-        let now = Local::now().timestamp_millis();
-        if now - beat > CATCH_UP_MAX_MS {
-            return;
-        }
-        if let Some(dt) = chrono::DateTime::from_timestamp_millis(beat) {
-            let at = dt.with_timezone(&Local);
-            self.tasks[i].base_fire = at;
-            self.tasks[i].next_fire = at;
-            let (p, n) = (self.tasks[i].plugin.clone(), self.tasks[i].name.clone());
-            let late = now - beat;
-            let how = if late < 60_000 {
-                format!("{} 秒", late.max(0) / 1000)
-            } else {
-                format!("{} 分钟", late / 60_000)
-            };
-            self.log.emit(
-                &p,
-                None,
-                Level::Info,
-                format!("任务 {n} 补跑：{} 那一拍装回来晚了 {how}", at.format("%m-%d %H:%M")),
-            );
-        }
-    }
-
     /// 到点了就把这一拍跑掉 —— **不管插件刚才在不在内存里**。
     ///
     /// 到点的是**任务**，不是插件 —— 插件在不在内存里与它该不该跑无关；
@@ -3137,8 +3083,8 @@ impl Inner {
                                 ),
                             );
                         }
-                        // 迟到唤醒：这一拍该跑没跑（注册前就记下了），排回队首补跑
-                        self.apply_missed(i);
+                        // 补跑契约：重启/采纳跨过的那一拍由 restore_saved_beat 恢复
+                        // （7 天补跑窗口把关）；暂停期间到点的拍**不补**，按表达式排下一拍。
                         self.remember(i);
                         self.persist_task(i);
                     }
@@ -3210,8 +3156,6 @@ impl Inner {
                                 ),
                             );
                         }
-                        // 迟到唤醒：这一拍该跑没跑（注册前就记下了），排回队首补跑
-                        self.apply_missed(i);
                         self.remember(i);
                         self.persist_task(i);
                     }
