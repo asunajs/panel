@@ -2053,7 +2053,18 @@ impl Inner {
                                     "任务 {name} 没有可采纳的建议（插件没给它 register_cron 过）"
                                 ));
                             }
+                            // adopt_suggestion 的 set_schedule 按「现在」重算下一拍，会把
+                            // 恢复出来的那一拍抹掉 —— 与注册路径同样的补偿：放回去。
+                            let saved_next = self
+                                .saved
+                                .get(&(plugin.clone(), name.clone()))
+                                .and_then(|s| s.next_at);
                             self.adopt_suggestion(i);
+                            restore_saved_beat(
+                                &mut self.tasks[i],
+                                saved_next,
+                                Local::now().timestamp_millis(),
+                            );
                         }
                         Some(e) => {
                             // 用户改计划：改的是「生效的副本」，插件建议不受影响
@@ -2777,7 +2788,19 @@ impl Inner {
                         // 配置即确认」走的就是这条（与界面「采纳」同一语义）。
                         // 已采纳任务上仍是「恢复插件建议」：只回计划，不动人改的预算。
                         if self.tasks[i].pending_adopt {
+                            // adopt_suggestion 的 set_schedule 按「现在」重算下一拍，会把
+                            // 恢复出来的那一拍抹掉 —— 与注册路径同样的补偿：放回去。
+                            // 待采纳期间到点的那一拍也因此能补跑（catch_up 窗口把关）。
+                            let saved_next = self
+                                .saved
+                                .get(&(self.tasks[i].plugin.clone(), self.tasks[i].name.clone()))
+                                .and_then(|s| s.next_at);
                             self.adopt_suggestion(i);
+                            restore_saved_beat(
+                                &mut self.tasks[i],
+                                saved_next,
+                                Local::now().timestamp_millis(),
+                            );
                         } else {
                             let base = self.tasks[i].base_cron.clone();
                             if !base.is_empty() {
