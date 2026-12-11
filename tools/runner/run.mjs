@@ -84,14 +84,23 @@ try {
 } catch (e) {
   code = 1;
   const msg = e && (e.stack || e.message) ? String(e.stack || e.message) : String(e);
-  // 先写 stderr：面板一定收得到（父进程会把它记进日志），
-  // 而 host.error 走 HTTP —— 万一连不上面板，那条路是哑的。
-  process.stderr.write(msg + '\n');
+  // 插件给的结构化失败明细（约定：error.lines = 逐条人话，如 mgmusic 的
+  // 「[migu-2716] FAIL 登录已失效…」）。只有一句「2/2 个账号失败」加栈，
+  // 用户什么都看不出 —— 明细必须逐行进日志与 stderr（2026-12-11 用户截图）。
+  const lines = e && Array.isArray(e.lines) ? e.lines.map(String).filter((x) => x.trim() !== '') : [];
+  // stderr 顺序：**人话在前**（message + 明细行），栈殿后 —— 日志里「子进程报错」
+  // 先看到为什么，栈留给要查现场的人（2026-12-11 用户：没有 message 只有栈）。
+  process.stderr.write((e && e.message ? String(e.message) : msg) + '\n');
+  for (const l of lines) process.stderr.write(l + '\n');
+  if (msg !== (e && e.message ? String(e.message) : '')) process.stderr.write(msg + '\n');
   // 界面请求的失败也要给面板一行 JSON：面板靠它把插件原文显示成红字，
   // 只写 stderr 的话界面只能看到「没返回合法 JSON」。
   if (isWeb) {
-    await writeOut(JSON.stringify({ ok: false, error: msg }) + '\n');
+    await writeOut(JSON.stringify({ ok: false, error: msg, lines }) + '\n');
   }
+  try {
+    for (const l of lines) host.error(l);
+  } catch {}
   try {
     host.error('任务失败: ' + msg);
   } catch {}
