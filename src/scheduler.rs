@@ -1326,6 +1326,13 @@ struct Inner {
     /// 用户（或插件自己）写下的状态冲掉。注册发生在 actor 循环里（同步），
     /// 那里没法 await DB，所以只能提前备好。
     saved: HashMap<(String, String), SavedTask>,
+    /// 比注册**先到**的 `set_job_*`（声明期回放与注册命令不在同一条通道，没有顺序保证）。
+    ///
+    /// 插件加载进程跑完一次就退出，它没有第二次机会重发 —— 直接报「没有这个任务」
+    /// 等于把加载期的意图静默丢掉。这里按任务攒着，注册落地后按序回放
+    /// （见 Cron 注册分支末尾）。任务始终没注册就攒着不清理：每个插件每次加载
+    /// 只有几条，量级无害。
+    deferred_jobs: HashMap<(String, String), Vec<JobOp>>,
     db: Db,
     log: LogHub,
     cfg: TripConfig,
@@ -1420,6 +1427,7 @@ pub fn start(
         next_qid: 0,
         pending: HashMap::new(),
         saved: HashMap::new(),
+        deferred_jobs: HashMap::new(),
         db,
         log,
         cfg: TripConfig::default(),
@@ -2015,65 +2023,15 @@ impl Inner {
                 reply,
             } => {
                 let out = (|| -> Result<(), String> {
-                    let i = self
-                        .find(&plugin, &name)
-                        .ok_or_else(|| format!("没有这个任务: {plugin}/{name}"))?;
-                    // 摘要/blockers 是「插件每轮都重报一遍」的写：值没变就不落库。
-                    let mut changed = true;
-                    match op {
-                        JobOp::Paused(p) => self.tasks[i].enabled = !p,
-                        JobOp::Summary(s) => self.tasks[i].summary = s,
-                        JobOp::Blockers(b) => self.tasks[i].blockers = b,
-                        // 直接写：任务行已经找到了（上面 find 过），插件在不在内存里都不影响落库。
-                        // 以前这里判断 `self.plugins.contains_key` —— 面板不加载插件之后它永远为假，
-                        // 于是每条 set_job_summary 都排队等 flush，日志还一直说「插件刚装好」
-                        // （2026-12-05 用户截图：同一轮里 4 条重复、每次都「刚装好」）。
-                        JobOp::SummaryAwait(s) => {
-                            // 值没变就别写库：插件每轮都会把同一句摘要再报一次，
-                            // 无条件写等于每次都刷一行 debug + 一次 UPDATE（2026-12-05 截图那 4 条）。
-                            if self.tasks[i].summary.as_deref() != Some(s.as_str()) {
-                                self.tasks[i].summary = Some(s);
-                                changed = true;
-                            }
-                        }
-                        JobOp::BlockersAwait(b) => {
-                            if self.tasks[i].blockers != b {
-                                self.tasks[i].blockers = b;
-                                changed = true;
-                            }
-                        }
-                        JobOp::Schedule { expr, lead_ms } => {
-                            match expr {
-                                Some(e) => {
-                                    self.tasks[i].set_schedule(&e)?;
-                                    self.tasks[i].override_expr = Some(e);
-                                }
-                                None => {
-                                    let base = self.tasks[i].base_cron.clone();
-                                    if !base.is_empty() {
-                                        self.tasks[i].set_schedule(&base)?;
-                                    }
-                                    self.tasks[i].override_expr = None;
-                                }
-                            }
-                            // 和 register_cron 一个口径：超上限**报错**，不静默截断。
-                            // 静默截断的话，插件以为「提前了两小时」，实际只有一小时，
-                            // 而日志里一个字都不会有 —— 这种「悄悄改了调用方参数」最难查。
-                            if let Some(l) = lead_ms {
-                                if l > LEAD_MAX_MS {
-                                    return Err(format!(
-                                        "lead_ms 最大 {LEAD_MAX_MS} 毫秒（一小时），给的是 {l}"
-                                    ));
-                                }
-                                self.tasks[i].lead_ms = l;
-                                self.tasks[i].lead_override = true;
-                            }
-                        }
-                    }
-                    if changed {
-                        self.persist_task(i);
-                    }
-                    Ok(())
+                    let Some(i) = self.find(&plugin, &name) else {
+                        // 任务还没注册：声明期 set_job_* 的回放（main.rs）与注册命令走不同
+                        // 通道、没有顺序保证，这里可能先到。先攒着、注册落地后回放 ——
+                        // 直接报「没有这个任务」会把插件加载期的意图静默丢掉
+                        // （keepalive 的「用户开开关即采纳」就死在这里）。
+                        self.deferred_jobs.entry((plugin, name)).or_default().push(op);
+                        return Ok(());
+                    };
+                    self.apply_job_op(i, op)
                 })();
                 let _ = reply.send(out);
             }
@@ -2781,6 +2739,72 @@ impl Inner {
     ///
     /// 只动计划、预算、提前量：运行历史、熔断、暂停状态、摘要、blockers 全部保留 ——
     /// 这正是「重装」相对「删了重建」的意义。
+    /// 应用一条 `set_job_*`。只对**已注册**的任务调用；任务不存在时由调用方决定
+    /// 攒进 `deferred_jobs`（声明期回放比注册先到）还是报错。
+    fn apply_job_op(&mut self, i: usize, op: JobOp) -> Result<(), String> {
+        // 摘要/blockers 是「插件每轮都重报一遍」的写：值没变就不落库。
+        let mut changed = true;
+        match op {
+            JobOp::Paused(p) => self.tasks[i].enabled = !p,
+            JobOp::Summary(s) => self.tasks[i].summary = s,
+            JobOp::Blockers(b) => self.tasks[i].blockers = b,
+            // 直接写：任务行已经找到了（上面 find 过），插件在不在内存里都不影响落库。
+            // 以前这里判断 `self.plugins.contains_key` —— 面板不加载插件之后它永远为假，
+            // 于是每条 set_job_summary 都排队等 flush，日志还一直说「插件刚装好」
+            // （2026-12-05 用户截图：同一轮里 4 条重复、每次都「刚装好」）。
+            JobOp::SummaryAwait(s) => {
+                // 值没变就别写库：插件每轮都会把同一句摘要再报一次，
+                // 无条件写等于每次都刷一行 debug + 一次 UPDATE（2026-12-05 截图那 4 条）。
+                if self.tasks[i].summary.as_deref() != Some(s.as_str()) {
+                    self.tasks[i].summary = Some(s);
+                    changed = true;
+                }
+            }
+            JobOp::BlockersAwait(b) => {
+                if self.tasks[i].blockers != b {
+                    self.tasks[i].blockers = b;
+                    changed = true;
+                }
+            }
+            JobOp::Schedule { expr, lead_ms } => {
+                match expr {
+                    Some(e) => {
+                        self.tasks[i].set_schedule(&e)?;
+                        self.tasks[i].override_expr = Some(e);
+                    }
+                    None => {
+                        // 待采纳任务上 expr=null = 接过插件的建议：插件侧「用户打开
+                        // 配置即确认」走的就是这条（与界面「采纳」同一语义）。
+                        // 已采纳任务上仍是「恢复插件建议」：只回计划，不动人改的预算。
+                        if self.tasks[i].pending_adopt {
+                            self.adopt_suggestion(i);
+                        } else {
+                            let base = self.tasks[i].base_cron.clone();
+                            if !base.is_empty() {
+                                self.tasks[i].set_schedule(&base)?;
+                            }
+                            self.tasks[i].override_expr = None;
+                        }
+                    }
+                }
+                // 和 register_cron 一个口径：超上限**报错**，不静默截断。
+                // 静默截断的话，插件以为「提前了两小时」，实际只有一小时，
+                // 而日志里一个字都不会有 —— 这种「悄悄改了调用方参数」最难查。
+                if let Some(l) = lead_ms {
+                    if l > LEAD_MAX_MS {
+                        return Err(format!("lead_ms 最大 {LEAD_MAX_MS} 毫秒，给的是 {l}"));
+                    }
+                    self.tasks[i].lead_ms = l;
+                    self.tasks[i].lead_override = true;
+                }
+            }
+        }
+        if changed {
+            self.persist_task(i);
+        }
+        Ok(())
+    }
+
     fn adopt_suggestion(&mut self, i: usize) {
         let expr = self.tasks[i].base_cron.clone();
         if !expr.is_empty() {
@@ -3167,6 +3191,27 @@ impl Inner {
                         self.apply_missed(i);
                         self.remember(i);
                         self.persist_task(i);
+                    }
+                }
+                // 注册落地了：回放比它先到的 `set_job_*`（声明期攒下的那批）。
+                // 回放也可能再撞上「还是没有」—— 同一插件同一次加载里
+                // register_cron 与 register_handler 的顺序不受插件控制，攒着无害。
+                let key = (plugin.clone(), name.clone());
+                if let Some(ops) = self.deferred_jobs.remove(&key) {
+                    for op in ops {
+                        if let Some(i) = self.find(&plugin, &name) {
+                            if let Err(e) = self.apply_job_op(i, op) {
+                                self.log.emit(
+                                    &plugin,
+                                    None,
+                                    Level::Warn,
+                                    format!("任务 {name} 的延迟 set_job_* 没应用上: {e}"),
+                                );
+                            }
+                        } else {
+                            self.deferred_jobs.insert(key.clone(), vec![op]);
+                            break;
+                        }
                     }
                 }
             }

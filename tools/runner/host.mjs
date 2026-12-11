@@ -166,10 +166,25 @@ export function createHost() {
     return call('sidebar', { value: val });
   },
 
-  set_job_paused: (name, paused) => call('job', { op: 'paused', name: String(name), value: !!paused }),
-  set_job_summary: (name, text) => call('job', { op: 'summary', name: String(name), value: String(text ?? '') }),
-  set_job_blockers: (name, list) => call('job', { op: 'blockers', name: String(name), value: list ?? [] }),
-  set_job_schedule: (name, opts) => call('job', { op: 'schedule', name: String(name), value: opts ?? {} }),
+  // set_job_*：declare 期 HTTP 还没起，直接 call 必然连接失败 —— 攒进声明结果，
+  // 由面板在加载完成后回放（main.rs 的 jobs 段；调度器侧对「比注册先到」的 op 另有兜底）。
+  // run 模式下任务行已存在，照常直发。
+  set_job_paused: (name, paused) => {
+    if (DECLARE) { (globalThis.__declared.jobs ||= []).push({ op: 'paused', name: String(name), value: !!paused }); return null; }
+    return call('job', { op: 'paused', name: String(name), value: !!paused });
+  },
+  set_job_summary: (name, text) => {
+    if (DECLARE) { (globalThis.__declared.jobs ||= []).push({ op: 'summary', name: String(name), value: String(text ?? '') }); return null; }
+    return call('job', { op: 'summary', name: String(name), value: String(text ?? '') });
+  },
+  set_job_blockers: (name, list) => {
+    if (DECLARE) { (globalThis.__declared.jobs ||= []).push({ op: 'blockers', name: String(name), value: list ?? [] }); return null; }
+    return call('job', { op: 'blockers', name: String(name), value: list ?? [] });
+  },
+  set_job_schedule: (name, opts) => {
+    if (DECLARE) { (globalThis.__declared.jobs ||= []).push({ op: 'schedule', name: String(name), value: opts ?? {} }); return null; }
+    return call('job', { op: 'schedule', name: String(name), value: opts ?? {} });
+  },
 
   smtp_send: (opts) => call('smtp_send', { opts: opts ?? {} }),
 
