@@ -2792,6 +2792,16 @@ impl Inner {
                                 self.tasks[i].set_schedule(&base)?;
                             }
                             self.tasks[i].override_expr = None;
+                            // 「恢复插件建议」是**照旧**而不是改计划：set_schedule 按「现在」
+                            // 重算会把恢复出来的那一拍抹掉（deferred 回放的 expr=null 落在
+                            // 已采纳任务上就走这里）—— 与 adopt 分支同样放回。
+                            let key = (self.tasks[i].plugin.clone(), self.tasks[i].name.clone());
+                            let saved_next = self.saved.get(&key).and_then(|s| s.next_at);
+                            restore_saved_beat(
+                                &mut self.tasks[i],
+                                saved_next,
+                                Local::now().timestamp_millis(),
+                            );
                         }
                     }
                 }
