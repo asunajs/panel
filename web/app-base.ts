@@ -246,6 +246,8 @@ interface PanelState {
   fp: { tasks: string; runs: string };
   onlyFailed: boolean;
   showDeleted: boolean;
+  /** 任务页是否列出手动任务（默认隐藏，只留有计划的任务）。 */
+  showManual: boolean;
   drawerPlugin: string | null;
   drawerKind: string;
   drawerScript: string | null;
@@ -348,6 +350,7 @@ const state: PanelState = {
   onlyFailed: false,
   // 任务页是否显示「已删除」（墓碑）的行
   showDeleted: false,
+  showManual: false,
   /** 抽屉当前打开的插件（源码页签保存要用）。 */
   drawerPlugin: null,
   /** 抽屉里放的是插件还是脚本：保存按钮要分流。 */

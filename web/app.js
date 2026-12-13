@@ -76,6 +76,7 @@ const state = {
 	onlyFailed: false,
 	// 任务页是否显示「已删除」（墓碑）的行
 	showDeleted: false,
+	showManual: false,
 	/** 抽屉当前打开的插件（源码页签保存要用）。 */
 	drawerPlugin: null,
 	/** 抽屉里放的是插件还是脚本：保存按钮要分流。 */
@@ -1907,6 +1908,7 @@ function renderTasks() {
 		state.tasks,
 		state.pending,
 		state.showDeleted,
+		state.showManual,
 		q,
 		state.fp.tasks,
 		state.sort.tasks,
@@ -1919,11 +1921,14 @@ function renderTasks() {
 		closeTaskPanel();
 	}
 	// 已删除的任务默认不出现：它们还在库里（墓碑），只是不调度。
+	// 手动任务（没有计划）默认也不列：任务页只留会自己跑的那些，
+	// 免得一排「手动 / 3 分 0 秒」把真正的计划任务淹掉；右上角可切换显示。
 	// 一次性调用造出来的临时任务不进主表：它们只活一次运行的时间，
 	// 混进来会让人以为插件注册了一堆怪名字的任务。排队的条目单独列在表尾。
-	const visible = state.tasks.filter((t) => state.showDeleted || !t.deleted);
+	const visible = state.tasks.filter((t) => (state.showDeleted || !t.deleted) && (state.showManual || !t.manual));
 	const pending = state.pending || [];
 	const deletedCount = state.tasks.filter((t) => t.deleted).length;
+	const manualCount = state.tasks.filter((t) => !t.deleted && t.manual).length;
 	const rows = sortBy(
 		visible.filter((t) => !state.fp.tasks || t.plugin === state.fp.tasks).filter((t) => matches(t.plugin, q) || matches(t.name, q) || matches(t.cron, q)),
 		state.sort.tasks,
@@ -1943,13 +1948,22 @@ function renderTasks() {
 		toggle.setAttribute("aria-pressed", state.showDeleted ? "true" : "false");
 		toggle.textContent = state.showDeleted ? "隐藏已删除" + (deletedCount ? "（" + deletedCount + "）" : "") : "显示已删除" + (deletedCount ? "（" + deletedCount + "）" : "");
 	}
+	const manualToggle = $("tasks-show-manual");
+	if (manualToggle) {
+		manualToggle.setAttribute("aria-pressed", state.showManual ? "true" : "false");
+		manualToggle.textContent = state.showManual ? "隐藏手动任务" + (manualCount ? "（" + manualCount + "）" : "") : "显示手动任务" + (manualCount ? "（" + manualCount + "）" : "");
+	}
 	clear(body);
 	if (!state.tasks.length && !pending.length) {
 		body.append(rowMessage("还没有注册任何定时任务", 8, "插件里调 host.register_cron 就会出现在这里"));
 		return;
 	}
 	if (!rows.length && !pending.length) {
-		body.append(rowMessage("没有匹配的任务", 8));
+		if (!state.showManual && manualCount > 0) {
+			body.append(rowMessage("手动任务已隐藏", 8, "点右上角「显示手动任务」查看（共 " + manualCount + " 条）"));
+		} else {
+			body.append(rowMessage("没有匹配的任务", 8));
+		}
 		return;
 	}
 	for (const t of rows) {
@@ -8619,6 +8633,12 @@ function bind() {
 	// 任务页「显示已删除」：墓碑行默认藏着，点了才列出来
 	$("tasks-show-deleted").addEventListener("click", () => {
 		state.showDeleted = !state.showDeleted;
+		renderTasks();
+	});
+	// 手动任务（没有计划的）默认不列：任务页只留真正会自己跑的那几条。
+	// 插件页触发的动作仍然能跑，运行记录照旧；想看清单时点开这个开关。
+	$("tasks-show-manual").addEventListener("click", () => {
+		state.showManual = !state.showManual;
 		renderTasks();
 	});
 	$("theme-toggle").addEventListener("click", () => {

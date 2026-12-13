@@ -1395,7 +1395,7 @@ function renderTasks() {
   // 同上：数据没变的那几轮不该重建任务表（每轮 ~8 行 × 十几个节点）。
   // pending 也要进变更键：插件忙的时候任务行本身没变，变的只是「排队」那一行。
   // state.disabled 也在键里：插件停用/启用会改任务行的状态药丸与「下次运行」
-  if (sameAsLast('tasks', [state.tasks, state.pending, state.showDeleted, q, state.fp.tasks, state.sort.tasks, state.disabled])) return;
+  if (sameAsLast('tasks', [state.tasks, state.pending, state.showDeleted, state.showManual, q, state.fp.tasks, state.sort.tasks, state.disabled])) return;
   // 弹窗开着的任务没了（插件重载后不再注册 / 换名）：弹窗跟着关 ——
   // 留着它就是在对一条不存在的任务说「保存」。
   const cur = taskActionTarget;
@@ -1403,11 +1403,16 @@ function renderTasks() {
     closeTaskPanel();
   }
   // 已删除的任务默认不出现：它们还在库里（墓碑），只是不调度。
+  // 手动任务（没有计划）默认也不列：任务页只留会自己跑的那些，
+  // 免得一排「手动 / 3 分 0 秒」把真正的计划任务淹掉；右上角可切换显示。
   // 一次性调用造出来的临时任务不进主表：它们只活一次运行的时间，
   // 混进来会让人以为插件注册了一堆怪名字的任务。排队的条目单独列在表尾。
-  const visible = state.tasks.filter((t) => state.showDeleted || !t.deleted);
+  const visible = state.tasks.filter(
+    (t) => (state.showDeleted || !t.deleted) && (state.showManual || !t.manual),
+  );
   const pending = state.pending || [];
   const deletedCount = state.tasks.filter((t) => t.deleted).length;
+  const manualCount = state.tasks.filter((t) => !t.deleted && t.manual).length;
   const rows = sortBy(
     visible
       .filter((t) => !state.fp.tasks || t.plugin === state.fp.tasks)
@@ -1433,12 +1438,26 @@ function renderTasks() {
       ? '隐藏已删除' + (deletedCount ? '（' + deletedCount + '）' : '')
       : '显示已删除' + (deletedCount ? '（' + deletedCount + '）' : '');
   }
+  const manualToggle = $('tasks-show-manual');
+  if (manualToggle) {
+    manualToggle.setAttribute('aria-pressed', state.showManual ? 'true' : 'false');
+    manualToggle.textContent = state.showManual
+      ? '隐藏手动任务' + (manualCount ? '（' + manualCount + '）' : '')
+      : '显示手动任务' + (manualCount ? '（' + manualCount + '）' : '');
+  }
   clear(body);
   if (!state.tasks.length && !pending.length) {
     body.append(rowMessage('还没有注册任何定时任务', 8, '插件里调 host.register_cron 就会出现在这里'));
     return;
   }
-  if (!rows.length && !pending.length) { body.append(rowMessage('没有匹配的任务', 8)); return; }
+  if (!rows.length && !pending.length) {
+    if (!state.showManual && manualCount > 0) {
+      body.append(rowMessage('手动任务已隐藏', 8, '点右上角「显示手动任务」查看（共 ' + manualCount + ' 条）'));
+    } else {
+      body.append(rowMessage('没有匹配的任务', 8));
+    }
+    return;
+  }
   for (const t of rows) {
     const tr = el('tr');
     const pluginCell = td('插件', 'dim', t.plugin);

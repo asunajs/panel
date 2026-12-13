@@ -2287,6 +2287,12 @@ function bind() {
     state.showDeleted = !state.showDeleted;
     renderTasks();
   });
+  // 手动任务（没有计划的）默认不列：任务页只留真正会自己跑的那几条。
+  // 插件页触发的动作仍然能跑，运行记录照旧；想看清单时点开这个开关。
+  $('tasks-show-manual').addEventListener('click', () => {
+    state.showManual = !state.showManual;
+    renderTasks();
+  });
 
   $('theme-toggle').addEventListener('click', () => {
     applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
