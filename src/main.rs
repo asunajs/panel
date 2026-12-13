@@ -28,8 +28,36 @@ panel {}（panel-llrt）\n\
     );
 }
 
+/// 应用调度时区：config.json 的 `run.tz` > `PANEL_TZ` > 默认北京时间。
+///
+/// 容器默认 TZ=UTC，不兜底的话 cron 整体偏 8 小时（2026-12-13 群实例：计划
+/// `0 10,16` 在本地 18:00 / 00:00 触发）。**不读系统 TZ**：那正是旧 bug 的来源，
+/// 让它兜底等于原样复发。子进程（插件 / 脚本）继承这里设置的 TZ，
+/// 所以它们内部看到的「现在几点」与排程一致。
+/// 返回一条「回退」说明（给启动日志用）；没有回退就是 None。
+fn apply_timezone(config_tz: Option<String>) -> Option<String> {
+    let panel_tz = std::env::var("PANEL_TZ").ok();
+    let wanted = panel_lib::config::resolve_timezone(config_tz.as_deref(), panel_tz.as_deref());
+    match wanted.parse::<chrono_tz::Tz>() {
+        Ok(tz) => {
+            std::env::set_var("TZ", tz.name());
+            None
+        }
+        Err(_) => {
+            let fallback = panel_lib::config::DEFAULT_TZ;
+            std::env::set_var("TZ", fallback);
+            Some(format!(
+                "调度时区 {wanted:?} 不是合法的 IANA 名称，已回退 {fallback}"
+            ))
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), String> {
+    // 必须在任何 Local::now() 之前：cron 与子进程的本地时间都靠它。
+    // 这里先用环境变量兜底；读到 config.json 后再按 `run.tz` 覆一次。
+    apply_timezone(None);
     // 子命令：开机自启动的安装/卸载/查看。它不启动面板，所以放在最前面。
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(|s| s.as_str()) == Some("service") {
@@ -105,6 +133,9 @@ async fn main() -> Result<(), String> {
     // 运维只能靠猜（只读目录下启动，报的就是一句没有路径的 Permission denied）。
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| format!("建数据目录失败 {}: {e}", data_dir.display()))?;
+    // 调度时区：配置里的 `run.tz` 优先（设置页可改），其次 PANEL_TZ / TZ / 默认。
+    let cfg_value = panel_lib::config::load(&data_dir)?;
+    let tz_note = apply_timezone(panel_lib::config::timezone_from_value(&cfg_value));
     // 同一个 data 只准一个进程：两个调度器会把每个 cron 各跑一遍（见 instance.rs 的文件头）。
     // 放在最前面：还没读令牌、没起调度器，失败就干干净净地退出。
     let _instance = panel_lib::instance::InstanceLock::acquire(&data_dir)?;
@@ -151,9 +182,21 @@ async fn main() -> Result<(), String> {
     if let Some(note) = provisioned.note.clone() {
         log.emit("panel", None, Level::Info, note);
     }
+    // 调度时区进日志：cron 偏 8 小时这类问题，第一眼就能对上。
+    // 偏移量取进程实际生效的（Windows 上 TZ 不生效，会在这里显形）。
+    let tz_env = std::env::var("TZ").unwrap_or_else(|_| "(未设置)".to_string());
+    let tz_hours = chrono::Local::now().offset().local_minus_utc() as f64 / 3600.0;
+    log.emit(
+        "panel",
+        None,
+        Level::Info,
+        format!("调度时区: TZ={tz_env}（本地偏移 {tz_hours:+.2}h）"),
+    );
+    if let Some(note) = tz_note {
+        log.emit("panel", None, Level::Warn, note);
+    }
     // 配置做成热快照：界面保存后插件立刻读到新值（旧实现是启动时快照，要重启）。
     // 提到收尾之前：收尾要发通知，而通知渠道在配置里。
-    let cfg_value = panel_lib::config::load(&data_dir)?;
     // 出站代理在**启动**时也要装一次：refresh_server 只在保存配置时被调，
     // 少了这一句，配好的代理要「保存一次」才生效（重启后又丢）。
     panel_lib::outbound::set_proxy(&panel_lib::config::proxy_from_value(&cfg_value));
@@ -201,6 +244,7 @@ async fn main() -> Result<(), String> {
         scripts_dir.clone(),
         data_dir.join("trash"),
         data_dir.clone(),
+        config.clone(),
     );
     // 存量迁移第一步（与目录无关）：旧记录 name 不带扩展名，补上 .js（文件本来就
     // 叫这个；新模型里 name 就是文件名，不再靠回退规则）。

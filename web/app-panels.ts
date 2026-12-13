@@ -62,7 +62,7 @@ function logLine(l: LogRow): HTMLElement {
   row.dataset.ts = String(l.ts);
   row.append(el('span', 'log-time', fmtLogTime(l.ts)));
   row.append(el('span', 'level level-' + (l.level || 'info'), l.level || 'info'));
-  row.append(el('span', 'log-plugin', l.plugin || ''));
+  row.append(el('span', 'log-plugin', pluginLabel(l.plugin || '')));
   const msg = el('span', 'log-msg');
   msg.append(markText(l.message || '', state.logQuery));
   if (l.run_id) msg.dataset.tip = 'run #' + l.run_id;
@@ -75,7 +75,8 @@ function logMatches(l: LogRow): boolean {
   // 「全部」= 常规视图，**不含 debug**：debug 是给排查用的（空闲卸载、建议变更这类
   // 副产品都降到了 debug），默认铺在日志页等于没降级。要看就点 debug。
   if (!state.logLevel && l.level === 'debug') return false;
-  return matches(l.message, state.logQuery) || matches(l.plugin, state.logQuery);
+  return matches(l.message, state.logQuery) || matches(l.plugin, state.logQuery)
+    || matches(pluginLabel(l.plugin || ''), state.logQuery);
 }
 
 function renderLogs() {
@@ -1039,7 +1040,7 @@ async function showRun(id: number): Promise<void> {
     const r = data.run;
     clear(body);
     body.append(kvList([
-      ['插件', r.plugin],
+      ['来源', pluginLabel(r.plugin)],
       // 这次跑在哪个运行时：同一条任务换个运行时结果可能完全不同。
       ['运行时', r.runtime || '—'],
       ['任务', r.task],

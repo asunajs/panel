@@ -162,6 +162,46 @@ pub fn set_run_budget(ms: Option<u64>) {
     }
 }
 
+/// 调度时区：用户填的 cron 默认按**北京时间**解释。
+///
+/// 容器默认 TZ=UTC，不兜底的话 cron 整体偏 8 小时（2026-12-13 群实例：计划
+/// `0 10,16` 在本地 18:00 / 00:00 触发）。优先级：config.json `run.tz` >
+/// `PANEL_TZ` > 默认。**不读系统 `TZ`** —— 那个值正是旧 bug 的来源（容器 UTC），
+/// 让它当兜底等于原样复发；要别的时区请显式配 `run.tz` / `PANEL_TZ`。
+pub const DEFAULT_TZ: &str = "Asia/Shanghai";
+
+/// config.json 的 `run.tz`（空 / 非字符串 = 没设）。
+pub fn timezone_from_value(v: &Value) -> Option<String> {
+    v.get("run")
+        .and_then(|r| r.get("tz"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// 生效的调度时区（纯函数，便于测试）。
+pub fn resolve_timezone(config_tz: Option<&str>, panel_tz: Option<&str>) -> String {
+    [config_tz, panel_tz]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_TZ)
+        .to_string()
+}
+
+/// 保存配置时校验 `run.tz`：写错的 IANA 名称放进去，启动时只能回退默认 —— 当场报。
+pub fn check_timezone(v: &Value) -> Result<(), String> {
+    if let Some(tz) = timezone_from_value(v) {
+        tz.parse::<chrono_tz::Tz>().map_err(|_| {
+            format!(
+                "run.tz 不是合法的 IANA 时区: {tz}（如 Asia/Shanghai / UTC / America/New_York）"
+            )
+        })?;
+    }
+    Ok(())
+}
+
 /// 读配置。缺文件 = 空对象（不是错误：新装的面板没有 config.json 很正常）。
 pub fn load(dir: &Path) -> Result<Value, String> {
     let path = dir.join(FILE);

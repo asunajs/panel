@@ -290,6 +290,8 @@ pub struct Scripts {
     /// 数据目录（脚本自己的数据放在 <data_dir>/plugin-data/@script/<name>/ 下，
     /// 执行时经 PANEL_SCRIPT_DATA 告诉脚本）。
     data_dir: PathBuf,
+    /// 通知渠道在配置里：脚本失败要和插件任务一样进铃铛/推送。
+    config: std::sync::Arc<crate::config_store::ConfigStore>,
     /// 同一个脚本不允许并发跑：手动点两次不该同时进来两份。
     in_flight: Arc<Mutex<HashSet<String>>>,
     /// 优雅更新排水中：不再启动新脚本，已经启动的让它们跑完。
@@ -307,13 +309,21 @@ fn emit_err(log: &LogHub, run_id: Option<i64>, msg: impl Into<String>) {
 }
 
 impl Scripts {
-    pub fn new(db: Db, log: LogHub, dir: PathBuf, trash: PathBuf, data_dir: PathBuf) -> Self {
+    pub fn new(
+        db: Db,
+        log: LogHub,
+        dir: PathBuf,
+        trash: PathBuf,
+        data_dir: PathBuf,
+        config: std::sync::Arc<crate::config_store::ConfigStore>,
+    ) -> Self {
         Self {
             db,
             log,
             dir,
             trash,
             data_dir,
+            config,
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             draining: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             drain_gate: Arc::new(Mutex::new(())),
@@ -1083,13 +1093,13 @@ impl Scripts {
         let path = match path_of(&self.dir, &name) {
             Ok(p) if p.exists() => p,
             Ok(p) => {
-                self.finish_run(run_id, "error", Some("文件缺失".into()))
+                self.finish_run(run_id, &task, started, "error", Some("文件缺失".into()))
                     .await;
                 emit_err(&self.log, Some(run_id), format!("脚本 {task} 的文件不在（{}）", p.display()));
                 return;
             }
             Err(e) => {
-                self.finish_run(run_id, "error", Some(e.clone())).await;
+                self.finish_run(run_id, &task, started, "error", Some(e.clone())).await;
                 emit_err(&self.log, Some(run_id), format!("脚本 {task}: {e}"));
                 return;
             }
@@ -1097,7 +1107,7 @@ impl Scripts {
         let (program, args) = match resolve_runtime(&runtime, &path) {
             Ok(v) => v,
             Err(e) => {
-                self.finish_run(run_id, "error", Some(e.clone())).await;
+                self.finish_run(run_id, &task, started, "error", Some(e.clone())).await;
                 emit_err(&self.log, Some(run_id), format!("脚本 {task}: {e}"));
                 return;
             }
@@ -1113,6 +1123,8 @@ impl Scripts {
         if let Err(e) = tokio::fs::create_dir_all(&data_dir).await {
             self.finish_run(
                 run_id,
+                &task,
+                started,
                 "error",
                 Some(format!("创建脚本数据目录 {} 失败: {e}", data_dir.display())),
             )
@@ -1144,7 +1156,7 @@ impl Scripts {
                 } else {
                     format!("启动失败: {e}")
                 };
-                self.finish_run(run_id, "error", Some(msg.clone())).await;
+                self.finish_run(run_id, &task, started, "error", Some(msg.clone())).await;
                 self.log.emit(PLUGIN, Some(run_id), Level::Error, msg);
                 return;
             }
@@ -1258,7 +1270,7 @@ async fn kill_tree(child: &mut tokio::process::Child) {
             self.log.emit(PLUGIN, Some(run_id), Level::Info, format!("--- 输出 ---\n{tail}"));
         }
         let ended = now_ms();
-        self.finish_run(run_id, status, error.clone()).await;
+        self.finish_run(run_id, &task, started, status, error.clone()).await;
         match &error {
             None => self.log.emit(
                 PLUGIN,
@@ -1275,15 +1287,70 @@ async fn kill_tree(child: &mut tokio::process::Child) {
         }
     }
 
-    async fn finish_run(&self, run_id: i64, status: &str, error: Option<String>) {
+    async fn finish_run(
+        &self,
+        run_id: i64,
+        task: &str,
+        started: i64,
+        status: &str,
+        error: Option<String>,
+    ) {
         let ended = now_ms();
-        if let Err(e) = crate::runs::close(&self.db, &self.log, run_id, ended, status, error).await
+        if let Err(e) = crate::runs::close(&self.db, &self.log, run_id, ended, status, error.clone())
+            .await
         {
             self.log.emit(
                 PLUGIN,
                 Some(run_id),
                 Level::Warn,
                 format!("收尾运行记录失败: {e}"),
+            );
+        }
+        self.notify_finished(task, run_id, status, error.as_deref(), ended - started);
+    }
+
+    /// 脚本收尾通知：规则与插件任务一致（失败必推；成功只在有人订阅时记）。
+    fn notify_finished(
+        &self,
+        task: &str,
+        run_id: i64,
+        status: &str,
+        error: Option<&str>,
+        took_ms: i64,
+    ) {
+        if let Some(e) = error {
+            crate::notify::record_bg(
+                self.db.clone(),
+                self.log.clone(),
+                self.config.clone(),
+                crate::notify::Notice {
+                    push: true,
+                    event: "task_fail",
+                    level: "error",
+                    plugin: PLUGIN.to_string(),
+                    task: Some(task.to_string()),
+                    run_id: Some(run_id),
+                    title: format!("脚本 {task} 失败"),
+                    body: e.to_string(),
+                },
+            );
+        } else if status == "ok"
+            && crate::notify::wants_event(&self.config, "task_ok", PLUGIN)
+        {
+            crate::notify::record_bg(
+                self.db.clone(),
+                self.log.clone(),
+                self.config.clone(),
+                crate::notify::Notice {
+                    push: true,
+                    event: "task_ok",
+                    level: "info",
+                    plugin: PLUGIN.to_string(),
+                    task: Some(task.to_string()),
+                    run_id: Some(run_id),
+                    title: format!("脚本 {task} 成功"),
+                    body: format!("用时 {:.1} 秒，正常结束", took_ms as f64 / 1000.0),
+                },
             );
         }
     }

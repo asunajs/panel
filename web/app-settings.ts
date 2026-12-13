@@ -904,6 +904,13 @@ const CFG_GROUPS: { title: string; note?: string; extra?: string; fields: Record
     note: '',
     fields: [
       {
+        path: 'run.tz',
+        label: '调度时区',
+        kind: 'text',
+        placeholder: 'Asia/Shanghai',
+        help: 'cron 按这个时区解释，默认北京时间（Asia/Shanghai）。填 IANA 名称，如 UTC / America/New_York；留空 = 默认。改了要重启面板生效 —— 插件与脚本子进程也按它算本地时间。',
+      },
+      {
         path: 'run.budget_ms',
         label: '单次运行预算',
         kind: 'seconds',

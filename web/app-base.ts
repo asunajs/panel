@@ -54,6 +54,8 @@ interface TaskRow {
   lazy?: boolean;
   /** 一次性调用造出来的临时任务（不进主表，单独折叠）。 */
   ephemeral?: boolean;
+  /** 合并进任务页的脚本行：原始脚本记录（有它就不是插件任务）。 */
+  script?: ScriptRow;
 }
 
 /** 一个插件（`/api/state` 的 plugins[]）。 */
@@ -150,6 +152,8 @@ interface ScriptRow {
   /** 文件还在不在（被删了但库里还记着 → 界面标「文件缺失」）。 */
   exists?: boolean;
   runs?: number;
+  /** 历史累计（runs 表按 (plugin, task) 聚合；/api/state 补的）。 */
+  runs_total?: number;
 }
 
 /** `/api/state` 的 health：库/发件箱/告警。 */
@@ -248,6 +252,8 @@ interface PanelState {
   showDeleted: boolean;
   /** 任务页是否列出手动任务（默认隐藏，只留有计划的任务）。 */
   showManual: boolean;
+  /** 任务页来源筛选：全部 / 只看插件任务 / 只看脚本。 */
+  taskSource: 'all' | 'plugin' | 'script';
   drawerPlugin: string | null;
   drawerKind: string;
   drawerScript: string | null;
@@ -351,6 +357,7 @@ const state: PanelState = {
   // 任务页是否显示「已删除」（墓碑）的行
   showDeleted: false,
   showManual: false,
+  taskSource: 'all',
   /** 抽屉当前打开的插件（源码页签保存要用）。 */
   drawerPlugin: null,
   /** 抽屉里放的是插件还是脚本：保存按钮要分流。 */
@@ -614,6 +621,11 @@ function banner(msg: string | null | undefined, isOk?: boolean): void {
 
 function matches(text: unknown, q?: string): boolean {
   return !q || String(text || '').toLowerCase().includes(q.toLowerCase());
+}
+
+/** 记账名给人看：`@script` 是脚本运行，不是插件。 */
+function pluginLabel(name: string): string {
+  return name === '@script' ? '脚本' : name;
 }
 
 /** 通用排序：undefined/null 永远排在后面，数字按数值、其它按本地化字符串。 */

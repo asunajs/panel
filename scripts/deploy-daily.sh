@@ -74,16 +74,11 @@ cp target/release/panel "$DEST/panel.new"
 codesign --force --sign - --identifier dev.local.panel "$DEST/panel.new" 2>/dev/null || true
 mv "$DEST/panel.new" "$DEST/panel"
 
-# 脚本：面板自己的东西跟着一起搬
 # plugins/ **不在这里搬**：面板仓的 plugins/ 只剩面板自己的 webui-demo（UI 套件样板），
 # 真插件由各自的插件项目部署（它们各有 deploy:panel，装完自己 cmp）。
 # 为什么以前要搬：二进制里的 /app.css 换了，plugins/ 里却是几天前的拷贝，同一个页面上
 # 「面板新 CSS + 插件旧文件」混着跑。现在这件事由插件项目的部署负责，顺序也清楚了：
 # 面板先上（二进制 + webui-demo），插件项目再各自 deploy:panel。
-if [ -d "$ROOT/scripts" ]; then
-  mkdir -p "$DEST/scripts"
-  cp -R "$ROOT/scripts/." "$DEST/scripts/"
-fi
 
 # 端口必须是本程序的
 # 0.3.x 的 LaunchAgent（com.asunajs.panel，quickjs 那套）也写死 127.0.0.1:3030 + KeepAlive，

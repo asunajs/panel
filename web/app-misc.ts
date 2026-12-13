@@ -1807,6 +1807,8 @@ async function refresh() {
     state.failed = data.failed || [];
     await loadPluginFiles();
     state.tasks = data.tasks || [];
+    // 脚本：任务页与脚本页共用这一份（任务页合并展示、脚本页另有 /api/scripts 的目录信息）
+    state.scripts = data.scripts || [];
     // 排队等执行位的运行：任务表末尾的「排队 第 N 位」靠它
     state.pending = data.pending || [];
     state.stats = data.stats || null;
@@ -2293,6 +2295,16 @@ function bind() {
     state.showManual = !state.showManual;
     renderTasks();
   });
+  // 任务页来源筛选：插件任务与脚本同表，默认全看。
+  for (const b of document.querySelectorAll<HTMLElement>('[data-task-src]')) {
+    b.addEventListener('click', () => {
+      state.taskSource = (b.dataset.taskSrc as 'all' | 'plugin' | 'script') || 'all';
+      for (const x of document.querySelectorAll<HTMLElement>('[data-task-src]')) {
+        x.setAttribute('aria-pressed', x === b ? 'true' : 'false');
+      }
+      renderTasks();
+    });
+  }
 
   $('theme-toggle').addEventListener('click', () => {
     applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');

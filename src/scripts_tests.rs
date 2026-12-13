@@ -12,6 +12,7 @@ fn mk(db: Db, dir: &std::path::Path) -> Scripts {
         dir.to_path_buf(),
         dir.join("trash"),
         dir.to_path_buf(),
+        crate::config_store::ConfigStore::new(&serde_json::json!({})),
     )
 }
 
@@ -386,6 +387,40 @@ async fn a_nonzero_exit_is_a_failed_run_with_the_code() {
     let (status, error) = run_status(&db, id).await;
     assert_eq!(status, "error");
     assert!(error.contains("退出码 3"), "实际: {error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_failed_script_lands_in_the_bell() {
+    let dir = tmpdir("notify-fail");
+    let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+    let s = mk(db.clone(), &dir);
+    s.save("fail.sh", "sh", "#!/bin/sh\nexit 3\n", meta("", None, 10_000, true))
+        .await
+        .unwrap();
+    let id = s.run("fail.sh", true).await.unwrap();
+    let (status, _) = run_status(&db, id).await;
+    assert_eq!(status, "error");
+    // 通知是后台任务：给它 3 秒落库。
+    let mut hit = 0i64;
+    for _ in 0..30 {
+        hit = db
+            .call(move |c| {
+                c.query_row(
+                    "SELECT count(*) FROM notifications WHERE plugin='@script' AND run_id=?1",
+                    [id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        if hit > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(hit, 1, "失败脚本应进铃铛（与插件任务同一套规则）");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

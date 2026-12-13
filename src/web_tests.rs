@@ -12,13 +12,14 @@ use tower::ServiceExt;
 async fn setup() -> (Router, Db) {
     let db = Db::open(std::path::Path::new(":memory:")).unwrap();
     let log = LogHub::new(db.clone());
-    let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), crate::config_store::ConfigStore::new(&json!({})), PathBuf::from("data"));
+    let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), crate::config_store::ConfigStore::new(&json!({})), PathBuf::from("data"), Vec::new());
     let scripts = crate::scripts::Scripts::new(
         db.clone(),
         log.clone(),
         PathBuf::from("scripts"),
         PathBuf::from("data/trash"),
         PathBuf::from("data"),
+        crate::config_store::ConfigStore::new(&json!({})),
     );
     let st = AppState {
         db: db.clone(),
@@ -71,13 +72,14 @@ async fn setup_authed() -> Router {
     let db = Db::open(std::path::Path::new(":memory:")).unwrap();
     let log = LogHub::new(db.clone());
     let store = crate::config_store::ConfigStore::new(&json!({}));
-    let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), store.clone(), PathBuf::from("data"));
+    let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), store.clone(), PathBuf::from("data"), Vec::new());
     let scripts = crate::scripts::Scripts::new(
         db.clone(),
         log.clone(),
         PathBuf::from("scripts"),
         PathBuf::from("data/trash"),
         PathBuf::from("data"),
+        crate::config_store::ConfigStore::new(&json!({})),
     );
     router(AppState {
         db,
@@ -310,13 +312,14 @@ async fn token_gates_the_api_but_not_the_assets() {
     let db = Db::open(std::path::Path::new(":memory:")).unwrap();
     let log = LogHub::new(db.clone());
     let store = crate::config_store::ConfigStore::new(&json!({}));
-    let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), store.clone(), PathBuf::from("data"));
+    let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), store.clone(), PathBuf::from("data"), Vec::new());
     let scripts = crate::scripts::Scripts::new(
         db.clone(),
         log.clone(),
         PathBuf::from("scripts"),
         PathBuf::from("data/trash"),
         PathBuf::from("data"),
+        crate::config_store::ConfigStore::new(&json!({})),
     );
     let app = router(AppState {
         db,
@@ -378,13 +381,14 @@ async fn a_rebinding_host_is_rejected_when_there_is_no_token() {
     let db = Db::open(std::path::Path::new(":memory:")).unwrap();
     let log = LogHub::new(db.clone());
     let store = crate::config_store::ConfigStore::new(&json!({}));
-    let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), store.clone(), PathBuf::from("data"));
+    let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), store.clone(), PathBuf::from("data"), Vec::new());
     let scripts = crate::scripts::Scripts::new(
         db.clone(),
         log.clone(),
         PathBuf::from("scripts"),
         PathBuf::from("data/trash"),
         PathBuf::from("data"),
+        crate::config_store::ConfigStore::new(&json!({})),
     );
     let app = router(AppState {
         db,
@@ -479,7 +483,7 @@ async fn setup_core_auth(
     let db = Db::open(std::path::Path::new(":memory:")).unwrap();
     let log = LogHub::new(db.clone());
     let store = crate::config_store::ConfigStore::new(&json!({}));
-    let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), store.clone(), PathBuf::from("data"));
+    let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), store.clone(), PathBuf::from("data"), Vec::new());
     let scripts_dir = data.join("scripts");
     std::fs::create_dir_all(&scripts_dir).unwrap();
     // 生产里面板一定告诉调度器插件目录（模块根靠它算）：没有它，插件里的相对 import
@@ -491,6 +495,7 @@ async fn setup_core_auth(
         scripts_dir.clone(),
         data.join("trash"),
         data.clone(),
+        crate::config_store::ConfigStore::new(&json!({})),
     );
     let st = AppState {
         db: db.clone(),
@@ -520,7 +525,7 @@ async fn setup_graceful(tag: &str) -> (Router, AppState, PathBuf) {
     let db = Db::open(std::path::Path::new(":memory:")).unwrap();
     let log = LogHub::new(db.clone());
     let store = crate::config_store::ConfigStore::new(&json!({}));
-    let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), store.clone(), PathBuf::from("data"));
+    let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), store.clone(), PathBuf::from("data"), Vec::new());
     let scripts_dir = data.join("scripts");
     std::fs::create_dir_all(&scripts_dir).unwrap();
     // 生产里面板一定告诉调度器插件目录（模块根靠它算）：没有它，插件里的相对 import
@@ -528,6 +533,7 @@ async fn setup_graceful(tag: &str) -> (Router, AppState, PathBuf) {
     sched.set_plugins_dir(plugins.clone());
     let scripts = crate::scripts::Scripts::new(
         db.clone(), log.clone(), scripts_dir.clone(), data.join("trash"), data.clone(),
+        crate::config_store::ConfigStore::new(&json!({})),
     );
     let st = AppState {
         db,
@@ -806,6 +812,36 @@ async fn script_run_records_a_run_with_logs() {
         logs.iter().any(|l| l["message"].as_str().unwrap_or("").contains("hello from script")),
         "脚本的 stdout 要挂到这次 run 上: {done}"
     );
+}
+
+/// 任务页与脚本页共用一份数据：`/api/state` 要带 scripts[]，并补历史累计。
+#[tokio::test]
+async fn state_carries_scripts_and_their_run_totals() {
+    let (app, _plugins, _data, _store) = setup_dirs("state-scripts").await;
+    let (status, _) = send(
+        &app,
+        with_csrf(
+            "PUT",
+            "/api/scripts/tick.sh",
+            Some(json!({ "source": "echo hi\n", "cron": "@every 1h" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = send(&app, with_csrf("POST", "/api/scripts/tick.sh/run", None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["run_id"].as_i64().unwrap();
+    let done = wait_run_done(&app, id).await;
+    assert_eq!(done["run"]["status"], "ok", "{done}");
+
+    let (status, st) = get(&app, "/api/state").await;
+    assert_eq!(status, StatusCode::OK, "{st}");
+    let rows = st["scripts"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{st}");
+    assert_eq!(rows[0]["name"], "tick.sh");
+    assert_eq!(rows[0]["task"], "tick.sh");
+    assert_eq!(rows[0]["cron"], "@every 1h");
+    assert_eq!(rows[0]["runs_total"], 1, "历史累计要带上: {st}");
 }
 
 #[tokio::test]
@@ -2100,7 +2136,7 @@ async fn runs_sort_by_duration_and_page_by_composite_cursor() {
     std::fs::write(
         plugins.join("s.js"),
         "import host from 'panel:host';\n\
-         await host.register_handler('slow', async () => { const t = Date.now(); while (Date.now() - t < 30) {} });\n\
+         await host.register_handler('slow', async () => { const t = Date.now(); while (Date.now() - t < 300) {} });\n\
          await host.register_handler('fast', async () => 1);\n",
     )
     .unwrap();
@@ -5137,6 +5173,7 @@ async fn files_app(
         log.clone(),
         store.clone(),
         data.clone(),
+        Vec::new(),
     );
     let scripts = crate::scripts::Scripts::new(
         db.clone(),
@@ -5144,6 +5181,7 @@ async fn files_app(
         scripts_dir.clone(),
         data.join("trash"),
         data.clone(),
+        crate::config_store::ConfigStore::new(&json!({})),
     );
     router(AppState {
         db,
@@ -5371,13 +5409,14 @@ async fn data_app(
     let db = Db::open(std::path::Path::new(":memory:")).unwrap();
     let log = LogHub::new(db.clone());
     let store = crate::config_store::ConfigStore::new(&json!({}));
-    let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), store.clone(), data.clone());
+    let (sched, _task) = crate::scheduler::start(db.clone(), log.clone(), store.clone(), data.clone(), Vec::new());
     let scripts = crate::scripts::Scripts::new(
         db.clone(),
         log.clone(),
         data.join("scripts"),
         data.join("trash"),
         data.clone(),
+        crate::config_store::ConfigStore::new(&json!({})),
     );
     let app = router(AppState {
         db: db.clone(),

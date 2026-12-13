@@ -313,3 +313,24 @@ fn log_keep_has_two_stages_and_the_low_one_stays_below_the_high_one() {
         assert!(managed_bin(&d, "bun").is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
+
+#[test]
+fn 调度时区优先级_配置_panel_tz_tz_默认() {
+    assert_eq!(resolve_timezone(None, None), DEFAULT_TZ);
+    assert_eq!(resolve_timezone(None, Some("UTC")), "UTC");
+    assert_eq!(
+        resolve_timezone(Some("America/New_York"), Some("UTC")),
+        "America/New_York"
+    );
+    // 空白当没设，继续往下找
+    assert_eq!(resolve_timezone(Some("  "), Some("UTC")), "UTC");
+}
+
+#[test]
+fn 保存配置时校验时区名称() {
+    assert!(check_timezone(&json!({})).is_ok());
+    assert!(check_timezone(&json!({"run":{"tz":"Asia/Shanghai"}})).is_ok());
+    assert!(check_timezone(&json!({"run":{"tz":"UTC"}})).is_ok());
+    assert!(check_timezone(&json!({"run":{"tz":"Mars/Base"}})).is_err());
+    assert_eq!(timezone_from_value(&json!({"run":{"tz":"  "}})), None);
+}

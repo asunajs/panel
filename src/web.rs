@@ -2109,6 +2109,29 @@ async fn api_state(State(st): State<AppState>) -> Result<Json<Value>, ApiError> 
             .copied()
             .unwrap_or(0);
     }
+    // 脚本也进任务页（外部程序同等待遇）：与 /api/scripts 同一份列表，另补历史累计。
+    // 列表读失败不该把整个 /api/state 打成 503 —— 脚本页自己会报，任务页少一列而已。
+    let mut scripts = match st.scripts.list().await {
+        Ok(v) => v,
+        Err(e) => {
+            st.log.emit(
+                crate::scripts::PLUGIN,
+                None,
+                crate::log::Level::Warn,
+                format!("脚本列表读取失败: {e}"),
+            );
+            Vec::new()
+        }
+    };
+    for s in scripts.iter_mut() {
+        let task = s["task"].as_str().unwrap_or_default().to_string();
+        s["runs_total"] = json!(
+            totals
+                .get(&(crate::scripts::PLUGIN.to_string(), task))
+                .copied()
+                .unwrap_or(0)
+        );
+    }
     // 排队等执行位的运行：界面上的「排队 N」和「临时调用」折叠区靠它
     let pending = st.sched.pending().await.map_err(internal)?;
     // JS 内存要拿各 runtime 的锁：给 2ms 的耐心，插件正忙就跳过它。
@@ -2151,6 +2174,8 @@ async fn api_state(State(st): State<AppState>) -> Result<Json<Value>, ApiError> 
         "failed": failed_plugins(&st.load_errors),
         "runtime": runtime_json,
         "tasks": tasks,
+        // 脚本列表：任务页与脚本页共用（脚本没有插件任务那套建议/熔断字段）
+        "scripts": scripts,
         // 排队中（手动执行 / 插件的一次性调用）：position=1 是下一个跑
         "pending": pending,
         "stats": stats,
@@ -5436,6 +5461,10 @@ async fn api_config_save(
     if let Err(e) = crate::outbound::check_prefix(&crate::config::prefix_from_value(&value).0) {
         return Err(bad(format!("配置有问题：{e}")));
     }
+    // 时区写错不会当场报错，而是启动时回退默认（cron 悄悄换时区）—— 保存时就拦住。
+    if let Err(e) = crate::config::check_timezone(&value) {
+        return Err(bad(format!("配置有问题：{e}")));
+    }
     let path = st.data_dir.join(crate::config::FILE);
     // 配置里可能有账号/令牌，落盘就是 0600。
     write_atomic(&path, body.text.as_bytes(), Some(0o600))
@@ -5472,6 +5501,9 @@ async fn api_config_reload(State(st): State<AppState>, h: HeaderMap) -> Result<J
         return Err(bad("配置必须是 JSON 对象".to_string()));
     }
     if let Err(e) = crate::notify::parse(value.get("notify")) {
+        return Err(bad(format!("配置有问题：{e}")));
+    }
+    if let Err(e) = crate::config::check_timezone(&value) {
         return Err(bad(format!("配置有问题：{e}")));
     }
     let text = serde_json::to_string(&value).unwrap_or_else(|_| "{}".into());

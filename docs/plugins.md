@@ -51,8 +51,8 @@ plugins/
 ### host 从哪来
 
 面板把 host 实现写成一个文件放在**插件自己目录里**：`panel-host.mjs`（每次声明/运行前按面板版本
-校验，旧的就重写）。所以插件写相对路径 import，任何 ESM 运行时都能跑 —— node、bun、llrt 都一样，
-不需要任何 loader 或模块解析钩子。
+校验，旧的就重写）。所以插件写相对路径 import，任何 ESM 运行时都能跑 —— node、bun 都一样
+（内嵌 llrt 已于 2026-12-07 下线），不需要任何 loader 或模块解析钩子。
 
 ```js
 // 目录式插件：plugins/<name>/<name>.js → 同目录
@@ -134,8 +134,12 @@ printf "export const g = '多文件 OK';\n" > lib/g.js
 
 ## 信任模型：插件是可信代码（写给要装插件的人）
 
-**插件是可信代码**，跟面板自己一个待遇：同一个进程、同一个 `panel.db`、能跑任意 SQL
-（含 `ATTACH` 别的库）、能读 `process.env`、能调 `process.exit`。面板**不给插件加围栏** ——
+面板里有两种外部程序：**插件**是定制外部程序（host-api + WebUI + 任务注册），**脚本**是
+通用外部程序（文件 + cron + 输出）。两者都是面板起的子进程，区别在契约，不在运行时。
+
+**插件是可信代码**，跟面板自己一个待遇：跑在面板起的独立子进程里（node/bun），host-api
+给它完整的 db / 网络 / 文件能力，能读 `data/` 下的全部内容（含 `panel.db`、别的插件的凭据）、
+能读 `process.env`、能结束自己的进程。面板**不给插件加围栏** ——
 理由和 [gaps.md](gaps.md) 的 N1 一样：应用层沙箱对「有完整进程权限的可信代码」挡不住任何真实风险，
 只会挡住正常用法（先例：2026-11-18 试过把 `process.env` 改白名单，当场把 mgmusic 的
 `MGMUSIC_MCLOUD_STORE` 覆盖开关挡掉了；这类收紧已回退）。
@@ -407,7 +411,7 @@ HTTP 层：`web_tests.rs::upload_saves_a_plugin_and_a_script`、
 | **插件分组（系列）** | ✅ 按名字前缀推导，组头带「全部重载 / 全部启用」 | ✅ | 规则原样搬来：名字里第一个 `-` / `_` 之前那段（`mcloud-signin` → `mcloud`）。后端 `plugin_group()` 推导并放进 `/api/state`、`/api/plugins/files`，前端只负责摆；**不做「全部停用」**（破坏性动作不该走批量路径）。补 |
 | 未加载插件的可见性 | ❌（列表只看已加载） | ✅ | `/api/plugins/files` 列出目录里所有 `.js`，语法错的也能进去修 |
 | **插件 WebUI** | ✅ `register_route` + `/plugins/<name>/*` | ✅ | `plugins/<name>.webui/` 静态目录 + `POST /plugins/<name>/api/<handler>` 动态调用（复用 handler 机制，把返回值带出来）。面板里用 `#view-plugin` 的**同源 iframe** 嵌着打开；也可以在新标签里直开。契约见 [plugin-contract.md](plugin-contract.md) |
-| 脚本增删改查 + 手动/定时运行 | ✅ `/api/scripts`、`/api/scripts/jobs` | ✅ | 脚本 = **第三方程序**（`sh`/`node`/`bun`/`python3`/`php`/二进制…），每次运行**起一个子进程**收 stdout/stderr（不进 JS 引擎，见 `src/scripts.rs`）；排程在记录里（不在代码里）；日志/运行记录复用 `runs`/`logs`（plugin 列 = `@script`）；列表带「上次运行」 |
+| 脚本增删改查 + 手动/定时运行 | ✅ `/api/scripts`、`/api/scripts/jobs` | ✅ | 脚本 = **第三方程序**（`sh`/`node`/`bun`/`python3`/`php`/二进制…），每次运行**起一个子进程**收 stdout/stderr（没有 host-api，见 `src/scripts.rs`）；排程在记录里（不在代码里）；日志/运行记录复用 `runs`/`logs`（plugin 列 = `@script`）；列表带「上次运行」 |
 | 配置 UI 化（读 + 写 + 校验） | ✅（settings/save，需重启） | ✅ | 4 MiB 上限、必须是 JSON 对象、0600 原子写；**保存即生效**（热快照），旧面板要重启 |
 | 设置页 tabs 分页 | ✅ | ✅ | 常规 / 配置 / 安全 / 通知 / 数据（通知页是加的） |
 | 推送（通知） | ✅ push 通道 / outbox | ✅ | `host.notify()` + 任务失败/熔断自动通知 → 面板铃铛（未读数、点回那次运行）+ 外部渠道（13 种：webhook / smtp / 企业微信 / 钉钉 / 飞书 / Slack / Discord / Telegram / Bark / ntfy / Gotify / Server酱 / 自定义，见 [notify.md](user/notify.md)） |

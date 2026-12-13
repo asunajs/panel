@@ -77,6 +77,7 @@ const state = {
 	// 任务页是否显示「已删除」（墓碑）的行
 	showDeleted: false,
 	showManual: false,
+	taskSource: "all",
 	/** 抽屉当前打开的插件（源码页签保存要用）。 */
 	drawerPlugin: null,
 	/** 抽屉里放的是插件还是脚本：保存按钮要分流。 */
@@ -316,6 +317,10 @@ function banner(msg, isOk) {
 }
 function matches(text, q) {
 	return !q || String(text || "").toLowerCase().includes(q.toLowerCase());
+}
+/** 记账名给人看：`@script` 是脚本运行，不是插件。 */
+function pluginLabel(name) {
+	return name === "@script" ? "脚本" : name;
 }
 /** 通用排序：undefined/null 永远排在后面，数字按数值、其它按本地化字符串。 */
 function sortBy(rows, sort, getters) {
@@ -1898,17 +1903,115 @@ async function saveTaskSchedule(expr) {
 		btn.disabled = false;
 	}
 }
+/** 把一条脚本记录投影成任务行：任务页与插件任务同表展示。 */
+function scriptAsTask(s) {
+	const name = s.task || s.name;
+	return {
+		plugin: "@script",
+		name,
+		cron: s.cron || "",
+		cron_override: null,
+		cron_base: "",
+		suggest_budget_ms: 0,
+		budget_override: null,
+		pending_adopt: false,
+		summary: s.name !== name ? s.name : null,
+		blockers: [],
+		lead_ms: 0,
+		params: null,
+		manual: !s.cron,
+		budget_ms: s.budget_ms || 0,
+		enabled: !!s.enabled,
+		deleted: false,
+		next_at: s.next_at || 0,
+		tripped: false,
+		trips: 0,
+		in_flight: false,
+		run_started: null,
+		runs: 0,
+		runs_total: s.runs_total || 0,
+		last_run: s.last_run ?? null,
+		last_error: null,
+		script: s
+	};
+}
+function scriptPill(s) {
+	if (s.exists === false) return pill("pill-err", "文件缺失");
+	// 手动脚本的「计划」列已经写了「手动」，状态列只留上次结果，不重复同一个词。
+	if (!s.cron) return null;
+	return s.enabled ? pill("pill-ok", "定时中") : pill("pill-warn", "已暂停");
+}
+function renderScriptTaskRow(body, t) {
+	const s = t.script;
+	const tr = el("tr");
+	tr.append(td("插件", "dim", "脚本"));
+	const nameCell = td("任务", "strong", t.name);
+	if (t.summary) nameCell.append(el("div", "mini-sub mono", t.summary));
+	tr.append(nameCell);
+	tr.append(td("计划", "mono", t.cron ? cronLabel(t.cron) : "手动"));
+	tr.append(td("预算", "num", humanMs(t.budget_ms)));
+	const dead = !t.enabled || !t.cron;
+	tr.append(td("下次运行", "mono dim", t.manual ? "手动" : dead ? "—" : fmtDateTime(t.next_at)));
+	tr.append(td("跑过", "num", String(t.runs_total)));
+	const st = td("状态");
+	const head = scriptPill(s);
+	if (head) st.append(head);
+	if (s.last_run) {
+		st.append(el("div", "mini-sub" + (s.last_status === "error" ? " err-text" : ""), (s.last_status === "error" ? "上次失败 " : "上次成功 ") + relTime(s.last_run)));
+	} else if (!head) {
+		st.append(el("div", "mini-sub", "还没跑过"));
+	}
+	tr.append(st);
+	const cell = el("td", "right");
+	const wrap = el("div", "actions");
+	const mk = (label, fn, title) => {
+		const b = el("button", "btn btn-sm", label);
+		b.type = "button";
+		if (title) b.title = title;
+		b.addEventListener("click", (ev) => {
+			ev.stopPropagation();
+			fn();
+		});
+		wrap.append(b);
+		return b;
+	};
+	mk("运行", () => runScriptTask(s), "立刻跑一次");
+	mk("编辑", () => openScript(s.name), "打开脚本抽屉");
+	cell.append(wrap);
+	tr.append(cell);
+	tr.addEventListener("click", (ev) => {
+		if (ev.target instanceof Element && ev.target.closest("button")) return;
+		openScript(s.name);
+	});
+	body.append(tr);
+}
+async function runScriptTask(s) {
+	try {
+		const d = await api("/api/scripts/" + encodeURIComponent(s.name) + "/run", { method: "POST" });
+		notify("已触发 " + (s.task || s.name) + "（run #" + d.run_id + "）", "ok");
+		await refresh();
+	} catch (e) {
+		if (e instanceof Unauthorized) {
+			showGate(true, "令牌无效或已过期");
+			return;
+		}
+		notify(e instanceof Error ? e.message : "执行失败", "err");
+	}
+}
 function renderTasks() {
 	const body = $("tasks-body");
 	const q = state.q.tasks;
+	// 插件任务与脚本合成一张表：脚本行用 `script` 字段标记，渲染时分支。
+	const all = state.tasks.concat((state.scripts || []).map(scriptAsTask));
 	// 同上：数据没变的那几轮不该重建任务表（每轮 ~8 行 × 十几个节点）。
 	// pending 也要进变更键：插件忙的时候任务行本身没变，变的只是「排队」那一行。
 	// state.disabled 也在键里：插件停用/启用会改任务行的状态药丸与「下次运行」
 	if (sameAsLast("tasks", [
-		state.tasks,
+		all,
 		state.pending,
 		state.showDeleted,
 		state.showManual,
+		state.taskSource,
 		q,
 		state.fp.tasks,
 		state.sort.tasks,
@@ -1925,12 +2028,12 @@ function renderTasks() {
 	// 免得一排「手动 / 3 分 0 秒」把真正的计划任务淹掉；右上角可切换显示。
 	// 一次性调用造出来的临时任务不进主表：它们只活一次运行的时间，
 	// 混进来会让人以为插件注册了一堆怪名字的任务。排队的条目单独列在表尾。
-	const visible = state.tasks.filter((t) => (state.showDeleted || !t.deleted) && (state.showManual || !t.manual));
+	const visible = all.filter((t) => (state.showDeleted || !t.deleted) && (state.showManual || !t.manual) && (state.taskSource === "all" || (state.taskSource === "script" ? !!t.script : !t.script)));
 	const pending = state.pending || [];
-	const deletedCount = state.tasks.filter((t) => t.deleted).length;
-	const manualCount = state.tasks.filter((t) => !t.deleted && t.manual).length;
+	const deletedCount = all.filter((t) => t.deleted).length;
+	const manualCount = all.filter((t) => !t.deleted && t.manual).length;
 	const rows = sortBy(
-		visible.filter((t) => !state.fp.tasks || t.plugin === state.fp.tasks).filter((t) => matches(t.plugin, q) || matches(t.name, q) || matches(t.cron, q)),
+		visible.filter((t) => !state.fp.tasks || t.plugin === state.fp.tasks).filter((t) => matches(pluginLabel(t.plugin), q) || matches(t.plugin, q) || matches(t.name, q) || matches(t.cron, q) || matches(t.script?.name || "", q)),
 		state.sort.tasks,
 		// runs 用历史累计排（列里显示的就是它），status 的优先级照旧
 		// next_at：手动/停用的任务**没有下次运行**（列里显示 手动/—），排序时置空
@@ -1954,8 +2057,8 @@ function renderTasks() {
 		manualToggle.textContent = state.showManual ? "隐藏手动任务" + (manualCount ? "（" + manualCount + "）" : "") : "显示手动任务" + (manualCount ? "（" + manualCount + "）" : "");
 	}
 	clear(body);
-	if (!state.tasks.length && !pending.length) {
-		body.append(rowMessage("还没有注册任何定时任务", 8, "插件里调 host.register_cron 就会出现在这里"));
+	if (!all.length && !pending.length) {
+		body.append(rowMessage("还没有定时任务或脚本", 8, "插件里调 host.register_cron，或在「脚本」页放一个脚本，就会出现在这里"));
 		return;
 	}
 	if (!rows.length && !pending.length) {
@@ -1967,6 +2070,11 @@ function renderTasks() {
 		return;
 	}
 	for (const t of rows) {
+		// 脚本行：插件任务那套建议/熔断/加载状态都不适用，走单独一列渲染。
+		if (t.script) {
+			renderScriptTaskRow(body, t);
+			continue;
+		}
 		const tr = el("tr");
 		const pluginCell = td("插件", "dim", t.plugin);
 		// 「插件还没装进内存」是插件级状态，不是任务结论：
@@ -2127,7 +2235,7 @@ function renderRuns() {
 		state.onlyFailed,
 		state.sort.runs
 	])) return;
-	let rows = state.runs.filter((r) => !state.fp.runs || r.plugin === state.fp.runs).filter((r) => matches(r.plugin, q) || matches(r.task, q) || matches(r.error, q) || matches(r.status, q));
+	let rows = state.runs.filter((r) => !state.fp.runs || r.plugin === state.fp.runs).filter((r) => matches(r.plugin, q) || matches(pluginLabel(r.plugin), q) || matches(r.task, q) || matches(r.error, q) || matches(r.status, q));
 	// 「只看失败」不该把「被重载打断」算成失败（那是人的操作，不是插件的毛病）
 	if (state.onlyFailed) rows = rows.filter((r) => r.status !== "ok" && r.status !== "cancelled");
 	const total = typeof state.runsTotal === "number" ? state.runsTotal : state.runs.length;
@@ -2147,7 +2255,7 @@ function renderRuns() {
 		const tr = el("tr", "clickable");
 		tr.append(td("#", "num dim", String(r.id)));
 		const plugCell = td("插件", "dim");
-		plugCell.append(el("span", "", r.plugin));
+		plugCell.append(el("span", "", pluginLabel(r.plugin)));
 		// 运行时：同一条任务换个运行时跑出来差别很大，事后查问题第一眼要看这个。
 		if (r.runtime) plugCell.append(el("div", "mini-sub mono", r.runtime));
 		tr.append(plugCell);
@@ -2197,7 +2305,7 @@ function renderDashRuns() {
 		const row = el("div", "mini-row");
 		const main = el("div", "mini-main");
 		const title = el("div", "mini-title");
-		title.append(el("span", "", r.plugin + " / " + r.task), runPill(r.status));
+		title.append(el("span", "", pluginLabel(r.plugin) + " / " + r.task), runPill(r.status));
 		main.append(title);
 		if (r.error) main.append(el("div", "mini-sub err-text", r.error));
 		const right = el("div", "mini-right");
@@ -2222,7 +2330,7 @@ function renderDashLogs() {
 		const main = el("div", "mini-main");
 		const title = el("div", "mini-title");
 		title.append(el("span", "level level-" + (l.level || "info"), l.level || "info"));
-		title.append(el("span", "dim", l.plugin ?? ""));
+		title.append(el("span", "dim", pluginLabel(l.plugin ?? "")));
 		main.append(title, el("div", "mini-sub", l.message));
 		row.append(main, el("div", "mini-right", relTime(l.ts)));
 		list.append(row);
@@ -2238,7 +2346,7 @@ function logLine(l) {
 	row.dataset.ts = String(l.ts);
 	row.append(el("span", "log-time", fmtLogTime(l.ts)));
 	row.append(el("span", "level level-" + (l.level || "info"), l.level || "info"));
-	row.append(el("span", "log-plugin", l.plugin || ""));
+	row.append(el("span", "log-plugin", pluginLabel(l.plugin || "")));
 	const msg = el("span", "log-msg");
 	msg.append(markText(l.message || "", state.logQuery));
 	if (l.run_id) msg.dataset.tip = "run #" + l.run_id;
@@ -2250,7 +2358,7 @@ function logMatches(l) {
 	// 「全部」= 常规视图，**不含 debug**：debug 是给排查用的（空闲卸载、建议变更这类
 	// 副产品都降到了 debug），默认铺在日志页等于没降级。要看就点 debug。
 	if (!state.logLevel && l.level === "debug") return false;
-	return matches(l.message, state.logQuery) || matches(l.plugin, state.logQuery);
+	return matches(l.message, state.logQuery) || matches(l.plugin, state.logQuery) || matches(pluginLabel(l.plugin || ""), state.logQuery);
 }
 function renderLogs() {
 	const box = $("logs-view");
@@ -3196,7 +3304,7 @@ async function showRun(id) {
 		const r = data.run;
 		clear(body);
 		body.append(kvList([
-			["插件", r.plugin],
+			["来源", pluginLabel(r.plugin)],
 			["运行时", r.runtime || "—"],
 			["任务", r.task],
 			["开始", fmtDateTime(r.started_at)],
@@ -4314,6 +4422,13 @@ const CFG_GROUPS = [
 		title: "运行",
 		note: "",
 		fields: [
+			{
+				path: "run.tz",
+				label: "调度时区",
+				kind: "text",
+				placeholder: "Asia/Shanghai",
+				help: "cron 按这个时区解释，默认北京时间（Asia/Shanghai）。填 IANA 名称，如 UTC / America/New_York；留空 = 默认。改了要重启面板生效 —— 插件与脚本子进程也按它算本地时间。"
+			},
 			{
 				path: "run.budget_ms",
 				label: "单次运行预算",
@@ -8164,6 +8279,8 @@ async function refresh() {
 		state.failed = data.failed || [];
 		await loadPluginFiles();
 		state.tasks = data.tasks || [];
+		// 脚本：任务页与脚本页共用这一份（任务页合并展示、脚本页另有 /api/scripts 的目录信息）
+		state.scripts = data.scripts || [];
 		// 排队等执行位的运行：任务表末尾的「排队 第 N 位」靠它
 		state.pending = data.pending || [];
 		state.stats = data.stats || null;
@@ -8641,6 +8758,16 @@ function bind() {
 		state.showManual = !state.showManual;
 		renderTasks();
 	});
+	// 任务页来源筛选：插件任务与脚本同表，默认全看。
+	for (const b of document.querySelectorAll("[data-task-src]")) {
+		b.addEventListener("click", () => {
+			state.taskSource = b.dataset.taskSrc || "all";
+			for (const x of document.querySelectorAll("[data-task-src]")) {
+				x.setAttribute("aria-pressed", x === b ? "true" : "false");
+			}
+			renderTasks();
+		});
+	}
 	$("theme-toggle").addEventListener("click", () => {
 		applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
 	});

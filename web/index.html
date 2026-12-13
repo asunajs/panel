@@ -191,6 +191,11 @@
                 <h2>任务</h2><span class="chip" id="tasks-count">0</span>
                 <button class="btn btn-sm" id="tasks-show-deleted" type="button" aria-pressed="false">显示已删除</button>
                 <button class="btn btn-sm" id="tasks-show-manual" type="button" aria-pressed="false">显示手动任务</button>
+                <div class="seg" role="group" aria-label="任务来源">
+                  <button class="seg-item" type="button" data-task-src="all" aria-pressed="true">全部</button>
+                  <button class="seg-item" type="button" data-task-src="plugin" aria-pressed="false">插件</button>
+                  <button class="seg-item" type="button" data-task-src="script" aria-pressed="false">脚本</button>
+                </div>
                 <div class="dropdown" id="tasks-plugin-filter" data-open="false"></div>
                 <label class="search"><span class="sr-only">搜索任务</span>
                   <span class="search-box">
