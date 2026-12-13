@@ -29,9 +29,11 @@ async function notifyTestChannel(c: any) {
     return;
   }
   try {
-    const d = await api('/api/notify/channels/' + encodeURIComponent(c.id) + '/test', {
+    // 后端只有 POST /api/notify/test（body.channel 指定单个渠道）；
+    // 渠道级没有独立路由，以前调 /channels/{id}/test 会被面板自己回 404。
+    const d = await api('/api/notify/test', {
       method: 'POST',
-      body: {},
+      body: { channel: c.id },
     });
     const one = (d.results && d.results[0]) || {};
     notify(one.ok ? '试发成功' : '试发失败：' + (one.error || '未知原因'), one.ok ? 'ok' : 'err');

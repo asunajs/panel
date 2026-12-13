@@ -2891,6 +2891,12 @@ function renderChannelEditor(box: HTMLElement, c: any) {
         pv.textContent = m + ' ' + (url || '（还没填地址）') + ' · ' + (vals.content_type ? vals.content_type.value : c.content_type || 'json');
       } else if (kind === 'serverchan') {
         pv.textContent = 'GET https://sctapi.ftqq.com/***.send?title=…&desp=…';
+      } else if (kind === 'telegram') {
+        const base = (url || 'https://api.telegram.org').replace(/\/+$/, '');
+        pv.textContent = 'POST ' + base + '/bot***/sendMessage';
+      } else if (kind === 'gotify') {
+        const base = (url || '（还没填地址）').replace(/\/+$/, '');
+        pv.textContent = 'POST ' + base + '/message?token=***';
       } else {
         pv.textContent = 'POST ' + (url || '（还没填地址）');
       }
