@@ -1928,9 +1928,13 @@ function renderTasks() {
 		visible.filter((t) => !state.fp.tasks || t.plugin === state.fp.tasks).filter((t) => matches(t.plugin, q) || matches(t.name, q) || matches(t.cron, q)),
 		state.sort.tasks,
 		// runs 用历史累计排（列里显示的就是它），status 的优先级照旧
+		// next_at：手动/停用的任务**没有下次运行**（列里显示 手动/—），排序时置空
+		// 让它们恒排最后 —— 手动任务的 next_at 是调度器的远期占位（FALLBACK_DAYS），
+		// 不置空的话按「下次运行」排序它们永远顶在最前（2026-12-13 用户截图）
 		{
 			status: (t) => t.deleted ? 3 : t.tripped ? 2 : !t.enabled ? 1 : 0,
-			runs: (t) => runTotal(t)
+			runs: (t) => runTotal(t),
+			next_at: (t) => t.manual || !t.enabled || (state.disabled || []).includes(t.plugin) ? null : t.next_at
 		}
 	);
 	$("tasks-count").textContent = pending.length ? visible.length + " · " + pending.length + " 排队" : String(visible.length);
