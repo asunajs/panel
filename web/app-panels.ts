@@ -199,16 +199,32 @@ function appendLog(l: LogRow): void {
 }
 
 async function backfillLogs() {
-  if (state.logs.length) return;
+  if (state.logBackfilled) return;
+  state.logBackfilled = true;
   try {
     const data = await api('/api/logs?limit=200');
     const rows = (data.logs || []).slice().reverse();
     if (!rows.length) return;
-    state.logs = rows;
-    const maxId = rows.reduce((m: number, r: LogRow) => (r.id && r.id > m ? r.id : m), 0);
-    if (maxId) state.logLastId = maxId;
+    const live = state.logs;
+    const seenIds = new Set(live.filter((r) => r.id != null).map((r) => r.id));
+    const history: LogRow[] = [];
+    for (const r of rows) {
+      if (r.id != null) {
+        if (seenIds.has(r.id)) continue;
+        const twin = live.find((x) => x.id == null && x.ts === r.ts && x.plugin === r.plugin &&
+          String(x.run_id) === String(r.run_id) && x.level === r.level && x.message === r.message);
+        if (twin) { twin.id = r.id; seenIds.add(r.id); continue; }
+      }
+      history.push(r);
+    }
+    state.logs = history.concat(live).sort((a, b) => a.ts - b.ts);
+    if (state.logs.length > LOG_RING) state.logs.splice(0, state.logs.length - LOG_RING);
+    const maxId = state.logs.reduce((m: number, r: LogRow) => (r.id && r.id > m ? r.id : m), 0);
+    if (maxId > (state.logLastId || 0)) state.logLastId = maxId;
     if (state.view === 'logs') renderLogs();
-  } catch (_) { /* 回填失败不影响实时流 */ }
+  } catch (_) { /* 回填失败不影响实时流；下次进日志页再试 */
+    state.logBackfilled = false;
+  }
 }
 
 let streamAbort: AbortController | null = null;

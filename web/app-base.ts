@@ -242,6 +242,8 @@ interface PanelState {
   dashRuns: RunRow[];
   dashLogs: LogRow[];
   logs: LogRow[];
+  /** 是否已经拉过一次历史回填（不能用 logs.length 代替：实时流可能先塞进 1 条） */
+  logBackfilled: boolean;
   logLastId: number | null;
   logsPaused: boolean;
   logLevel: string;
@@ -343,6 +345,7 @@ const state: PanelState = {
   dashRuns: [],
   dashLogs: [],
   logs: [],
+  logBackfilled: false,
   /** 最后一条**带 id** 的日志（补发/回填来的才有）。断线重连带它去补空档。 */
   logLastId: null,
   logsPaused: false,

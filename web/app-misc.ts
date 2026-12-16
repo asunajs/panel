@@ -2472,7 +2472,7 @@ function bind() {
     (ev.target as HTMLElement).textContent = state.logsPaused ? '继续' : '暂停';
     if (!state.logsPaused) renderLogs();
   });
-  $('log-clear').addEventListener('click', () => { state.logs = []; state.logRows = []; state.logMode = false; renderLogs(); });
+  $('log-clear').addEventListener('click', () => { state.logs = []; state.logBackfilled = false; state.logRows = []; state.logMode = false; renderLogs(); });
 
   // 设置页签
   for (const b of document.querySelectorAll<HTMLElement>('[data-tab]')) {

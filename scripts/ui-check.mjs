@@ -540,6 +540,15 @@ async function main() {
   const to = JSON.parse(tsOrder || '{}');
   check('日志每行都带 ts（归位用）', to.n > 0 && to.missing === 0, tsOrder);
   check('日志屏上时间不倒流', to.back === 0, tsOrder);
+  const liveBackfill = JSON.parse(await js(
+    "(async()=>{const prev=state.logs;state.logs=[{ts:Date.now(),plugin:'live',run_id:null,level:'info',message:'实时先到的一条'}];" +
+    "state.logBackfilled=false;await backfillLogs();" +
+    "const out={n:state.logs.length,dom:document.querySelectorAll('#logs-view .log-line').length," +
+    "hasLive:[...document.querySelectorAll('#logs-view .log-msg')].some(e=>e.textContent.includes('实时先到的一条'))};" +
+    "state.logs=prev;state.logBackfilled=true;renderLogs();return JSON.stringify(out);})()"
+  ));
+  check('实时日志先到也不会跳过历史回填（全部来源不是只剩 1 条）',
+    liveBackfill.n > 1 && liveBackfill.dom > 1 && liveBackfill.hasLive, JSON.stringify(liveBackfill));
   // 设置：5 个页签 + 通知页能出渠道表
   await js("location.hash = '#settings'");
   await sleep(1000);
