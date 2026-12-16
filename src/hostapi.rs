@@ -52,9 +52,9 @@ pub struct HostHandle {
     /// 数据目录：插件自己的配置在 `<data_dir>/plugin-data/<name>/config.json`。
     /// 现在是不是「插件顶层正在求值」（加载期）。见 emit 里的 info 降级规则。
     pub loading: Arc<std::sync::atomic::AtomicBool>,
-    /// 这次加载已经放行过一条 info 了吗（只放第一条「开始加载」）。
+    /// 这次加载已经放行过一条 info 了吗（只放第一条「开始加载」，且降成 debug）。
     ///
-    /// 为什么留一条：加载期整段静默的话，界面上「派发 → 插件第一行业务日志」
+    /// 为什么留一条：加载期整段静默的话，调试档里「派发 → 插件第一行业务日志」
     /// 之间是一个纯空白（2026-12-07 mcloud-daily 有 3 分 9 秒），看起来像卡死。
     /// 留一条就足以把「进程起来了、正在加载」和「根本没起来」区分开。
     pub loading_logged: Arc<std::sync::atomic::AtomicBool>,
@@ -335,13 +335,14 @@ fn emit(ctx: &Ctx<'_>, level: Level, msg: String) -> Result<()> {
     // 加载期播报每轮刷一条（2026-12-05/12-06 用户两次截图）。
     // 降到 debug 不够 —— 日志页切到「全部」照样满屏。这类播报在运行期没有信息量：
     // 「插件 X 已声明（N 条注册，运行时 Y）」由面板在声明时记一条就够了。
-    // 加载期只保留 warn/error —— 那才是「这次加载出事了」。
+    // 加载期常规视图只保留 warn/error —— 那才是「这次加载出事了」；
+    // info 里只放行第一条并降到 debug，当「开始加载」的锚点。
+    let mut level = level;
     if h.loading.load(std::sync::atomic::Ordering::SeqCst) && level == Level::Info {
-        // 加载期只放行**第一条** info：它就是「开始加载」那个锚点。
-        // 其余照旧丢掉（顶层播报每轮都会重跑，全留会刷屏）。
         if h.loading_logged.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return Ok(());
         }
+        level = Level::Debug;
     }
     h.log.emit(&h.plugin, h.inv.run_id(), level, msg);
     Ok(())

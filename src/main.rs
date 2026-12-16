@@ -522,7 +522,7 @@ async fn load_all(
             log.emit(
                 "panel",
                 None,
-                Level::Info,
+                Level::Debug,
                 format!("插件 {name} 已禁用，跳过（界面上可以启用）"),
             );
             continue;
@@ -573,7 +573,7 @@ async fn load_all(
                         log.emit(
                             "panel",
                             None,
-                            Level::Info,
+                            Level::Debug,
                             format!("插件 {name} 已声明（{n} 条注册，运行时 {runtime}）"),
                         );
                         // 声明期插件写的 set_job_*（摘要 / 条件 / 暂停 / 计划）：

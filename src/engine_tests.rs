@@ -152,6 +152,41 @@ async fn node_crypto_implements_plugin_algorithms() {
     p.dispatch("h", &json!({}), 5_000).await.unwrap();
 }
 
+/// 加载期顶层 host.info 是启动播报，不该占常规日志：首条降成 debug，其余丢弃。
+#[tokio::test]
+async fn loading_phase_info_is_debug_and_only_first_kept() {
+    global_inits();
+    let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+    let log = LogHub::new(db.clone());
+    let mut lines = log.subscribe();
+    let (reg, _reg_rx) = mpsc::unbounded_channel();
+    let handle = HostHandle {
+        plugin: "t".into(),
+        inv: Arc::new(Invocation::default()),
+        log,
+        db,
+        reg,
+        config: crate::config_store::ConfigStore::new(&serde_json::json!({})),
+        sched: None,
+        jobs: None,
+        loading: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        loading_logged: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        data_dir: std::path::PathBuf::from("data"),
+        plugin_root: None,
+    };
+    let _p = Plugin::load(
+        "import host from 'panel:host';\nawait host.info('加载一号');\nawait host.info('加载二号');",
+        handle,
+    )
+    .await
+    .expect("插件应当加载成功");
+    let mut got = Vec::new();
+    while let Ok(l) = lines.try_recv() {
+        got.push((l.level, l.message));
+    }
+    assert_eq!(got, vec![("debug", "加载一号".to_string())]);
+}
+
 #[tokio::test]
 async fn load_errors_carry_the_real_message() {
     let (p, _rx) = load("throw new Error('加载期炸了');").await;
