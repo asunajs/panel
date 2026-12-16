@@ -752,7 +752,7 @@ async fn op_set_job_paused(ctx: Ctx<'_>, name: String, paused: bool) -> Result<(
     let (p, t) = job_target(&h, &name).map_err(|e| err(&ctx, e))?;
     // 子进程里没有调度器：交给面板（声明期攒着 / 运行期 POST）。
     let Some(sched) = h.sched.clone() else {
-        return job_fallback(&ctx, &h, "paused", &t, serde_json::json!(paused));
+        return job_fallback(&ctx, &h, "paused", &format!("{p}/{t}"), serde_json::json!(paused));
     };
     sched
         .set_job_state(&p, &t, crate::scheduler::JobOp::Paused(paused))
@@ -765,7 +765,7 @@ async fn op_set_job_summary(ctx: Ctx<'_>, name: String, text: String) -> Result<
     let (p, t) = job_target(&h, &name).map_err(|e| err(&ctx, e))?;
     // 子进程里没有调度器：交给面板（声明期攒着 / 运行期 POST）。
     let Some(sched) = h.sched.clone() else {
-        return job_fallback(&ctx, &h, "summary", &t, serde_json::json!(text.trim()));
+        return job_fallback(&ctx, &h, "summary", &format!("{p}/{t}"), serde_json::json!(text.trim()));
     };
     let s = if text.trim().is_empty() {
         None
@@ -801,7 +801,7 @@ async fn op_set_job_blockers(ctx: Ctx<'_>, name: String, blockers: String) -> Re
     };
     // 子进程里没有调度器：交给面板（声明期攒着 / 运行期 POST）。
     let Some(sched) = h.sched.clone() else {
-        return job_fallback(&ctx, &h, "blockers", &t, serde_json::json!(list));
+        return job_fallback(&ctx, &h, "blockers", &format!("{p}/{t}"), serde_json::json!(list));
     };
     sched
         .set_job_state(&p, &t, crate::scheduler::JobOp::BlockersAwait(list))
@@ -843,7 +843,7 @@ async fn op_set_job_schedule(ctx: Ctx<'_>, name: String, opts: String) -> Result
     let lead = o.get("lead_ms").and_then(Json::as_u64);
     // 子进程里没有调度器：交给面板（声明期攒着 / 运行期 POST）。
     let Some(sched) = h.sched.clone() else {
-        return job_fallback(&ctx, &h, "schedule", &t, serde_json::json!({ "expr": expr, "lead_ms": lead }));
+        return job_fallback(&ctx, &h, "schedule", &format!("{p}/{t}"), serde_json::json!({ "expr": expr, "lead_ms": lead }));
     };
     sched
         .set_job_state(

@@ -185,6 +185,17 @@ pub fn read_pointer(dir: &Path) -> Option<Value> {
     serde_json::from_str::<Value>(&text).ok()
 }
 
+/// 版本号会直接拼成目录名，必须是单个安全路径段（不能带分隔符 / `..`）。
+fn valid_version(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 64
+        && v != "."
+        && v != ".."
+        && !v.contains("..")
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && v.chars().any(|c| c.is_ascii_alphanumeric())
+}
+
 /// 从某个版本目录读出整包（校验 manifest / 白名单 / 必需文件 / sha256）。
 fn load_pack(dir: &Path) -> Result<UiPack, String> {
     let mtext = std::fs::read_to_string(dir.join(MANIFEST))
@@ -192,8 +203,11 @@ fn load_pack(dir: &Path) -> Result<UiPack, String> {
     let m: Value = serde_json::from_str(&mtext).map_err(|e| format!("{MANIFEST} 不是 JSON: {e}"))?;
     let version = m.get("version").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let panel = m.get("panel").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    if version.is_empty() || panel.is_empty() {
-        return Err(format!("{MANIFEST} 缺 version 或 panel"));
+    if !valid_version(&version) {
+        return Err(format!("{MANIFEST} 的 version 不合法: {version:?}"));
+    }
+    if panel.is_empty() {
+        return Err(format!("{MANIFEST} 缺 panel"));
     }
     let built_at = m
         .get("built_at")
@@ -353,7 +367,7 @@ pub fn install_zip(root: &Path, data: &[u8]) -> Result<Installed, String> {
 
 /// 激活某个已装版本：写 `current.json`，返回可用的包（用于热替换）。
 pub fn activate(root: &Path, version: &str) -> Result<Arc<UiPack>, String> {
-    if version.is_empty() || version.contains('/') || version.contains("..") {
+    if !valid_version(version) {
         return Err("版本号不合法".to_string());
     }
     let pack = load_pack(&root.join(version))?;

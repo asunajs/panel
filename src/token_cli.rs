@@ -77,7 +77,7 @@ fn reset(args: &[String]) -> Result<(), String> {
     // 旧凭据先备份：改错了还能捞回来（文件名带时间戳，不覆盖更早的备份）
     let live = dir.join(crate::auth::FILE);
     if live.exists() {
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let stamp = crate::tz::Local::now().format("%Y%m%d-%H%M%S");
         let bak = dir.join(format!("{}.bak-{stamp}", crate::auth::FILE));
         std::fs::copy(&live, &bak)
             .map_err(|e| format!("备份 {} 失败: {e}", live.display()))?;

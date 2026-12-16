@@ -241,7 +241,7 @@ fn is_bin(rt: &str) -> bool {
 /// 下一次触发时刻。和 scheduler.rs 一样走 next_base + apply_jitter 两步：
 /// 理论线和实际线分开算，抖动才不会累积。
 fn next_fire(sched: &crate::cron::Schedule) -> Option<i64> {
-    let base = sched.next_base(chrono::Local::now())?;
+    let base = sched.next_base(crate::tz::Local::now())?;
     let (next, _) = crate::cron::apply_jitter(sched, base, None);
     Some(next.timestamp_millis())
 }
@@ -876,6 +876,117 @@ impl Scripts {
         Ok(json!({ "name": name, "title": title, "task": display(name, &title) }))
     }
 
+    /// 只改元数据（任务名 / 计划 / 预算 / 启停），**不碰源码文件**。
+    ///
+    /// 和 `save()` 的区别：`save` 要源码、会重写文件（二进制脚本改不了计划）；
+    /// 任务页的「计划」页签只需要改排程，走这里。二进制脚本也能用。
+    pub async fn set_meta(
+        &self,
+        name: &str,
+        title: Option<String>,
+        cron: Option<Option<String>>,
+        budget_ms: Option<u64>,
+        enabled: Option<bool>,
+    ) -> Result<Value, String> {
+        safe_name(name)?;
+        let p = path_of(&self.dir, name)?;
+        if !p.exists() {
+            return Err(format!("脚本 {name} 的文件不存在（{}）", p.display()));
+        }
+        let title = match title {
+            Some(t) => Some(sanitize_title(&t)?),
+            None => None,
+        };
+        let name_s = name.to_string();
+        type MetaRow = (String, String, String, Option<String>, u64, bool, Option<i64>);
+        let out = self
+            .db
+            .call(move |c| -> Result<MetaRow, String> {
+                let cur = c
+                    .query_row(
+                        "SELECT title,cron,budget_ms,enabled,runtime,next_at FROM scripts WHERE name=?1",
+                        rusqlite::params![name_s],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, Option<String>>(1)?,
+                                r.get::<_, i64>(2)?,
+                                r.get::<_, i64>(3)?,
+                                r.get::<_, String>(4)?,
+                                r.get::<_, Option<i64>>(5)?,
+                            ))
+                        },
+                    )
+                    .ok();
+                let (cur_title, cur_cron, cur_budget, cur_enabled, runtime, cur_next) = match cur {
+                    Some((t, c, b, e, rt, n)) => (t, c, b, e, rt, n),
+                    None => (
+                        String::new(),
+                        None,
+                        default_budget_ms() as i64,
+                        1,
+                        infer_runtime(&name_s),
+                        None,
+                    ),
+                };
+                let title = title.unwrap_or(cur_title);
+                let cron = match cron {
+                    Some(c) => c.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                    None => cur_cron.clone(),
+                };
+                if let Some(expr) = &cron {
+                    crate::cron::Schedule::parse(expr)
+                        .map_err(|e| format!("调度表达式无效: {e}"))?;
+                }
+                let budget = budget_ms
+                    .map(|b| b.clamp(1_000, MAX_BUDGET_MS))
+                    .unwrap_or(cur_budget.max(1_000) as u64);
+                let enabled = enabled.unwrap_or(cur_enabled != 0);
+                // 只有计划本身变了才重算 next_at；改标题/预算/开关不该把用户排好的下一拍冲掉。
+                let schedule_changed = cron != cur_cron || enabled != (cur_enabled != 0);
+                let next_at = if schedule_changed {
+                    match &cron {
+                        Some(expr) if enabled => {
+                            let sched = crate::cron::Schedule::parse(expr)
+                                .map_err(|e| format!("调度表达式无效: {e}"))?;
+                            next_fire(&sched)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    cur_next
+                };
+                let updated = now_ms();
+                c.execute(
+                    "INSERT INTO scripts(name,cron,budget_ms,enabled,next_at,updated_at,runtime,title)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+                     ON CONFLICT(name) DO UPDATE SET
+                       cron=excluded.cron, budget_ms=excluded.budget_ms,
+                       enabled=excluded.enabled, next_at=excluded.next_at,
+                       updated_at=excluded.updated_at, runtime=excluded.runtime,
+                       title=excluded.title",
+                    rusqlite::params![
+                        name_s,
+                        cron,
+                        budget as i64,
+                        enabled as i64,
+                        next_at,
+                        updated,
+                        runtime,
+                        title
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok((name_s, runtime, title, cron, budget, enabled, next_at))
+            })
+            .await?;
+        let (name, runtime, title, cron, budget_ms, enabled, next_at) = out;
+        Ok(json!({
+            "name": name, "runtime": runtime, "title": title, "task": display(&name, &title), "cron": cron,
+            "budget_ms": budget_ms, "enabled": enabled, "next_at": next_at,
+        }))
+    }
+
     /// 记录 upsert：已存在的行保留 cron/budget/enabled（重传不该把人排好的程抹掉），
     /// 只补缺失的记录。
     async fn insert_record(
@@ -1163,22 +1274,17 @@ impl Scripts {
         };
 
 
-/// 到点杀进程：**Windows 上必须连子孙一起杀**。
+/// 到点杀进程：连子孙一起杀。
 ///
-/// Unix 那条路在 spawn 时开了 `process_group(0)`，但注意 `Child::kill()` 只杀直接子进程
-/// （进程组要 killpg 才会被一起带走，这里没做 —— 见下面的已知缺口）。
-/// Windows 连进程组都没有：`Child::kill()` 只 TerminateProcess 直接子进程，
-/// 脚本再起的孙子会活下来并**继续占着 stdout/stderr 管道** —— 收尾等 EOF 就永远等不到。
-///
-/// 这不是理论问题：Windows CI 第一次跑，`a_spinning_script_is_killed_at_the_budget`
-/// 挂了 25 分钟没退出。`taskkill /T /F` 是 Windows 上杀整棵树的既有工具。
-///
-/// 已知缺口：Unix 上孙子进程仍可能残留（要 killpg）。要修就得给 libc 做直接依赖，
-/// 单独一件事，记在 docs/user/scripts.md 的护栏里，别在这里悄悄改语义。
+/// Unix：spawn 时开了 `process_group(0)`，这里 killpg 整组（只 `Child::kill()` 会留下孙子）。
+/// Windows：`Child::kill()` 只 TerminateProcess 直接子进程，脚本再起的孙子会活下来并
+/// **继续占着 stdout/stderr 管道** —— 收尾等 EOF 就永远等不到；用 `taskkill /T /F` 杀整棵树。
 async fn kill_tree(child: &mut tokio::process::Child) {
-    #[cfg(windows)]
-    {
-        if let Some(pid) = child.id() {
+    if let Some(pid) = child.id() {
+        #[cfg(unix)]
+        crate::scheduler::kill_process_group(pid);
+        #[cfg(windows)]
+        {
             let _ = tokio::process::Command::new("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .stdout(std::process::Stdio::null())
@@ -1263,7 +1369,7 @@ async fn kill_tree(child: &mut tokio::process::Child) {
         // 输出一并进日志收尾：运行记录页一眼能看到结果，不用再去日志页翻。
         if !output.trim().is_empty() {
             let tail = if output.len() > MAX_LINE_BYTES {
-                format!("{}\n…（截断）", &output[output.len() - MAX_LINE_BYTES..])
+                format!("{}\n…（截断）", crate::scheduler::tail_str(&output, MAX_LINE_BYTES))
             } else {
                 output
             };

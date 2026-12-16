@@ -313,12 +313,13 @@ pub async fn declare(args: &[String]) -> Result<i32, String> {
                 budget_ms,
                 params,
                 lead_ms,
+                catch_up,
                 ..
             } => crons.push(serde_json::json!({
                 "name": name,
                 "cron": cron,
                 "budget_ms": budget_ms,
-                "opts": { "params": params, "lead_ms": lead_ms },
+                "opts": { "params": params, "lead_ms": lead_ms, "catchUp": catch_up },
             })),
             crate::hostapi::Registration::Handler {
                 name,

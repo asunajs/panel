@@ -6,7 +6,7 @@
 - `web/schedule.ts` —— 纯函数（`normalize` / `toSentence` / `nextRuns` / `validate` / `exportCron` / `fromCron`）
 - `web/app.js` 里的 `renderScheduleForm` —— 表单，值**直接等于** JSON，没有额外转换层
 - `src/plan.rs` —— 同一套语义的 Rust 实现（调度器真正执行的那条路）
-- `scripts/schedule-check.mjs` —— 21 条门禁，覆盖规格里点名的五组用例
+- `scripts/schedule-check.mjs` —— 27 条门禁，覆盖规格里点名的五组用例
 
 ## 1. 五条不可违背的口径
 
@@ -165,7 +165,7 @@
 改任何一条语义都要同时改 `web/schedule.ts` 和 `src/plan.rs`，并跑两边的门禁：
 
 ```bash
-node scripts/schedule-check.mjs   # 前端 21 条
+node scripts/schedule-check.mjs   # 前端 27 条
 cargo test --offline plan::       # 后端 14 条（含 5 条 parity）
 ```
 
@@ -185,7 +185,7 @@ cargo test --offline plan::       # 后端 14 条（含 5 条 parity）
 ## 9. 自测
 
 ```bash
-node scripts/schedule-check.mjs      # 21 条：短句模板、五组点名用例、校验、时区、导出
+node scripts/schedule-check.mjs      # 27 条：短句模板、五组点名用例、校验、时区、导出
 cargo test --offline plan::          # 14 条：7 种类型的下一次计算 + 5 条与前端对齐
 cargo test --offline plan_bridge     # 5 条：`json:` 前缀、expr 直通、报错可读、once 过期
 ```

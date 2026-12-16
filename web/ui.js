@@ -206,7 +206,10 @@
 				if (o.value === this._value) row.classList.add("is-on");
 				if (o.disabled) row.classList.add("is-disabled");
 				if (i === this._active) row.classList.add("is-active");
-				row.innerHTML = "<span>" + o.label + "</span>" + TICK;
+				const sv = document.createElement("span");
+				sv.textContent = o.label;
+				row.append(sv);
+				row.insertAdjacentHTML("beforeend", TICK);
 				row.addEventListener("click", () => {
 					if (o.disabled) return;
 					this._pick(o.value);

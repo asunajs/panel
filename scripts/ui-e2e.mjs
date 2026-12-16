@@ -121,13 +121,25 @@ const statusCell = (plugin, task) => ev(
   " && c[1].textContent.includes(" + JSON.stringify(task) + "); });" +
   " return tr ? tr.querySelectorAll('td')[6].textContent : 'no-row'; })()");
 const state = async () => JSON.parse(await ev("fetch('/api/state').then(r => r.text())"));
+const openTaskMenu = (plugin, task) => ev(
+  "(() => { const all = [...document.querySelectorAll('#tasks-body tr')];" +
+  " const tr = all.find(x => { const c = x.querySelectorAll('td'); return c.length > 1 && c[0].textContent.trim() === " + JSON.stringify(plugin) +
+  " && c[1].textContent.includes(" + JSON.stringify(task) + "); });" +
+  " if (!tr) return 'no-row'; const b = [...tr.querySelectorAll('button')].find(x => x.textContent.trim() === '⋯');" +
+  " if (!b) return 'no-button'; b.click(); return 'clicked'; })()");
+const clickModalButton = (pane, label) => ev(
+  "(() => { const box = document.getElementById('task-action-" + pane + "');" +
+  " const b = [...box.querySelectorAll('button')].find(x => x.textContent.trim() === " + JSON.stringify(label) + ");" +
+  " if (!b) return 'no-button'; b.click(); return 'clicked'; })()");
 
 const i = await rowIdx('ui-e2e', 'tick');
 check('找到 ui-e2e/tick 那一行', i >= 0, 'idx=' + i);
 const row = '#tasks-body tr:nth-child(' + (i + 1) + ')';
 
 // 暂停：后端 + 界面都要变
-check('点「暂停」', (await clickRowButton(i + 1, '暂停')) === 'clicked');
+check('点「⋯」开任务弹窗', (await openTaskMenu('ui-e2e', 'tick')) === 'clicked');
+await sleep(300);
+check('点「暂停」', (await clickModalButton('run', '暂停')) === 'clicked');
 await sleep(1200);
 let s = await state();
 let t = s.tasks.find((x) => x.plugin === 'ui-e2e' && x.name === 'tick');
@@ -138,23 +150,28 @@ const nextCell = await ev("(() => { const all = [...document.querySelectorAll('#
 check('暂停后「下次运行」显示 —', nextCell === '—', nextCell);
 
 // 恢复
-check('点「恢复」', (await clickRowButton(i + 1, '恢复')) === 'clicked');
+check('点「⋯」开任务弹窗（恢复）', (await openTaskMenu('ui-e2e', 'tick')) === 'clicked');
+await sleep(300);
+check('点「恢复」', (await clickModalButton('run', '恢复')) === 'clicked');
 await sleep(1200);
 s = await state();
 t = s.tasks.find((x) => x.plugin === 'ui-e2e' && x.name === 'tick');
 check('后端 enabled=true', t && t.enabled === true, String(t && t.enabled));
 
-// 改计划：弹窗 → 填值 → 保存 → 后端变了、弹窗关了
-check('点「改计划」', (await clickRowButton(i + 1, '改计划')) === 'clicked');
+// 改计划：任务弹窗 → 计划页 → 填值 → 保存 → 后端变了、弹窗关了
+check('点「⋯」开任务弹窗（计划）', (await openTaskMenu('ui-e2e', 'tick')) === 'clicked');
 await sleep(400);
-check('弹窗打开', (await ev("!document.getElementById('task-schedule').classList.contains('hidden')")) === true);
-await ev("(() => { const el = document.getElementById('task-schedule-expr'); el.value = '@every 15m'; el.dispatchEvent(new Event('input', {bubbles:true})); })()");
-await ev("document.getElementById('task-schedule-ok').click()");
+check('弹窗打开', (await ev("!document.getElementById('task-action').classList.contains('hidden')")) === true);
+await ev("document.querySelector('#task-action [data-ta-tab=\"plan\"]').click()");
+await sleep(200);
+await ev("(() => { const el = document.querySelector('#sched-form textarea'); el.value = '@every 15m'; el.dispatchEvent(new Event('input', {bubbles:true})); })()");
+await sleep(350);
+await ev("document.getElementById('task-action-save').click()");
 await sleep(1500);
 s = await state();
 t = s.tasks.find((x) => x.plugin === 'ui-e2e' && x.name === 'tick');
 check('后端 cron=@every 15m', t && t.cron === '@every 15m', String(t && t.cron));
-check('弹窗关闭', (await ev("document.getElementById('task-schedule').classList.contains('hidden')")) === true);
+check('弹窗关闭', (await ev("document.getElementById('task-action').classList.contains('hidden')")) === true);
 
 // 执行：运行记录要多一条
 const before = (await (await fetch(base + '/api/runs?limit=1')).json()).total;
@@ -328,16 +345,19 @@ const tb = await ev("(() => { const t = document.getElementById('toast'); const 
 check('长 toast 不超出视口', tb.left >= -1 && tb.right <= tb.vw + 1, JSON.stringify(tb));
 check('长 toast 会自动换行（没有横向溢出）', tb.sw <= tb.cw + 1 && tb.ws !== 'nowrap', JSON.stringify(tb));
 
-// 改计划填一个解析不了的表达式：红字要能看懂（不是「`` 不是合法数字」那种空引号）
-await ev("(() => { const b = [...document.querySelectorAll('#tasks-body button')].find(x => x.textContent.trim() === '改计划'); b.click(); })()");
-await sleep(400);
-await ev("(() => { const el = document.getElementById('task-schedule-expr'); el.value = '@every 不是时间'; el.dispatchEvent(new Event('input', {bubbles:true})); })()");
-await ev("document.getElementById('task-schedule-ok').click()");
+// 改计划填一个解析不了的表达式：提示要能看懂（不是「`` 不是合法数字」那种空引号）
+check('点「⋯」开任务弹窗（坏表达式）', (await openTaskMenu('ui-e2e', 'tick')) === 'clicked');
+await sleep(300);
+await ev("document.querySelector('#task-action [data-ta-tab=\"plan\"]').click()");
+await sleep(200);
+await ev("(() => { const el = document.querySelector('#sched-form textarea'); el.value = '@every 不是时间'; el.dispatchEvent(new Event('input', {bubbles:true})); })()");
+await sleep(350);
+await ev("document.getElementById('task-action-save').click()");
 await sleep(1200);
-const hint2 = await ev("(() => { const h = document.getElementById('task-schedule-hint'); const r = h.getBoundingClientRect(); return { text: h.textContent, sw: h.scrollWidth, cw: h.clientWidth, err: h.classList.contains('err-text'), h: Math.round(r.height) }; })()");
-check('计划写错时红字说清要什么', /数字 \+ 单位|无法识别/.test(hint2.text || ''), JSON.stringify(hint2));
-check('红字没被挤成一行（高度 > 0 且不横向溢出）', hint2.h > 0 && hint2.sw <= hint2.cw + 1, JSON.stringify(hint2));
-await ev("document.querySelector('#task-schedule .modal-actions .btn:not(.btn-primary):not(#task-schedule-reset)').click()");
+const hint2 = await ev("(() => { const h = document.getElementById('task-action-hint'); const r = h.getBoundingClientRect(); return { text: h.textContent, sw: h.scrollWidth, cw: h.clientWidth, err: h.classList.contains('err-text'), h: Math.round(r.height) }; })()");
+check('计划写错时提示说清要什么', /未识别|数字 \+ 单位|无法识别/.test(hint2.text || ''), JSON.stringify(hint2));
+check('提示没被挤成一行（高度 > 0 且不横向溢出）', hint2.h > 0 && hint2.sw <= hint2.cw + 1, JSON.stringify(hint2));
+await ev("document.querySelector('#task-action .modal-actions .btn[data-close]').click()");
 await sleep(300);
 // 插件源码编辑器（唯一会改磁盘的界面）
 //

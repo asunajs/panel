@@ -844,6 +844,48 @@ async fn state_carries_scripts_and_their_run_totals() {
     assert_eq!(rows[0]["runs_total"], 1, "历史累计要带上: {st}");
 }
 
+/// 任务页「计划」页签只改排程：PATCH 不重写源码，二进制脚本也能用。
+#[tokio::test]
+async fn script_patch_updates_schedule_without_rewriting_source() {
+    let (app, _plugins, data, _store) = setup_dirs("script-patch").await;
+    let source = "#!/bin/sh\necho hi\n";
+    let (status, _) = send(
+        &app,
+        with_csrf(
+            "PUT",
+            "/api/scripts/p.sh",
+            Some(json!({ "source": source, "cron": "@every 1h" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let before = std::fs::read_to_string(data.join("scripts/p.sh")).unwrap();
+
+    let (status, body) = send(
+        &app,
+        with_csrf(
+            "PATCH",
+            "/api/scripts/p.sh",
+            Some(json!({ "cron": "0 10 * * *", "budget_ms": 5000, "enabled": false })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cron"], "0 10 * * *");
+    assert_eq!(body["budget_ms"], 5000);
+    assert_eq!(body["enabled"], false);
+    assert_eq!(
+        std::fs::read_to_string(data.join("scripts/p.sh")).unwrap(),
+        before,
+        "PATCH 不该重写源码"
+    );
+
+    let (_, got) = get(&app, "/api/scripts/p.sh").await;
+    assert_eq!(got["cron"], "0 10 * * *");
+    assert_eq!(got["budget_ms"], 5000);
+    assert_eq!(got["enabled"], false);
+}
+
 #[tokio::test]
 async fn script_delete_moves_the_file_into_trash() {
     let (app, _plugins, data, _store) = setup_dirs("script5").await;
@@ -5714,7 +5756,7 @@ fn update_control_cancels_by_generation() {
     let staged = crate::update::StagedUpdate {
         version: "999.0.0".into(), name: "panel-new".into(),
         path: dir.join("updates/panel-new").display().to_string(),
-        bytes: 4, sha256: "00".repeat(32), verified: true,
+        bytes: 4, sha256: "00".repeat(32), verified: true, verify_note: String::new(),
         os: "linux".into(), arch: "x86_64".into(), staged_ms: 1,
     };
     std::fs::write(dir.join("updates/pending.json"), staged.to_value().to_string()).unwrap();
@@ -5743,7 +5785,7 @@ fn update_commit_rejects_a_tampered_staged_file() {
     let staged = crate::update::StagedUpdate {
         version: "999.0.0".into(), name: "panel-new".into(),
         path: file.display().to_string(), bytes: 9,
-        sha256: "11".repeat(32), verified: true,
+        sha256: "11".repeat(32), verified: true, verify_note: String::new(),
         os: "linux".into(), arch: "x86_64".into(), staged_ms: 1,
     };
     // 直接写元数据，避免调用私有 write_pending；commit 仍走完整校验路径。
@@ -5765,7 +5807,7 @@ async fn graceful_update_api_recovers_from_a_bad_staged_package() {
     let staged = crate::update::StagedUpdate {
         version: "999.0.0".into(), name: "panel-new".into(),
         path: file.display().to_string(), bytes: 16,
-        sha256: "22".repeat(32), verified: true,
+        sha256: "22".repeat(32), verified: true, verify_note: String::new(),
         os: "linux".into(), arch: "x86_64".into(), staged_ms: 1,
     };
     std::fs::write(data.join("updates/pending.json"), staged.to_value().to_string()).unwrap();

@@ -111,7 +111,7 @@ bash scripts/kill-strays.sh --kill    # 真的杀
 
 ### 部署只动面板，不动插件
 
-分工：**面板部署 = 二进制 + `scripts/`**；插件（`.js` / `.panel.json` / `.webui/`）归各自的
+分工：**面板部署 = 二进制**；插件（`.js` / `.panel.json` / `.webui/`）归各自的
 插件项目（它们的 `deploy:panel`）。这条不是偏好，是被踩出来的：
 
 - 面板新 CSS 配插件旧文件 → 同一个页面上两套样式，看着像"面板坏了"；

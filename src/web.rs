@@ -664,7 +664,10 @@ pub fn router(st: AppState) -> Router {
         .route("/api/scripts", get(scripts_list).post(script_create))
         .route(
             "/api/scripts/{name}",
-            get(script_get).put(script_save).delete(script_delete),
+            get(script_get)
+                .put(script_save)
+                .patch(script_patch)
+                .delete(script_delete),
         )
         .route("/api/scripts/{name}/run", post(script_run))
         // 插件 WebUI：静态文件 + 动态 handler（同一个令牌门，见 require_token）
@@ -1080,7 +1083,7 @@ async fn rate_limit_writes(
 fn presented_session(h: &HeaderMap) -> Option<String> {
     let raw = h.get(header::COOKIE)?.to_str().ok()?;
     for part in raw.split(';') {
-        let (k, v) = part.trim().split_once('=')?;
+        let Some((k, v)) = part.trim().split_once('=') else { continue };
         if k == crate::auth::SESSION_COOKIE && !v.is_empty() {
             return Some(v.to_string());
         }
@@ -1248,6 +1251,9 @@ async fn api_setup(
             "没有令牌的部署只接受回环 Host（挡 DNS rebinding）。反向代理场景设 PANEL_ALLOW_ANY_HOST=1",
         ));
     }
+    // 两个并发 /api/setup 都过了 exists 检查就会互相覆盖：串行化「检查 + 写」。
+    static SETUP_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _setup_guard = SETUP_LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
     // 已经写过一份 auth.json 也算「设置过」—— 启动时还没生效（要重启），
     // 但再写一次会把用户刚抄下来的令牌**静默换掉**。
     if st.auth().is_some() || st.data_dir.join(crate::auth::FILE).exists() {
@@ -1592,7 +1598,7 @@ async fn require_token(
 /// `x-panel-token` 会 401）。scheme 按 RFC 7235 大小写不敏感。
 fn query_token(q: Option<&str>) -> Option<String> {
     for pair in q?.split('&') {
-        let (k, v) = pair.split_once('=')?;
+        let Some((k, v)) = pair.split_once('=') else { continue };
         if k == "t" && !v.is_empty() {
             return Some(percent_decode(v));
         }
@@ -2140,6 +2146,13 @@ async fn api_state(State(st): State<AppState>) -> Result<Json<Value>, ApiError> 
     // 而旁边「插件 8 全部空闲」摆着 —— 自相矛盾的读数比没有更糟，直接删掉。
     let stats = crate::stats::stats().snapshot();
     // 运行时：一个都没有时界面弹三选一窗口（有 node 或 bun 就完全不打扰，也不写任何文件）。
+    let tz = {
+        let cfg: Value = serde_json::from_str(&st.config.snapshot()).unwrap_or(Value::Null);
+        crate::config::resolve_timezone(
+            crate::config::timezone_from_value(&cfg).as_deref(),
+            std::env::var("PANEL_TZ").ok().as_deref(),
+        )
+    };
     let runtime_json = {
         let data_dir = st.data_dir.clone();
         let cfg: Value = serde_json::from_str(&st.config.snapshot()).unwrap_or(Value::Null);
@@ -2162,6 +2175,8 @@ async fn api_state(State(st): State<AppState>) -> Result<Json<Value>, ApiError> 
         // 不放进 env vars 让用户猜 —— 界面自己该知道自己在哪。
         "os": crate::platform::os_name(),
         "arch": crate::platform::arch_name(),
+        // 生效的调度时区（run.tz > PANEL_TZ > 默认）：界面算「下次运行」要跟它一致
+        "tz": tz,
         // 磁盘余量 + 面板自己占多少（30 秒缓存）。盘满是静默故障，界面上必须看得见。
         "disk": disk_json(&st.data_dir).await,
         "auth": st.auth().is_some(),
@@ -2200,7 +2215,9 @@ fn safe_name(name: &str) -> Result<(), ApiError> {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        && !name.contains("..");
+        && !name.contains("..")
+        && name != "."
+        && name.chars().any(|c| c.is_ascii_alphanumeric());
     if ok {
         Ok(())
     } else {
@@ -3591,7 +3608,7 @@ fn csv_body(head: &[&str], rows: Vec<Vec<String>>) -> String {
 
 /// 毫秒时间戳 → 本地 `YYYY-MM-DD HH:MM:SS`（Excel 里能认的时间）。
 fn csv_time(ms: i64) -> String {
-    chrono::TimeZone::timestamp_millis_opt(&chrono::Local, ms)
+    chrono::TimeZone::timestamp_millis_opt(&crate::tz::Local, ms)
         .single()
         .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
         .unwrap_or_default()
@@ -5652,6 +5669,37 @@ async fn script_save(
     Ok(Json(out))
 }
 
+/// 只改脚本的排程 / 预算 / 启停 / 任务名，**不碰源码**。
+///
+/// 任务页的「计划」页签走这条；`PUT` 那条要源码、会重写文件，二进制脚本改不了计划。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptMetaBody {
+    #[serde(default)]
+    title: Option<String>,
+    /// `null` = 清空计划（回到手动）；缺省 = 不改。
+    #[serde(default)]
+    cron: Option<Option<String>>,
+    #[serde(default)]
+    budget_ms: Option<u64>,
+    #[serde(default)]
+    enabled: Option<bool>,
+}
+
+async fn script_patch(
+    State(st): State<AppState>,
+    Path(name): Path<String>,
+    h: HeaderMap,
+    JsonBody(body): JsonBody<ScriptMetaBody>,
+) -> Result<Json<Value>, ApiError> {
+    guard_write(&h)?;
+    st.scripts
+        .set_meta(&name, body.title, body.cron, body.budget_ms, body.enabled)
+        .await
+        .map(Json)
+        .map_err(bad)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewScript {
@@ -5974,6 +6022,7 @@ async fn call_plugin_web(
             .arg(evt.to_string());
         c
     };
+    let token = crate::runner::global().issue(name, -1);
     cmd
         .env("PANEL_DATA_DIR", &st.data_dir)
         .env("PANEL_PLUGINS_DIR", &st.plugins_dir)
@@ -5984,23 +6033,32 @@ async fn call_plugin_web(
             std::env::var("PANEL_HOST_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:8787".to_string()),
         )
-        .env("PANEL_RUN_TOKEN", crate::runner::global().issue(name, -1))
+        .env("PANEL_RUN_TOKEN", &token)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-    let mut child = cmd.spawn().map_err(|e| format!("起界面进程失败: {e}"))?;
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            crate::runner::global().revoke(&token);
+            return Err(format!("起界面进程失败: {e}"));
+        }
+    };
     if let Some(mut stdin) = child.stdin.take() {
         use tokio::io::AsyncWriteExt;
         let _ = stdin.write_all(evt.to_string().as_bytes()).await;
         drop(stdin);
     }
-    let out = tokio::time::timeout(
+    let waited = tokio::time::timeout(
         std::time::Duration::from_millis(budget_ms + 5_000),
         child.wait_with_output(),
     )
-    .await
-    .map_err(|_| format!("插件 {name} 处理界面请求超时（{} 秒）", budget_ms / 1000))?
-    .map_err(|e| format!("等界面进程失败: {e}"))?;
+    .await;
+    crate::runner::global().revoke(&token);
+    let out = waited
+        .map_err(|_| format!("插件 {name} 处理界面请求超时（{} 秒）", budget_ms / 1000))?
+        .map_err(|e| format!("等界面进程失败: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let line = text.lines().last().unwrap_or("");
     let v: serde_json::Value = serde_json::from_str(line)
@@ -6390,6 +6448,9 @@ async fn save_notify(
     st: &AppState,
     f: impl FnOnce(&mut Value) -> Result<(), ApiError>,
 ) -> Result<Value, ApiError> {
+    // 读快照 → 合并 → 写盘 → 换快照不是原子的；并发写会互相覆盖，串行化整段。
+    static SAVE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _save_guard = SAVE_LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
     let text = st.config.snapshot().to_string();
     let mut value: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
     if !value.is_object() {
@@ -6562,7 +6623,7 @@ async fn api_notify_route_create(
     let out = save_routes(&st, routes).await?;
     // 定时推送：游标从「现在」起，第一次到点不用多等一轮扫描
     if timed {
-        crate::notify::seed_route_state(&st.db, &id, chrono::Local::now().timestamp_millis()).await;
+        crate::notify::seed_route_state(&st.db, &id, crate::tz::Local::now().timestamp_millis()).await;
     }
     st.log.emit(
         "panel",

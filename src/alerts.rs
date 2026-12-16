@@ -54,7 +54,7 @@ impl Alerts {
     /// 记一条。同一个 `scope + message` 且**紧挨着**上一条时只累加次数。
     pub fn push(&self, level: &'static str, scope: &str, message: impl Into<String>) {
         let message = message.into();
-        let now = chrono::Local::now().timestamp_millis();
+        let now = crate::tz::Local::now().timestamp_millis();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(last) = g.items.back_mut() {
             if last.scope == scope && last.message == message {

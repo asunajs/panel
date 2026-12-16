@@ -41,7 +41,7 @@ pub fn minute_offset(seed: &str) -> u32 {
 }
 
 /// 下一次该跑的时刻：今天/本小时的 `minute` 分整点，已过就顺延一小时。
-pub fn next_run_at(now: chrono::DateTime<chrono::Local>, minute: u32) -> chrono::DateTime<chrono::Local> {
+pub fn next_run_at(now: chrono::DateTime<crate::tz::Local>, minute: u32) -> chrono::DateTime<crate::tz::Local> {
     use chrono::Timelike;
     let m = minute.min(59);
     let mut t = now
@@ -192,8 +192,8 @@ pub fn spawn_ticker(db: Db, log: LogHub, seed: String) -> tokio::task::JoinHandl
     let minute = minute_offset(&seed);
     tokio::spawn(async move {
         loop {
-            let at = next_run_at(chrono::Local::now(), minute);
-            let wait = (at - chrono::Local::now()).to_std().unwrap_or(TICK);
+            let at = next_run_at(crate::tz::Local::now(), minute);
+            let wait = (at - crate::tz::Local::now()).to_std().unwrap_or(TICK);
             tokio::time::sleep(wait).await;
             match prune_configured(&db).await {
                 Ok(p) if !p.is_empty() => log.emit(

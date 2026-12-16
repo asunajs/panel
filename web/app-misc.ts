@@ -622,7 +622,7 @@ function renderUpdate() {
 
   if (job.phase === 'ready') {
     const p = el('p', 'settings-note',
-      '更新包 ' + (job.version || '?') + ' 已下载并' + (job.verified ? '通过 sha256 校验' : '暂存（发布方未提供校验值）') + '。' +
+      '更新包 ' + (job.version || '?') + ' 已下载并' + (job.verified ? '通过 sha256 校验' : '暂存（未校验：' + (job.verify_note || '发布方未提供校验值') + '）') + '。' +
       '确认后先停止接收新任务，等在途和已排队任务收尾，再换二进制并重启。');
     const bar = el('div', 'cfg-inline');
     const go = el('button', 'btn btn-sm btn-primary', '重启以更新');
@@ -958,7 +958,7 @@ async function downloadUpdate(btn: any) {
     renderUpdate();
     const ok = await panelConfirm({
       title: '更新已就绪 ' + (d.version || ''),
-      text: '更新包已下载并' + (d.verified ? '通过 sha256 校验' : '暂存') + '。\n\n' +
+      text: '更新包已下载并' + (d.verified ? '通过 sha256 校验' : '暂存（未校验：' + (d.verify_note || '发布方未提供校验值') + '）') + '。\n\n' +
         '点「重启以更新」后会先停止接收新任务，等在途和已排队任务跑完，再自动切换并重启。\n' +
         '点「稍后」不会改动正在运行的面板，更新包会保留。',
       okLabel: '重启以更新',
@@ -1820,6 +1820,8 @@ async function refresh() {
   if (data.ui) state.ui = data.ui;
     // 平台：脚本运行时的默认值、自启动的做法、路径示例都要跟着它变。
     state.os = data.os || '';
+    state.tz = data.tz || '';
+    (globalThis as unknown as { __panelTz?: string }).__panelTz = state.tz;
     // 磁盘余量 + 面板占用（服务端 30 秒缓存好的快照）
     state.disk = data.disk || {};
     // 进程内告警（磁盘满 / 日志写不进库）：每次刷新都重画，数据没了条就自己消失。

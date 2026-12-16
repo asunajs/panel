@@ -10,7 +10,10 @@
 
 use std::path::Path;
 
-/// 跨设备错误码：Linux 与 macOS 的 `EXDEV` 都是 18（不引 libc，少一个依赖）。
+/// 跨设备错误码：Linux / macOS 是 18，Windows 的 `ERROR_NOT_SAME_DEVICE` 是 17。
+#[cfg(windows)]
+const EXDEV: i32 = 17;
+#[cfg(not(windows))]
 const EXDEV: i32 = 18;
 
 pub fn is_cross_device(e: &std::io::Error) -> bool {
@@ -47,6 +50,19 @@ async fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
         let meta = tokio::fs::symlink_metadata(&from).await?;
         if meta.is_dir() {
             Box::pin(copy_dir(&from, &to)).await?;
+        } else if meta.file_type().is_symlink() {
+            let target = tokio::fs::read_link(&from).await?;
+            #[cfg(unix)]
+            tokio::fs::symlink(&target, &to).await?;
+            #[cfg(windows)]
+            {
+                let is_dir = tokio::fs::metadata(&from).await.map(|m| m.is_dir()).unwrap_or(false);
+                if is_dir {
+                    tokio::fs::symlink_dir(&target, &to).await?;
+                } else {
+                    tokio::fs::symlink_file(&target, &to).await?;
+                }
+            }
         } else {
             tokio::fs::copy(&from, &to).await?;
         }

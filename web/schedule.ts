@@ -134,6 +134,13 @@ declare var PanelSchedule: PanelScheduleApi;
 
   /** `Intl` 认的时区名。取不到就退回 UTC —— 预览宁可差 8 小时，也不能抛异常。 */
   function defaultTimezone(): string {
+    const server = (globalThis as unknown as { __panelTz?: string }).__panelTz;
+    if (typeof server === 'string' && server) {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: server });
+        return server;
+      } catch { /* 服务端给的时区名这里不认，退回浏览器 */ }
+    }
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     } catch {
@@ -600,8 +607,6 @@ declare var PanelSchedule: PanelScheduleApi;
         }
       }
       date = addDays(date, 1);
-      // 窗口类型按天推进（every:week 暂按每 7 天一次处理）
-      if (j.every === 'week' && i % 7 !== 6) date = date; // 见下方：week 走单独分支
       if (j.every === 'week') break; // week 由外层按周展开，见 nextRuns 的分支
     }
   }
@@ -745,7 +750,23 @@ declare var PanelSchedule: PanelScheduleApi;
       // ⚠ 必须带上 wd：cronMatches 要按「日/周谁被限定」决定取哪个，
       //    少了 wd 会让 dow 匹配永远 false（只有 * * 的表达式才碰巧正常）。
       const date = { y: p.y, mo: p.mo, d: p.d, wd: p.wd };
-      if (c.min.has(p.mi) && c.hour.has(p.h) && cronMatches(c, date, p.h, p.mi, 0)) {
+      if (!c.month.has(p.mo)) {
+        // 整月不匹配：跳到下个本地日 00:00（夏令时那天会落在 23:00/01:00，下轮再校）
+        cur += ((24 - p.h) * 60 - p.mi) * 60e3;
+        continue;
+      }
+      const domOk = c.dom.has(p.d);
+      const dowOk = c.dow.has(p.wd);
+      const dayOk = (c.domStar && c.dowStar) || (c.domStar ? dowOk : c.dowStar ? domOk : domOk || dowOk);
+      if (!dayOk) {
+        cur += ((24 - p.h) * 60 - p.mi) * 60e3;
+        continue;
+      }
+      if (!c.hour.has(p.h)) {
+        cur += (60 - p.mi) * 60e3;
+        continue;
+      }
+      if (c.min.has(p.mi) && cronMatches(c, date, p.h, p.mi, 0)) {
         // 秒字段：在本分钟内按秒展开
         const secs = [...c.sec].sort((x, y) => x - y);
         for (const ss of secs) {

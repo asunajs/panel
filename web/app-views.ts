@@ -732,13 +732,19 @@ function openTaskPanel(t: TaskRow, tab?: string): void {
   taskActionTarget = t;
   const title = $('task-action-title');
   clear(title);
-  title.append(document.createTextNode(t.plugin + ' '), el('span', 'ta-who', '/ ' + t.name));
+  const who = t.script ? '脚本' : t.plugin;
+  title.append(document.createTextNode(who + ' '), el('span', 'ta-who', '/ ' + t.name));
   const st = $('task-action-status');
   clear(st);
-  st.append(taskPill(t));
+  if (t.script) {
+    const p = scriptPill(t.script);
+    st.append(p || pill('pill', '手动'));
+  } else {
+    st.append(taskPill(t));
+  }
   // 打开第一眼要能确认「点的是哪一条」：计划、预算、下次、跑过都写在副标题里
   $('task-action-meta').textContent = [
-    t.manual ? '手动任务（计划由代码决定）' : cronLabel(t.cron),
+    t.manual ? (t.script ? '手动（没有计划）' : '手动任务（计划由代码决定）') : cronLabel(t.cron),
     '预算 ' + humanMs(t.budget_ms),
     '下次 ' + (t.manual || !t.enabled ? '—' : fmtDateTime(t.next_at)),
     '跑过 ' + runTotal(t) + ' 次',
@@ -749,7 +755,8 @@ function openTaskPanel(t: TaskRow, tab?: string): void {
   prepareScheduleEdit(t);
   renderTaskRunPane(t);
   renderTaskMorePane(t);
-  setTaskTab(tab || (t.pending_adopt ? 'plan' : 'run'));
+  // 脚本行从「计划」打开：任务页点 ⋯ 来就是为了管排程；插件任务保持原默认。
+  setTaskTab(tab || (t.script ? 'plan' : t.pending_adopt ? 'plan' : 'run'));
   $('task-action').classList.remove('hidden');
   // 焦点给卡片本身，**不要**落在第一颗动作按钮上：那会在「执行」外面留一圈蓝色焦点框，
   // 看起来像「这个动作被选中了」，而且键盘一进来就在一颗危险按钮上。
@@ -782,7 +789,8 @@ function setTaskTab(name: string): void {
   }
   // 页脚跟着页签走：只有计划页能保存；没覆盖过计划的任务没有「采纳建议」可点
   const t = taskActionTarget;
-  const isPlan = name === 'plan' && !!t && !t.manual && !t.deleted;
+  // 脚本没有「手动不可改」这回事：手动脚本也能在这里加上计划。
+  const isPlan = name === 'plan' && !!t && !t.deleted && (!!t.script || !t.manual);
   $('task-action-save').classList.toggle('hidden', !isPlan);
   // 计划或预算任一是人改过的，就给「恢复插件建议」
   $('task-action-reset').classList.toggle(
@@ -793,6 +801,10 @@ function setTaskTab(name: string): void {
 
 /** 「运行」页：会改状态的动作。每条带一句人话，不指望 tooltip。 */
 function renderTaskRunPane(t: TaskRow): void {
+  if (t.script) {
+    renderScriptRunPane(t);
+    return;
+  }
   const box = $('task-action-run');
   clear(box);
   if (t.in_flight && t.run_started) {
@@ -831,8 +843,50 @@ function renderTaskRunPane(t: TaskRow): void {
   box.append(list);
 }
 
+/** 脚本的「运行」页：动作与插件任务同构（执行 / 暂停恢复 / 编辑源码 / 删除）。 */
+function renderScriptRunPane(t: TaskRow): void {
+  const s = t.script!;
+  const box = $('task-action-run');
+  clear(box);
+  const list = el('div', 'act-list');
+  const item = (label: string, hint: string, fn: () => void, danger?: boolean): void => {
+    const row = el('div', 'act-row' + (danger ? ' act-danger' : ''));
+    const b = el('button', 'act', label);
+    b.type = 'button';
+    b.addEventListener('click', fn);
+    row.append(b, el('span', 'act-hint', hint));
+    list.append(row);
+  };
+  const then = (fn: () => void) => (): void => { closeTaskPanel(); fn(); };
+  item('执行', '立刻跑一次', then(() => runScriptTask(s)));
+  item(
+    t.enabled ? '暂停' : '恢复',
+    t.enabled ? '停掉定时；手动「执行」照旧可用' : '恢复定时；从当前时间重新算下一拍',
+    then(() => patchScript(s, { enabled: !t.enabled }, (t.enabled ? '已暂停 ' : '已恢复 ') + t.name)),
+  );
+  item('编辑源码', '打开脚本抽屉（源码 / 运行时）', then(() => openScript(s.name)));
+  list.append(el('div', 'act-sep'));
+  item('删除脚本', '文件移到 trash，记录删掉；运行记录和日志留着', then(() => deleteScript(s.name)), true);
+  box.append(list);
+}
+
+async function patchScript(s: ScriptRow, body: Record<string, unknown>, okMsg: string): Promise<void> {
+  try {
+    await api('/api/scripts/' + encodeURIComponent(s.name), { method: 'PATCH', body });
+    notify(okMsg, 'ok');
+    await refresh();
+  } catch (e) {
+    if (e instanceof Unauthorized) { showGate(true, '令牌无效或已过期'); return; }
+    notify(e instanceof Error ? e.message : '操作失败', 'err');
+  }
+}
+
 /** 「详情」页：这些以前要么在 title 里，要么挤在状态列把行撑高。 */
 function renderTaskMorePane(t: TaskRow): void {
+  if (t.script) {
+    renderScriptMorePane(t);
+    return;
+  }
   const box = $('task-action-more');
   clear(box);
   const dl = el('dl', 'ta-kv');
@@ -877,6 +931,36 @@ function renderTaskMorePane(t: TaskRow): void {
   box.append(go);
 }
 
+/** 脚本的「详情」页：文件/运行时/上次结果 + 日志出口。 */
+function renderScriptMorePane(t: TaskRow): void {
+  const s = t.script!;
+  const box = $('task-action-more');
+  clear(box);
+  const dl = el('dl', 'ta-kv');
+  const kv = (k: string, v: unknown, mono?: boolean): void => {
+    dl.append(el('dt', '', k));
+    dl.append(el('dd', mono ? 'mono' : '', v === null || v === undefined ? '—' : String(v)));
+  };
+  kv('来源', '脚本', true);
+  kv('文件', s.name, true);
+  kv('运行时', s.runtime || '—', true);
+  kv('计划', t.manual ? '手动' : cronLabel(t.cron), !t.manual);
+  kv('单次预算', humanMs(t.budget_ms));
+  kv('下次运行', t.manual || !t.enabled ? '—' : fmtDateTime(t.next_at));
+  kv('跑过', runTotal(t) + ' 次');
+  if (s.last_run) {
+    kv('上次', (s.last_status === 'error' ? '失败 ' : '成功 ') + relTime(s.last_run));
+  }
+  box.append(dl);
+  if (s.exists === false) {
+    box.append(el('p', 'hint err-text', '文件不在目录里（记录还在）—— 重新上传同名文件即可。'));
+  }
+  const go = el('button', 'btn btn-sm', '在日志里看 脚本');
+  go.type = 'button';
+  go.addEventListener('click', () => { closeTaskPanel(); jumpToLogs('@script'); });
+  box.append(go);
+}
+
 /** 详情页的出口：日志页搜索框直接填上插件名（同一个 state，不是另开一份筛选）。 */
 function jumpToLogs(plugin: string): void {
   const input = $('log-search') as HTMLInputElement;
@@ -891,6 +975,28 @@ function prepareScheduleEdit(t: TaskRow): void {
   scheduleTarget = t;
   const form = $('sched-form');
   clear(form);
+  // 脚本：和插件任务同一张计划表单（结构化计划 / 表达式都认），只是保存走 PATCH 脚本。
+  if (t.script) {
+    const cur = t.cron || '';
+    if (cur.startsWith('json:') || cur.startsWith('{')) {
+      try {
+        schedJson = PanelSchedule.normalize(JSON.parse(cur.replace(/^json:/, '')), { convertExpr: false });
+      } catch {
+        schedJson = { type: 'expr', expr: cur, timezone: PanelSchedule.defaultTimezone() };
+      }
+    } else {
+      const back = PanelSchedule.fromCron(cur);
+      schedJson = back.ok && back.json ? back.json : { type: 'expr', expr: cur, timezone: PanelSchedule.defaultTimezone() };
+    }
+    schedAdvOpen = false;
+    renderScheduleForm();
+    form.append(budgetRow(t));
+    // 放在 renderScheduleForm 之后：它内部的 refreshSchedDerived 会覆写提示条。
+    const hint = $('task-action-hint');
+    hint.classList.remove('err-text');
+    hint.textContent = '只改计划和预算，源码与运行历史都不动。';
+    return;
+  }
   if (t.manual) {
     form.append(el('p', 'hint', '手动任务：计划由代码决定，这里不能改。'));
     const hint = $('task-action-hint');
@@ -960,7 +1066,8 @@ function budgetFromForm(t: TaskRow): BudgetEdit {
   const inp = document.querySelector<HTMLInputElement>('#sched-form .sched-budget-input');
   if (!inp) return { ms: null, changed: false };
   const n = Number(inp.value);
-  if (!Number.isFinite(n) || n < 1) return { ms: null, changed: false, bad: true };
+  const maxS = Math.round((state.stats && state.stats.max_budget_ms || 5400000) / 1000);
+  if (!Number.isFinite(n) || n < 1 || Math.round(n) > maxS) return { ms: null, changed: false, bad: true };
   const ms = Math.round(n) * 1000;
   return { ms, changed: ms !== t.budget_ms };
 }
@@ -1080,7 +1187,13 @@ function planRows(plan: Sched, set: (patch: Partial<Sched>) => void, rebuild: ()
     ta.rows = 2;
     ta.value = pe.expr || '';
     ta.placeholder = '0 9 * * * ／ 30 8 * * 1,3,5 ／ @every 3d ／ @daily';
-    ta.addEventListener('input', () => { pe.expr = ta.value; refreshSchedDerived(); });
+    let exprTimer = 0;
+    ta.addEventListener('input', () => {
+      pe.expr = ta.value;
+      clearTimeout(exprTimer);
+      exprTimer = window.setTimeout(refreshSchedDerived, 200);
+    });
+    ta.addEventListener('blur', () => { clearTimeout(exprTimer); refreshSchedDerived(); });
     rows.push(schedRow('表达式', ta));
     const st = el('p', 'hint sched-expr-state') as HTMLElement & { __plan?: Sched };
     st.__plan = plan;
@@ -1307,6 +1420,11 @@ function refreshSchedDerived() {
 async function submitTaskSchedule(): Promise<void> {
   const cur = schedJson;
   if (!cur) return;
+  // 脚本允许清空表达式 = 改回手动（插件的空表达式仍然按错误处理）。
+  if (scheduleTarget?.script && cur.type === 'expr' && !String((cur as SchedExpr).expr || '').trim()) {
+    await saveTaskSchedule('');
+    return;
+  }
   const vs = PanelSchedule.validate(cur).filter((v) => v.level === 'error');
   if (vs.length) { refreshSchedDerived(); return; }
   const tid = scheduleTarget ? scheduleTarget.plugin + '/' + scheduleTarget.name : 'preview';
@@ -1350,11 +1468,32 @@ async function saveTaskSchedule(expr: string): Promise<void> {
   const btn = $('task-action-save') as HTMLButtonElement;
   btn.disabled = true;
   try {
+    // 脚本：计划和预算一起 PATCH，不碰源码（二进制脚本也能改计划）。
+    if (target.script) {
+      const b = budgetFromForm(target);
+      if (b.bad) {
+        const hint = $('task-action-hint');
+        hint.textContent = '单次预算要在 1–' + Math.round((state.stats && state.stats.max_budget_ms || 5400000) / 1000) + ' 秒之间';
+        hint.classList.add('err-text');
+        return;
+      }
+      const body: Record<string, unknown> = { cron: expr };
+      if (b.changed) body.budget_ms = b.ms;
+      await api('/api/scripts/' + encodeURIComponent(target.script.name), {
+        method: 'PATCH',
+        body,
+      });
+      closeTaskPanel();
+      const shown = expr && schedJson ? planShortLabel(schedJson) : '手动';
+      notify('计划已改成「' + shown + '」', 'ok');
+      await refresh();
+      return;
+    }
     // 预算先算：它要是填坏了，计划也别存一半（两个请求、一次点击，要么都成要么都别动）
     const budget = budgetFromForm(target);
     if (budget.bad) {
       const hint = $('task-action-hint');
-      hint.textContent = '单次预算要在 1 秒以上';
+      hint.textContent = '单次预算要在 1–' + Math.round((state.stats && state.stats.max_budget_ms || 5400000) / 1000) + ' 秒之间';
       hint.classList.add('err-text');
       return;
     }
@@ -1462,7 +1601,9 @@ function renderScriptTaskRow(body: HTMLElement, t: TaskRow): void {
     return b;
   };
   mk('运行', () => runScriptTask(s), '立刻跑一次');
-  mk('编辑', () => openScript(s.name), '打开脚本抽屉');
+  const more = mk('⋯', () => openTaskPanel(t), '计划 / 暂停 / 编辑源码 / 删除…');
+  more.setAttribute('aria-haspopup', 'dialog');
+  more.setAttribute('aria-label', '更多操作');
   cell.append(wrap);
   tr.append(cell);
   tr.addEventListener('click', (ev) => {
@@ -1495,7 +1636,7 @@ function renderTasks() {
   // 弹窗开着的任务没了（插件重载后不再注册 / 换名）：弹窗跟着关 ——
   // 留着它就是在对一条不存在的任务说「保存」。
   const cur = taskActionTarget;
-  if (cur && !state.tasks.some((x) => x.plugin === cur.plugin && x.name === cur.name)) {
+  if (cur && !all.some((x) => x.plugin === cur.plugin && x.name === cur.name && !!x.script === !!cur.script)) {
     closeTaskPanel();
   }
   // 已删除的任务默认不出现：它们还在库里（墓碑），只是不调度。

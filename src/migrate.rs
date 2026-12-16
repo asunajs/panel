@@ -862,7 +862,7 @@ fn copy_extras(
 }
 
 fn snapshot(conn: &Connection, target_db: &Path) -> Result<PathBuf, String> {
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let stamp = crate::tz::Local::now().format("%Y%m%d-%H%M%S");
     let out = PathBuf::from(format!("{}.premigrate-{stamp}", target_db.display()));
     // VACUUM INTO 要求目标文件不存在
     let _ = std::fs::remove_file(&out);
@@ -1275,7 +1275,7 @@ pub fn apply(from: &str, target_db: &Path, opts: &Opts) -> Result<Applied, Strin
                         cron,
                         crate::scripts::default_budget_ms() as i64,
                         paused == 0,
-                        chrono::Local::now().timestamp_millis(),
+                        crate::tz::Local::now().timestamp_millis(),
                         rt,
                         name
                     ],
@@ -1333,10 +1333,10 @@ fn parse_local_ms(s: &str) -> Option<i64> {
     let naive = chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S%.f")
         .or_else(|_| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S"))
         .ok()?;
-    let dt = chrono::Local
+    let dt = crate::tz::Local
         .from_local_datetime(&naive)
         .single()
-        .or_else(|| chrono::Local.from_local_datetime(&naive).earliest())?;
+        .or_else(|| crate::tz::Local.from_local_datetime(&naive).earliest())?;
     Some(dt.timestamp_millis())
 }
 

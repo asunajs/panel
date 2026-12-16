@@ -183,7 +183,7 @@ ServerChan 直接被灌满。失败要留痕（能查），但不该按号轰炸
 | DELETE | /api/notify/channels/{id} | 删渠道（**被推送引用时 409**，带引用列表） |
 | POST | /api/notify/channels/{id}/toggle | 启停渠道 |
 | POST | /api/notify/channels/{id}/duplicate | 复制渠道（含密钥，新 id 是 `<id>-2`…） |
-| POST | /api/notify/channels/{id}/test | 试发这个渠道 |
+| POST | /api/notify/test | 试发渠道（`{ channel: id }`；空 body = 全部渠道） |
 | POST | /api/notify/routes | 新建推送（不给 id 就 push1..） |
 | PATCH | /api/notify/routes/{id} | 改推送；`"at": null` 是**显式关掉定时** |
 | DELETE | /api/notify/routes/{id} | 删推送（**渠道保留**） |

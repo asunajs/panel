@@ -594,7 +594,7 @@ fn build_message(cfg: &Config) -> Result<String, String> {
     out.push_str(&format!("Subject: {}\r\n", encode_header(&cfg.subject)));
     // 日期用本地时区：收件人看到的是「发送时刻」，而 `to_rfc2822` 带 +0800 这种
     // 偏移，符合 RFC 2822，不需要自己算 UTC
-    out.push_str(&format!("Date: {}\r\n", chrono::Local::now().to_rfc2822()));
+    out.push_str(&format!("Date: {}\r\n", crate::tz::Local::now().to_rfc2822()));
     out.push_str(&format!("Message-ID: {}\r\n", message_id(&cfg.from)));
     out.push_str("MIME-Version: 1.0\r\n");
 

@@ -209,6 +209,8 @@ interface PanelState {
   view: string;
   version: string;
   os: string;
+  /** 面板配置解析出的时区（IANA 名），计划预览的默认时区跟它走。 */
+  tz?: string;
   /** 当前界面资源来源：builtin（编在二进制里）/ pack（界面包）。 */
   ui: Record<string, any>;
   uiInstalled: Record<string, any>[];

@@ -126,7 +126,8 @@ async fn get_via_channels(url: &str) -> Result<String, String> {
     let mut readings: Vec<String> = Vec::new();
     for cand in crate::gh::rewrite_all(url) {
         let mut req = client()?.get(&cand);
-        if !token.is_empty() {
+        // 令牌只发给原始 GitHub 地址：镜像/第三方只该拿到公开 URL，不该看到令牌。
+        if !token.is_empty() && cand == url {
             req = req.header("authorization", format!("Bearer {token}"));
         }
         match req.send().await {
@@ -362,9 +363,12 @@ pub async fn download(dir: &Path, name: &str, url: &str, sums_url: Option<&str>)
     {
         return Err(format!("资产名不合法：{name}"));
     }
-    let expect = match sums_url {
-        Some(u) => fetch_sha256(u, name).await.ok(),
-        None => None,
+    let (expect, verify_note) = match sums_url {
+        Some(u) => match fetch_sha256(u, name).await {
+            Ok(h) => (Some(h), String::new()),
+            Err(e) => (None, format!("取校验和失败：{e}")),
+        },
+        None => (None, "发布资产里没有 SHA256SUMS".to_string()),
     };
     // ⚠ 必须走 `gh` 的通道（镜像 → 直连）：以前这里是 `client().get(url)` **直连**，
     //   于是设置了 `net.github_mirrors` 对「面板更新下载」毫无作用，日志里打出来的是
@@ -437,6 +441,7 @@ pub async fn download(dir: &Path, name: &str, url: &str, sums_url: Option<&str>)
         "bytes": bytes.len(),
         "sha256": got,
         "verified": expect.is_some(),
+        "verify_note": verify_note,
     }))
 }
 
@@ -561,6 +566,7 @@ pub fn stage_local(dir: &Path, src: &Path) -> Result<Value, String> {
         // 本地构建没有发布方签名：把**本地算的**哈希记下来，提交前再核一次
         // （防的是「暂存后被别的进程改过」，不是防发布方）。
         verified: false,
+        verify_note: "本地构建（没有发布方 SHA256SUMS）".to_string(),
         os: crate::platform::os_name().to_string(),
         arch: crate::platform::arch_name().to_string(),
         staged_ms: chrono::Utc::now().timestamp_millis(),
@@ -677,6 +683,11 @@ pub async fn stage(dir: &Path) -> Result<Value, String> {
             .get("verified")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        verify_note: got
+            .get("verify_note")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
         os: os.to_string(),
         arch: arch.to_string(),
         staged_ms: chrono::Utc::now().timestamp_millis(),
@@ -698,6 +709,7 @@ pub struct StagedUpdate {
     pub bytes: u64,
     pub sha256: String,
     pub verified: bool,
+    pub verify_note: String,
     pub os: String,
     pub arch: String,
     pub staged_ms: i64,
@@ -712,6 +724,7 @@ impl StagedUpdate {
             "bytes": self.bytes,
             "sha256": self.sha256,
             "verified": self.verified,
+            "verify_note": self.verify_note,
             "os": self.os,
             "arch": self.arch,
             "staged_ms": self.staged_ms,
@@ -726,6 +739,11 @@ impl StagedUpdate {
             bytes: v.get("bytes")?.as_u64()?,
             sha256: v.get("sha256")?.as_str()?.to_string(),
             verified: v.get("verified")?.as_bool()?,
+            verify_note: v
+                .get("verify_note")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
             os: v.get("os")?.as_str()?.to_string(),
             arch: v.get("arch")?.as_str()?.to_string(),
             staged_ms: v.get("staged_ms")?.as_i64()?,
@@ -976,7 +994,7 @@ impl UpdateControl {
 /// 把新二进制换到位：先把正在跑的自己挪开（Unix / Windows 都允许重命名运行中的 exe），
 /// 再把新文件放到原位；Unix 再补一次可执行位。换不上去就回滚，绝不把面板弄没。
 fn swap_in(exe: &Path, new: &Path) -> Result<std::path::PathBuf, String> {
-    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let ts = crate::tz::Local::now().format("%Y%m%d-%H%M%S");
     let base = exe.file_name().and_then(|s| s.to_str()).unwrap_or("panel");
     let bak = exe.with_file_name(format!("{base}.bak-{ts}"));
     let tmp = exe.with_file_name(format!("{base}.new-{}-{ts}", std::process::id()));

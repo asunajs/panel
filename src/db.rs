@@ -18,13 +18,23 @@ impl Db {
     /// 起 actor 线程。建表失败直接返回 Err —— 面板不该带着半个 schema 启动。
     pub fn open(path: &Path) -> Result<Self, String> {
         let mut conn = Connection::open(path).map_err(|e| format!("打开数据库失败: {e}"))?;
+        // 多进程/多连接时别立刻 SQLITE_BUSY 报错：等最多 10 秒。
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(10));
         migrate(&mut conn)?;
         let (tx, mut rx) = mpsc::unbounded_channel::<Job>();
         std::thread::Builder::new()
             .name("panel-db".into())
             .spawn(move || {
                 while let Some(job) = rx.blocking_recv() {
-                    job(&mut conn);
+                    // 一条查询 panic 不能带走整个 actor 线程（之后所有 DB 调用全失败）。
+                    // panic 时 oneshot 已随之 drop，调用方会收到「丢了回复」；这里顺手回滚
+                    // 可能没提交的事务，让连接回到可用状态。
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        job(&mut conn);
+                    }));
+                    if r.is_err() {
+                        let _ = conn.execute_batch("ROLLBACK");
+                    }
                 }
             })
             .map_err(|e| format!("起 DB 线程失败: {e}"))?;

@@ -25,7 +25,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Duration as ChronoDuration, Local};
+use chrono::{DateTime, Duration as ChronoDuration};
+use crate::tz::Local;
 use serde::Serialize;
 use serde_json::Value as Json;
 use tokio::sync::{mpsc, oneshot};
@@ -841,6 +842,18 @@ pub fn kill_process_group(pid: u32) {
         .status();
 }
 
+/// 按字节上限取尾部，起点落在 UTF-8 字符边界上（不能直接 `len - n` 切，中文会 panic）。
+pub(crate) fn tail_str(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut start = s.len() - max_bytes;
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    &s[start..]
+}
+
 #[cfg(not(unix))]
 pub fn kill_process_group(pid: u32) {
     // Windows：node 一般是直接 exe（没有 shim 再包一层），直接子进程的 start_kill 够用。
@@ -1233,6 +1246,8 @@ struct ChildRun {
     started: i64,
     /// 用户点了「停止」⇒ killed 的措辞要写成手动停止，不是「超过预算」。
     stopped_by_user: bool,
+    /// 手动运行（带外动作）：失败熔断也不许动计划线。
+    manual: bool,
 }
 
 /// 排队中的一次运行。
@@ -1664,6 +1679,7 @@ impl Inner {
     /// 靠 catch_swallowed_beat 补跑（2026-12-04 实测）。
     fn sleep_hint(&self, now: DateTime<Local>) -> Duration {
         let mut best: Option<DateTime<Local>> = None;
+        let at_cap = self.children.len() >= crate::config::max_concurrent();
         for t in &self.tasks {
             if t.deleted_at.is_some()
                 || t.pending_adopt
@@ -1676,6 +1692,10 @@ impl Inner {
             }
             // 提前唤醒量要算进来，否则循环会睡到准点才醒。
             let at = trigger_at(t);
+            // 并发满时到期任务跑不了，等 ChildFinished 唤醒，不能睡成 1ms 空转。
+            if at_cap && at <= now {
+                continue;
+            }
             if best.is_none_or(|b| at < b) {
                 best = Some(at);
             }
@@ -2027,6 +2047,8 @@ impl Inner {
                 for p in names {
                     self.pump(&p).await;
                 }
+                // 刚才因为并发上限没派出去的到期任务，现在有槽位了
+                self.fire_due(Local::now()).await;
             }
             Cmd::SetJobState {
                 plugin,
@@ -3438,17 +3460,22 @@ impl Inner {
             todo.push(i);
         }
         for i in todo {
-            let (p, n, beat) = (
+            let (p, n, beat, beat_ms) = (
                 self.tasks[i].plugin.clone(),
                 self.tasks[i].name.clone(),
                 self.tasks[i].next_fire.format("%H:%M").to_string(),
+                self.tasks[i]
+                    .schedule
+                    .as_ref()
+                    .and_then(|sc| sc.next_base(now - ChronoDuration::seconds(90)))
+                    .map(|b| b.timestamp_millis())
+                    .unwrap_or_else(|| self.tasks[i].next_fire.timestamp_millis()),
             );
-            // 先把这一拍对齐到「刚才那一拍」，再派发 —— 否则 dispatch 记的是旧时刻
-            if let Some(sc) = self.tasks[i].schedule.as_ref() {
-                if let Some(b) = sc.next_base(now - ChronoDuration::seconds(90)) {
-                    self.tasks[i].base_fire = b;
-                    self.tasks[i].next_fire = b;
-                }
+            if self.children.len() >= crate::config::max_concurrent() {
+                break;
+            }
+            if self.plugin_busy(&self.tasks[i].plugin) {
+                continue;
             }
             self.log.emit(
                 &p,
@@ -3458,10 +3485,12 @@ impl Inner {
                     "任务 {n} 刚才那一拍没跑（面板自己的下一拍是 {beat}，按 cron 早该跑了），现在补跑"
                 ),
             );
-            self.tasks[i].last_beat_fired = Some(self.tasks[i].next_fire.timestamp_millis());
+            if self.spawn_child(i, false, None).await.is_err() {
+                continue;
+            }
+            self.tasks[i].last_beat_fired = Some(beat_ms);
             self.tasks[i].realign(now);
             self.persist_task(i);
-            self.spawn_child(i, false, None).await;
         }
     }
 
@@ -3573,15 +3602,20 @@ impl Inner {
                 self.persist_task(i);
                 continue;
             }
-            // 并发上限：满了就等这一拍（不丢，只是晚几秒起来）。
-            while self.children.len() >= crate::config::max_concurrent() {
-                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            // 并发上限：满了就停在这一拍（任务保持到期态）。
+            // 不能在 actor 里 sleep 等槽位 —— 槽位要等 ChildFinished 回到这个循环才释放，自锁。
+            // 子进程收尾后会再调一次 fire_due 接着派发。
+            if self.children.len() >= crate::config::max_concurrent() {
+                break;
             }
-            // 计划线先走：这一拍「已发生」，无论子进程成败都不再重复触发。
+            // 先派发，成功了再推计划线：建 run / 准备运行时失败时这一拍仍算到期，
+            // 不会被记成「已跑过」然后静默丢掉。
+            if self.spawn_child(i, false, None).await.is_err() {
+                continue;
+            }
             self.tasks[i].last_beat_fired = Some(self.tasks[i].next_fire.timestamp_millis());
             self.tasks[i].realign(now);
             self.persist_task(i);
-            self.spawn_child(i, false, None).await;
         }
         // 兜底：**在正常派发之后**再查「刚才那一拍是不是真的没跑」。
         //
@@ -3778,12 +3812,24 @@ impl Inner {
                 self.tasks[i].consecutive_failures = 0;
                 self.tasks[i].tripped = false;
                 self.tasks[i].trips = 0;
+                if was_tripped && !child.manual {
+                    self.tasks[i].realign(now);
+                }
             } else {
                 self.tasks[i].consecutive_failures += 1;
-                if self.tasks[i].consecutive_failures >= self.cfg.threshold {
+                if self.tasks[i].tripped
+                    || self.tasks[i].consecutive_failures >= self.cfg.threshold
+                {
                     self.tasks[i].tripped = true;
                     self.tasks[i].trips = self.tasks[i].trips.saturating_add(1);
                     self.tasks[i].consecutive_failures = 0;
+                    // 熔断冷却：把下一次到点钉到冷却终点（到点后再跑一次做半开重试）。
+                    // 计划线在派发时已经推到下一拍，这里不钉住的话冷却形同虚设。
+                    if !child.manual && self.tasks[i].schedule.is_some() {
+                        let until = now + cooldown_for(&self.cfg, self.tasks[i].trips);
+                        self.tasks[i].base_fire = until;
+                        self.tasks[i].next_fire = until;
+                    }
                 }
             }
             self.persist_task(i);
@@ -3803,7 +3849,12 @@ impl Inner {
     ///
     /// 定时任务与手动运行共用这一条路：先写 runs(pending) → 再 spawn → 记账。写库失败就只喊一声、不动计划线
     /// （下一拍 \(catch_swallowed_beat\) 会再来一次）。
-    async fn spawn_child(&mut self, idx: usize, manual: bool, params: Option<Json>) -> Option<i64> {
+    async fn spawn_child(
+        &mut self,
+        idx: usize,
+        manual: bool,
+        params: Option<Json>,
+    ) -> Result<Option<i64>, String> {
         let t = &self.tasks[idx];
         let (plugin, task, handler, budget, lead) = (
             t.plugin.clone(),
@@ -3838,11 +3889,11 @@ impl Inner {
         manual: bool,
         params: Option<Json>,
         lead_ms: u64,
-    ) -> Option<i64> {
+    ) -> Result<Option<i64>, String> {
         // 单测里**不起真进程**：`current_exe()` 那时是测试二进制，起出来只会是一堆噪音。
         // 真进程由 scripts/check-child-run.sh 端到端覆盖（那里有真二进制）。
         if cfg!(test) {
-            return None;
+            return Ok(None);
         }
         let started = Local::now().timestamp_millis();
         let evt = serde_json::json!({
@@ -3862,7 +3913,7 @@ impl Inner {
             Ok(id) => id,
             Err(e) => {
                 self.log.emit(&plugin, None, Level::Error, format!("建运行记录失败（这一拍不派发，下一拍会重来）: {e}"));
-                return None;
+                return Err(e);
             }
         };
         // 运行时来自 config 的 `plugins.runtime`（node / bun）。`plugins.runtime_llrt` 那份
@@ -3879,24 +3930,38 @@ impl Inner {
             match crate::runner::materialize(&self.data_dir) {
                 Ok(d) => Some(d),
                 Err(e) => {
-                    self.log.emit(&plugin, Some(run_id), Level::Error, format!("准备 node runner 失败（这一拍不派发）: {e}"));
-                    None
+                    let msg = format!("准备 node runner 失败（这一拍不派发）: {e}");
+                    self.log.emit(&plugin, Some(run_id), Level::Error, msg.clone());
+                    let _ = crate::runs::close_if_open(
+                        &self.db,
+                        &self.log,
+                        run_id,
+                        Local::now().timestamp_millis(),
+                        "error",
+                        Some(msg),
+                    )
+                    .await;
+                    return Err(e);
                 }
             }
         };
         // 插件的入口 import 的是 './panel-host.mjs'（转发到 runner 的 host 核心），
         // 两种运行时都要先把它落到插件根。落不下去就是「一跑就找不到模块」，
         // 比在这里直接失败更难查，所以这里就拒。
-        if runtime != "llrt" {
-            if let Err(e) = crate::runner::materialize(&self.data_dir) {
-                self.log.emit(&plugin, Some(run_id), Level::Error, format!("准备 node runner 失败（这一拍不派发）: {e}"));
-                return None;
-            }
-        }
         if let Some(pdir) = self.plugins_dir.as_ref() {
             if let Err(e) = crate::runner::ensure_plugin_host(pdir, &plugin, &runtime) {
-                self.log.emit(&plugin, Some(run_id), Level::Error, format!("写不了插件的 panel-host.mjs（这一拍不派发）: {e}"));
-                return None;
+                let msg = format!("写不了插件的 panel-host.mjs（这一拍不派发）: {e}");
+                self.log.emit(&plugin, Some(run_id), Level::Error, msg.clone());
+                let _ = crate::runs::close_if_open(
+                    &self.db,
+                    &self.log,
+                    run_id,
+                    Local::now().timestamp_millis(),
+                    "error",
+                    Some(msg),
+                )
+                .await;
+                return Err(e);
             }
         }
         // 令牌两种运行时都要发：llrt 子进程也用它回面板（set_job_* / 日志）。
@@ -3908,6 +3973,7 @@ impl Inner {
             token: token.clone(),
             started,
             stopped_by_user: false,
+            manual,
         };
         self.children.insert(run_id, child.clone());
         let tx = self.tx.clone();
@@ -4040,7 +4106,7 @@ impl Inner {
                 .ok()
                 .map(|b| String::from_utf8_lossy(&b).trim().to_string())
                 .filter(|t| !t.is_empty())
-                .map(|t| if t.len() > 2000 { t[t.len() - 2000..].to_string() } else { t });
+                .map(|t| tail_str(&t, 2000).to_string());
             if let Some(t) = stderr_tail.as_deref() {
                 if exit_code != Some(0) {
                     log.emit(&child.plugin, Some(run_id), Level::Error, format!("子进程报错: {t}"));
@@ -4053,7 +4119,7 @@ impl Inner {
             self.tasks[i].in_flight = true;
             self.tasks[i].run_started = Some(started);
         }
-        Some(run_id)
+        Ok(Some(run_id))
     }
     async fn dispatch(
         &mut self,
@@ -4088,8 +4154,9 @@ impl Inner {
             let rid = self.spawn_child(idx, manual, params_override).await;
             if let Some(r) = reply {
                 let _ = match rid {
-                    Some(id) => r.send(Ok(StartOutcome::Started { run_id: id })),
-                    None => r.send(Err("派发失败（见日志）".to_string())),
+                    Ok(Some(id)) => r.send(Ok(StartOutcome::Started { run_id: id })),
+                    Ok(None) => r.send(Err("派发失败（见日志）".to_string())),
+                    Err(e) => r.send(Err(e)),
                 };
             }
             return;

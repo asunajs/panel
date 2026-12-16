@@ -111,17 +111,23 @@ fn sources(kind: &str, version: &str, asset: &str, musl: bool) -> Vec<String> {
     out
 }
 
-/// SHASUMS256.txt 的地址（和资产同源）。
-fn sums_sources(kind: &str, version: &str) -> Vec<String> {
+/// SHASUMS256.txt 的地址（和资产同源，musl 资产也要带上 unofficial-builds）。
+fn sums_sources(kind: &str, version: &str, musl: bool) -> Vec<String> {
     if kind == "bun" {
         return crate::gh::rewrite_all(
             "https://github.com/oven-sh/bun/releases/latest/download/SHASUMS256.txt",
         );
     }
-    vec![
+    let mut out = vec![
         format!("https://npmmirror.com/mirrors/node/{version}/SHASUMS256.txt"),
         format!("https://nodejs.org/dist/{version}/SHASUMS256.txt"),
-    ]
+    ];
+    if musl {
+        out.push(format!(
+            "https://unofficial-builds.nodejs.org/download/release/{version}/SHASUMS256.txt"
+        ));
+    }
+    out
 }
 /// 从 SHASUMS256.txt 文本里按文件名取哈希。
 ///
@@ -281,7 +287,7 @@ pub async fn install(
     set_state(Some(InstallState {
         kind: kind.to_string(),
         phase: "downloading".to_string(),
-        started_ms: chrono::Local::now().timestamp_millis(),
+        started_ms: crate::tz::Local::now().timestamp_millis(),
         error: String::new(),
     }));
     let out = do_install(data_dir, kind, &version, &asset, log).await;
@@ -290,7 +296,7 @@ pub async fn install(
         Err(e) => set_state(Some(InstallState {
             kind: kind.to_string(),
             phase: "failed".to_string(),
-            started_ms: chrono::Local::now().timestamp_millis(),
+            started_ms: crate::tz::Local::now().timestamp_millis(),
             error: e.clone(),
         })),
     }
@@ -310,7 +316,7 @@ async fn do_install(
     let mut readings: Vec<String> = Vec::new();
     // ① 先取 SHASUMS：拿不到就**不装**（不装来路不明的二进制）。
     let mut want_sha: Option<String> = None;
-    for url in sums_sources(kind, version) {
+    for url in sums_sources(kind, version, musl) {
         match crate::install::download_with(&url, 8 * 1024 * 1024, false).await {
             Ok(bytes) => {
                 let text = String::from_utf8_lossy(&bytes).to_string();

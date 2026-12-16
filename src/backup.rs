@@ -246,49 +246,78 @@ pub async fn apply(plugins_dir: &Path, scripts: &Scripts, data: &Value) -> Resul
                 out_plugins.push(json!({ "name": name, "ok": false, "error": e }));
                 continue;
             }
-            // 目录式插件：清掉旧目录再按备份里的相对路径铺回去。
+            // 目录式插件：先铺到同目录临时目录，全部成功后再换上去；
+            // 中途失败原目录不动（先 remove_dir_all 再铺，失败就把现有插件删没了）。
             let root = plugins_dir.join(name);
-            let _ = tokio::fs::remove_dir_all(&root).await;
-            tokio::fs::create_dir_all(&root)
+            let staging = plugins_dir.join(format!(".restore-{name}-{}", std::process::id()));
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+            tokio::fs::create_dir_all(&staging)
                 .await
-                .map_err(|e| format!("建 {} 失败: {e}", root.display()))?;
+                .map_err(|e| format!("建 {} 失败: {e}", staging.display()))?;
             let mut put = 0usize;
-            for f in p["files"].as_array().cloned().unwrap_or_default() {
-                let rel = f["path"].as_str().unwrap_or_default();
-                // 只接受纯相对路径：`..`、绝对路径、Windows 盘符/前缀一律丢。
-                // 用 Component 判，不靠字符串 contains（`..\` 与 `C:\` 都要挡住）。
-                if rel.is_empty()
-                    || !std::path::Path::new(rel)
-                        .components()
-                        .all(|c| matches!(c, std::path::Component::Normal(_)))
-                {
-                    continue;
+            let fill: Result<(), String> = async {
+                for f in p["files"].as_array().cloned().unwrap_or_default() {
+                    let rel = f["path"].as_str().unwrap_or_default();
+                    // 只接受纯相对路径：`..`、绝对路径、Windows 盘符/前缀一律丢。
+                    // 用 Component 判，不靠字符串 contains（`..\` 与 `C:\` 都要挡住）。
+                    if rel.is_empty()
+                        || !std::path::Path::new(rel)
+                            .components()
+                            .all(|c| matches!(c, std::path::Component::Normal(_)))
+                    {
+                        continue;
+                    }
+                    let dst = staging.join(rel);
+                    if let Some(parent) = dst.parent() {
+                        let _ = tokio::fs::create_dir_all(parent).await;
+                    }
+                    if let Some(text) = f["source"].as_str() {
+                        crate::scripts::write_atomic(&dst, text.as_bytes())
+                            .await
+                            .map_err(|e| format!("写 {} 失败: {e}", dst.display()))?;
+                    } else if let Some(b64) = f["base64"].as_str() {
+                        use base64::Engine as _;
+                        let bytes = base64::engine::general_purpose::STANDARD
+                            .decode(b64)
+                            .map_err(|e| format!("{} 不是合法 base64: {e}", dst.display()))?;
+                        crate::scripts::write_atomic(&dst, &bytes)
+                            .await
+                            .map_err(|e| format!("写 {} 失败: {e}", dst.display()))?;
+                    }
+                    put += 1;
                 }
-                let dst = root.join(rel);
-                if let Some(parent) = dst.parent() {
-                    let _ = tokio::fs::create_dir_all(parent).await;
-                }
-                if let Some(text) = f["source"].as_str() {
-                    crate::scripts::write_atomic(&dst, text.as_bytes())
+                if put == 0 && !source.is_empty() {
+                    // 老格式（只有 source）：至少把入口写回去
+                    let dst = staging.join("index.js");
+                    crate::scripts::write_atomic(&dst, source.as_bytes())
                         .await
                         .map_err(|e| format!("写 {} 失败: {e}", dst.display()))?;
-                } else if let Some(b64) = f["base64"].as_str() {
-                    use base64::Engine as _;
-                    let bytes = base64::engine::general_purpose::STANDARD
-                        .decode(b64)
-                        .map_err(|e| format!("{} 不是合法 base64: {e}", dst.display()))?;
-                    crate::scripts::write_atomic(&dst, &bytes)
-                        .await
-                        .map_err(|e| format!("写 {} 失败: {e}", dst.display()))?;
                 }
-                put += 1;
+                Ok(())
             }
-            if put == 0 && !source.is_empty() {
-                // 老格式（只有 source）：至少把入口写回去
-                let dst = root.join("index.js");
-                crate::scripts::write_atomic(&dst, source.as_bytes())
-                    .await
-                    .map_err(|e| format!("写 {} 失败: {e}", dst.display()))?;
+            .await;
+            if let Err(e) = fill {
+                let _ = tokio::fs::remove_dir_all(&staging).await;
+                return Err(e);
+            }
+            let old = plugins_dir.join(format!(".old-{name}-{}", std::process::id()));
+            let _ = tokio::fs::remove_dir_all(&old).await;
+            let had_old = tokio::fs::try_exists(&root).await.unwrap_or(false);
+            if had_old {
+                if let Err(e) = tokio::fs::rename(&root, &old).await {
+                    let _ = tokio::fs::remove_dir_all(&staging).await;
+                    return Err(format!("替换 {} 失败: {e}", root.display()));
+                }
+            }
+            if let Err(e) = tokio::fs::rename(&staging, &root).await {
+                if had_old {
+                    let _ = tokio::fs::rename(&old, &root).await;
+                }
+                let _ = tokio::fs::remove_dir_all(&staging).await;
+                return Err(format!("替换 {} 失败: {e}", root.display()));
+            }
+            if had_old {
+                let _ = tokio::fs::remove_dir_all(&old).await;
             }
             written.push(name.to_string());
             out_plugins.push(json!({ "name": name, "ok": true, "files": put }));

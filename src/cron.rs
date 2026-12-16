@@ -15,7 +15,8 @@
 //! 或者带一堆用不上的时区/本地化依赖。这里用位图 + 分层跳转，核心逻辑约 150 行，
 //! 无额外依赖，也方便以后按需改语义（比如加 L/W/# 这类扩展）。
 
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, Local, TimeZone, Timelike};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike};
+use crate::tz::Local;
 use std::time::Duration;
 
 /// 单次 `next_after` 最多跳多少步，防止「永远匹配不到」的表达式把线程卡死
@@ -1134,7 +1135,7 @@ mod dst_tests {
     // 这两个 import 在 `cargo test` 里都用得到（Schedule::parse / Local::now）；
     // clippy 在不编测试目标的那一趟里会报「未使用」—— 别照删（pitfalls §64）。
     #[allow(unused_imports)]
-    use chrono::Local;
+    use crate::tz::Local;
     #[allow(unused_imports)]
     use super::Schedule;
 

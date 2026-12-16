@@ -41,11 +41,13 @@ fn apply_timezone(config_tz: Option<String>) -> Option<String> {
     match wanted.parse::<chrono_tz::Tz>() {
         Ok(tz) => {
             std::env::set_var("TZ", tz.name());
+            panel_lib::tz::set(tz.name());
             None
         }
         Err(_) => {
             let fallback = panel_lib::config::DEFAULT_TZ;
             std::env::set_var("TZ", fallback);
+            panel_lib::tz::set(fallback);
             Some(format!(
                 "调度时区 {wanted:?} 不是合法的 IANA 名称，已回退 {fallback}"
             ))
@@ -183,9 +185,9 @@ async fn main() -> Result<(), String> {
         log.emit("panel", None, Level::Info, note);
     }
     // 调度时区进日志：cron 偏 8 小时这类问题，第一眼就能对上。
-    // 偏移量取进程实际生效的（Windows 上 TZ 不生效，会在这里显形）。
+    // 偏移量取进程实际生效的时区（跨平台都走 tz 模块，不再依赖系统 Local）。
     let tz_env = std::env::var("TZ").unwrap_or_else(|_| "(未设置)".to_string());
-    let tz_hours = chrono::Local::now().offset().local_minus_utc() as f64 / 3600.0;
+    let tz_hours = panel_lib::tz::offset_seconds() as f64 / 3600.0;
     log.emit(
         "panel",
         None,

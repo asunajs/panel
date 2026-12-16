@@ -123,7 +123,7 @@ pub fn quiet_str(q: Option<(u16, u16)>) -> String {
 /// 本地时间「现在是第几分钟」。
 fn now_min() -> u16 {
     use chrono::Timelike;
-    let n = chrono::Local::now();
+    let n = crate::tz::Local::now();
     (n.hour() as u16) * 60 + (n.minute() as u16)
 }
 
@@ -580,7 +580,7 @@ pub fn render_title(tpl: &str, title: &str, level: &str, plugin: &str, task: Opt
     if tpl.trim().is_empty() {
         return title.to_string();
     }
-    let now = chrono::Local::now();
+    let now = crate::tz::Local::now();
     let out = tpl
         .replace("{{title}}", title)
         .replace("{{level}}", level)
@@ -972,7 +972,7 @@ pub fn route_view(r: &Route, cfg: &Config) -> Value {
             // 下一次什么时候发（界面上直接显示，不用心算）
             "next": crate::cron::Schedule::parse(&a.cron)
                 .ok()
-                .and_then(|sc| sc.next_base(chrono::Local::now()))
+                .and_then(|sc| sc.next_base(crate::tz::Local::now()))
                 .map(|d| d.timestamp_millis()),
         }),
     };
@@ -1029,8 +1029,9 @@ pub async fn record(
     store: &crate::config_store::ConfigStore,
     n: Notice,
 ) {
-    let title = clamp(&n.title, TITLE_MAX);
-    let body = clamp(&n.body, BODY_MAX);
+    // 落库前统一脱敏（和日志同一个 prepare_msg）：通知会进铃铛、发件箱与外部渠道。
+    let title = crate::log::prepare_msg(clamp(&n.title, TITLE_MAX));
+    let body = crate::log::prepare_msg(clamp(&n.body, BODY_MAX));
     let ts = now_ms();
     let (level, plugin, task, run_id) = (
         n.level.to_string(),
@@ -1094,6 +1095,14 @@ pub async fn record(
             return;
         }
     };
+    // 静音名单优先于一切规则（显式点名的事件也不该绕过 mute）。
+    let full = match n.task.as_deref() {
+        Some(t) => format!("{}/{}", n.plugin, t),
+        None => n.plugin.clone(),
+    };
+    if cfg.mute.iter().any(|m| m == &n.plugin || m == &full) {
+        return;
+    }
     let explicit = cfg.explicitly_wants_event(n.event, &n.plugin);
     if !explicit && !cfg.wants(n.level, &n.plugin, n.task.as_deref()) {
         return;
@@ -1268,8 +1277,8 @@ async fn enqueue_all(
                 }
             }
             tx.execute(
-                "DELETE FROM notify_outbox WHERE done=1 AND id NOT IN
-                 (SELECT id FROM notify_outbox WHERE done=1 ORDER BY id DESC LIMIT ?1)",
+                "DELETE FROM notify_outbox WHERE done IN (1,2) AND id NOT IN
+                 (SELECT id FROM notify_outbox WHERE done IN (1,2) ORDER BY id DESC LIMIT ?1)",
                 rusqlite::params![OUTBOX_KEEP],
             )
             .map_err(|e| e.to_string())?;
@@ -1480,6 +1489,9 @@ fn build_http(ch: &Channel, row: &Row, now_ms: i64) -> Result<HttpReq, String> {
         }
         Kind::Bark => {
             let base = ch.url.trim_end_matches('/');
+            if base.is_empty() {
+                return Err("bark 渠道缺 url".to_string());
+            }
             Ok(HttpReq::json(
                 format!("{base}/push"),
                 json!({
@@ -1493,6 +1505,9 @@ fn build_http(ch: &Channel, row: &Row, now_ms: i64) -> Result<HttpReq, String> {
         }
         Kind::Ntfy => {
             let base = ch.url.trim_end_matches('/');
+            if base.is_empty() {
+                return Err("ntfy 渠道缺 url".to_string());
+            }
             let url = if ch.topic.is_empty() {
                 base.to_string()
             } else {
@@ -1705,7 +1720,7 @@ async fn deliver(db: &Db, log: &LogHub, row: Row, ch: Option<&Channel>) {
         0
     };
     let (msg, cid, rid) = (errmsg.clone(), row.channel.clone(), row.id);
-    let _ = db
+    if let Err(e) = db
         .call(move |c| {
             c.execute(
                 "UPDATE notify_outbox SET attempts=?1,next_try=?2,last_error=?3,done=?4 WHERE id=?5",
@@ -1714,7 +1729,15 @@ async fn deliver(db: &Db, log: &LogHub, row: Row, ch: Option<&Channel>) {
             .map(|_| ())
             .map_err(|e| e.to_string())
         })
-        .await;
+        .await
+    {
+        log.emit(
+            "panel",
+            None,
+            Level::Error,
+            format!("通知发件箱回写失败（id={rid}）: {e}"),
+        );
+    }
     if done == 1 {
         log.emit(
             "panel",
@@ -1753,6 +1776,9 @@ pub async fn sweep(
     log: &LogHub,
     store: &crate::config_store::ConfigStore,
 ) -> Result<usize, String> {
+    // 单飞：30s 定时器与手动触发重叠时，同一行会被投递两次。
+    static SWEEP_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _guard = SWEEP_LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
     let now = now_ms();
     let rows = db
         .call(move |c| {
@@ -1823,7 +1849,7 @@ pub async fn fire_scheduled(
     store: &std::sync::Arc<crate::config_store::ConfigStore>,
 ) -> Result<usize, String> {
     let cfg = from_store(store)?;
-    let now = chrono::Local::now();
+    let now = crate::tz::Local::now();
     let now_ms = now.timestamp_millis();
     let mut fired = 0usize;
     for r in cfg.effective_routes() {
@@ -1863,10 +1889,10 @@ pub async fn fire_scheduled(
                 now_ms
             }
         };
-        let mut cursor = chrono::TimeZone::timestamp_millis_opt(&chrono::Local, last)
+        let mut cursor = chrono::TimeZone::timestamp_millis_opt(&crate::tz::Local, last)
             .single()
             .unwrap_or(now);
-        let mut due: Option<chrono::DateTime<chrono::Local>> = None;
+        let mut due: Option<chrono::DateTime<crate::tz::Local>> = None;
         // 最多往前找 8 个点，够覆盖「停机一天」；再多的只取最后一个
         for _ in 0..8 {
             let Some(next) = sched.next_base(cursor) else {
@@ -1896,7 +1922,10 @@ pub async fn fire_scheduled(
             at: now_ms,
             title: title.clone(),
         };
-        enqueue_all(db, log, &[item], &body, &payload, now_ms, cfg.dedupe_secs).await;
+        let ids = enqueue_all(db, log, &[item], &body, &payload, now_ms, cfg.dedupe_secs).await;
+        if ids.is_empty() {
+            continue;
+        }
         let rid = r.id.clone();
         let ts = when.timestamp_millis();
         db.call(move |c| {
@@ -1925,7 +1954,7 @@ async fn scheduled_content(
     db: &Db,
     r: &Route,
     at: &At,
-    when: chrono::DateTime<chrono::Local>,
+    when: chrono::DateTime<crate::tz::Local>,
 ) -> (String, String) {
     let name = if r.name.is_empty() {
         r.id.clone()
@@ -2273,6 +2302,6 @@ pub async fn mark_read(db: &Db, ids: Option<Vec<i64>>) -> Result<(), String> {
 #[path = "notify_tests.rs"]
 mod notify_tests;
 
-#[cfg(all(test, feature = "llrt"))]
+#[cfg(test)]
 #[path = "notify_outbox_tests.rs"]
 mod outbox_tests;

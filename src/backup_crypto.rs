@@ -23,12 +23,14 @@
 //! 头部带 `plaintext_len`：块流本身不含总长，**没有它就无法发现「最后一个块被删掉」**。
 
 use base64::Engine as _;
-use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use std::io::{Read, Write};
 use std::path::Path;
 
-const MAGIC: &[u8; 8] = b"PANELBK1";
+const MAGIC: &[u8; 8] = b"PANELBK2";
+/// 旧版（头部未认证）密文仍可解密，新写的统一用 v2。
+const MAGIC_V1: &[u8; 8] = b"PANELBK1";
 const INFO: &[u8] = b"panel-backup-v1";
 const CHUNK: usize = 64 * 1024;
 const HEADER: usize = 8 + 32 + 8 + 8;
@@ -123,12 +125,12 @@ pub fn encrypt_to(src: &Path, dst: &Path, recipient: &str) -> Result<u64, String
 
     let mut input = std::fs::File::open(src).map_err(|e| format!("读 {}: {e}", src.display()))?;
     let mut out = std::fs::File::create(dst).map_err(|e| format!("写 {}: {e}", dst.display()))?;
-    out.write_all(MAGIC).map_err(|e| format!("写头失败: {e}"))?;
-    out.write_all(eph_pub.as_bytes())
-        .map_err(|e| format!("写头失败: {e}"))?;
-    out.write_all(&prefix).map_err(|e| format!("写头失败: {e}"))?;
-    out.write_all(&plain_len.to_le_bytes())
-        .map_err(|e| format!("写头失败: {e}"))?;
+    let mut header = [0u8; HEADER];
+    header[..8].copy_from_slice(MAGIC);
+    header[8..40].copy_from_slice(eph_pub.as_bytes());
+    header[40..48].copy_from_slice(&prefix);
+    header[48..56].copy_from_slice(&plain_len.to_le_bytes());
+    out.write_all(&header).map_err(|e| format!("写头失败: {e}"))?;
 
     let mut buf = vec![0u8; CHUNK];
     let mut ctr: u32 = 0;
@@ -139,7 +141,13 @@ pub fn encrypt_to(src: &Path, dst: &Path, recipient: &str) -> Result<u64, String
         }
         let nonce = chunk_nonce(&prefix, ctr);
         let ct = cipher
-            .encrypt(Nonce::from_slice(&nonce), &buf[..n])
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: &buf[..n],
+                    aad: &header,
+                },
+            )
             .map_err(|_| "加密失败".to_string())?;
         out.write_all(&ct).map_err(|e| format!("写密文失败: {e}"))?;
         ctr = ctr
@@ -182,7 +190,8 @@ fn decrypt_to_inner(src: &Path, dst: &Path, secret: &str) -> Result<u64, String>
     let mut header = [0u8; HEADER];
     f.read_exact(&mut header)
         .map_err(|_| format!("{} 太短，不是备份密文", src.display()))?;
-    if &header[..8] != MAGIC {
+    let v2 = &header[..8] == MAGIC;
+    if !v2 && &header[..8] != MAGIC_V1 {
         return Err(format!("{} 不是本面板的加密备份（魔数不对）", src.display()));
     }
     let mut eph_pub = [0u8; 32];
@@ -207,8 +216,15 @@ fn decrypt_to_inner(src: &Path, dst: &Path, secret: &str) -> Result<u64, String>
             break;
         }
         let nonce = chunk_nonce(&prefix, ctr);
+        let aad: &[u8] = if v2 { &header } else { &[] };
         let pt = cipher
-            .decrypt(Nonce::from_slice(&nonce), &buf[..n])
+            .decrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: &buf[..n],
+                    aad,
+                },
+            )
             .map_err(|_| format!("第 {ctr} 块解密失败：私钥不对，或者密文被改过/截断了"))?;
         out.write_all(&pt).map_err(|e| format!("写明文失败: {e}"))?;
         written += pt.len() as u64;
@@ -231,7 +247,7 @@ fn decrypt_to_inner(src: &Path, dst: &Path, secret: &str) -> Result<u64, String>
 pub fn looks_encrypted(path: &Path) -> bool {
     let mut buf = [0u8; 8];
     match std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut buf)) {
-        Ok(()) => &buf == MAGIC,
+        Ok(()) => &buf == MAGIC || &buf == MAGIC_V1,
         Err(_) => false,
     }
 }

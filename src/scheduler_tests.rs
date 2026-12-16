@@ -351,7 +351,7 @@ fn cancel_text_is_human() {
     /// `@every 5s` 从 T 起、醒来时已是 T+30s → 中间有 6 个下次时刻（5/10/15/20/25/30 秒）。
     #[test]
     fn a_suspended_process_reports_how_many_beats_it_missed() {
-        let t0 = chrono::Local::now();
+        let t0 = crate::tz::Local::now();
         let s = crate::cron::Schedule::parse("@every 5s").unwrap();
         assert_eq!(skipped_beats(&s, t0, t0 + ChronoDuration::seconds(30)), 6);
         assert_eq!(skipped_beats(&s, t0, t0 + ChronoDuration::seconds(4)), 0, "没跨过下一拍");
@@ -523,11 +523,11 @@ fn a_manual_run_does_not_eat_the_next_scheduled_beat() {
     assert!(t.schedule.is_some(), "这条应当有节奏");
     let cfg = crate::scheduler::TripConfig::default();
     // 手动跑一次：计划线一个字节都不许动
-    t.advance(&cfg, chrono::Local::now(), None, true);
+    t.advance(&cfg, crate::tz::Local::now(), None, true);
     assert_eq!(t.next_fire, before, "手动跑完下一拍被推走了");
     assert_eq!(t.runs, 1, "但记账照常");
     // 定时跑一次：正常推进到下一拍
-    t.advance(&cfg, chrono::Local::now(), None, false);
+    t.advance(&cfg, crate::tz::Local::now(), None, false);
     assert!(t.next_fire > before, "定时跑完应当推进");
 }
 

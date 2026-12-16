@@ -74,7 +74,10 @@ fn random_token() -> String {
             .map(|d| d.as_nanos())
             .unwrap_or(0),
     );
-    format!("{:016x}{:016x}", h.finish(), h.finish())
+    let a = h.finish();
+    h.write_u8(1);
+    let b = h.finish();
+    format!("{a:016x}{b:016x}")
 }
 
 /// 从请求头取令牌并校验；顺便把「令牌属于谁」带出来。
@@ -465,11 +468,15 @@ pub async fn declare(
             "PANEL_HOST_URL",
             std::env::var("PANEL_HOST_URL").unwrap_or_else(|_| "http://127.0.0.1:8787".to_string()),
         );
-    let out = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
-        .await
+    let waited = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        cmd.kill_on_drop(true).output(),
+    )
+    .await;
+    global().revoke(&token);
+    let out = waited
         .map_err(|_| format!("插件 {plugin} 的声明超时（60 秒）"))?
         .map_err(|e| format!("起声明进程失败（{e}）：如果 node 不在面板的 PATH 里，在设置里填 plugins.runtime_bin（例如 /usr/local/bin/node）"))?;
-    global().revoke(&token);
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("插件 {plugin} 声明失败: {}", err.trim().chars().take(400).collect::<String>()));

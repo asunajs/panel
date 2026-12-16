@@ -594,3 +594,45 @@ async fn drain_waits_for_running_scripts_and_rejects_new_ones() {
     assert_eq!(status, "ok", "取消后要恢复接单: {error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn set_meta_changes_schedule_without_touching_the_file() {
+    let dir = tmpdir("meta");
+    let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+    let s = mk(db.clone(), &dir);
+    s.save("a.sh", "sh", "#!/bin/sh\necho hi\n", meta("", None, 10_000, true))
+        .await
+        .unwrap();
+    let before = std::fs::read_to_string(dir.join("a.sh")).unwrap();
+    let out = s
+        .set_meta(
+            "a.sh",
+            Some("任务名".into()),
+            Some(Some("0 10 * * *".into())),
+            Some(5_000),
+            Some(false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out["title"], "任务名");
+    assert_eq!(out["cron"], "0 10 * * *");
+    assert_eq!(out["budget_ms"], 5000);
+    assert_eq!(out["enabled"], false);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.sh")).unwrap(),
+        before,
+        "源码不该被碰"
+    );
+    // 清空计划 = 回到手动
+    let out = s
+        .set_meta("a.sh", None, Some(None), None, None)
+        .await
+        .unwrap();
+    assert!(out["cron"].is_null());
+    assert!(out["next_at"].is_null());
+    // 非法 cron 要报
+    assert!(s
+        .set_meta("a.sh", None, Some(Some("不是表达式".into())), None, None)
+        .await
+        .is_err());
+}

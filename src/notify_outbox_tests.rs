@@ -105,7 +105,6 @@ fn one_shot(status: &str) -> u16 {
 
 #[tokio::test]
 async fn a_delivered_notice_is_marked_done() {
-    crate::engine::global_inits();
     let db = mkdb();
     let log = LogHub::new(db.clone());
     let port = one_shot("200 OK");
@@ -120,7 +119,6 @@ async fn a_delivered_notice_is_marked_done() {
 
 #[tokio::test]
 async fn a_failed_delivery_schedules_the_first_backoff() {
-    crate::engine::global_inits();
     let db = mkdb();
     let log = LogHub::new(db.clone());
     let id = seed(&db, "hook", "{}").await;
@@ -139,7 +137,6 @@ async fn a_failed_delivery_schedules_the_first_backoff() {
 
 #[tokio::test]
 async fn backoff_grows_and_then_gives_up() {
-    crate::engine::global_inits();
     let db = mkdb();
     let log = LogHub::new(db.clone());
     let id = seed(&db, "hook", "{}").await;
@@ -176,7 +173,6 @@ async fn backoff_grows_and_then_gives_up() {
 
 #[tokio::test]
 async fn a_channel_that_vanished_from_the_config_gives_up_at_once() {
-    crate::engine::global_inits();
     let db = mkdb();
     let log = LogHub::new(db.clone());
     let id = seed(&db, "gone", "{}").await;

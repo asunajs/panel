@@ -89,6 +89,7 @@ pub mod smtp;
 pub mod token_cli;
 pub mod update;
 pub mod ssrf;
+pub mod tz;
 pub mod stats;
 pub mod storage;
 pub mod upload;

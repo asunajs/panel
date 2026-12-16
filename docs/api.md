@@ -612,7 +612,7 @@ POST /api/notify/channels              ← 渠道对象（id 可省）        �
 PATCH/DELETE /api/notify/channels/{id}                            → { ok, channels[] }
 POST /api/notify/channels/{id}/toggle                             → { ok, enabled, channels[] }
 POST /api/notify/channels/{id}/duplicate                          → { ok, id, channels[] }
-POST /api/notify/channels/{id}/test                               → { ok, results[] }
+POST /api/notify/test                 ← { channel? }               → { ok, results[] }
 POST /api/notify/routes                ← 推送对象（id 可省）        → { ok, routes[] }
 PATCH/DELETE /api/notify/routes/{id}                              → { ok, routes[] }
 POST /api/notify/routes/{id}/toggle                               → { ok, enabled, routes[] }

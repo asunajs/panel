@@ -61,6 +61,13 @@ function isCronEvery(c) {
 	};
 	/** `Intl` 认的时区名。取不到就退回 UTC —— 预览宁可差 8 小时，也不能抛异常。 */
 	function defaultTimezone() {
+		const server = globalThis.__panelTz;
+		if (typeof server === "string" && server) {
+			try {
+				new Intl.DateTimeFormat("en-US", { timeZone: server });
+				return server;
+			} catch {}
+		}
 		try {
 			return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 		} catch {
@@ -561,8 +568,6 @@ function isCronEvery(c) {
 				}
 			}
 			date = addDays(date, 1);
-			// 窗口类型按天推进（every:week 暂按每 7 天一次处理）
-			if (j.every === "week" && i % 7 !== 6) date = date;
 			if (j.every === "week") break;
 		}
 	}
@@ -741,7 +746,23 @@ function isCronEvery(c) {
 				d: p.d,
 				wd: p.wd
 			};
-			if (c.min.has(p.mi) && c.hour.has(p.h) && cronMatches(c, date, p.h, p.mi, 0)) {
+			if (!c.month.has(p.mo)) {
+				// 整月不匹配：跳到下个本地日 00:00（夏令时那天会落在 23:00/01:00，下轮再校）
+				cur += ((24 - p.h) * 60 - p.mi) * 6e4;
+				continue;
+			}
+			const domOk = c.dom.has(p.d);
+			const dowOk = c.dow.has(p.wd);
+			const dayOk = c.domStar && c.dowStar || (c.domStar ? dowOk : c.dowStar ? domOk : domOk || dowOk);
+			if (!dayOk) {
+				cur += ((24 - p.h) * 60 - p.mi) * 6e4;
+				continue;
+			}
+			if (!c.hour.has(p.h)) {
+				cur += (60 - p.mi) * 6e4;
+				continue;
+			}
+			if (c.min.has(p.mi) && cronMatches(c, date, p.h, p.mi, 0)) {
 				// 秒字段：在本分钟内按秒展开
 				const secs = [...c.sec].sort((x, y) => x - y);
 				for (const ss of secs) {

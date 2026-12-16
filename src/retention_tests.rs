@@ -262,7 +262,7 @@ fn minute_offset_is_stable_and_off_the_hour() {
 #[test]
 fn next_run_at_never_lands_on_the_hour() {
     use chrono::Timelike;
-    let base = chrono::Local::now();
+    let base = crate::tz::Local::now();
     for m in [3u32, 7, 30, 52] {
         let t = next_run_at(base, m);
         assert_eq!(t.minute(), m);

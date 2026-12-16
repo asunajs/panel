@@ -894,6 +894,9 @@ async function main() {
   // 任务页：种子插件的 cron 任务要在表里，点「暂停」后状态真的变
   await js("location.hash = '#tasks'");
   await sleep(1200);
+  // 手动任务默认折叠：后面的断言要找到 seed/ok、slow、zz 这些 handler 任务行
+  const manualShown = await js("document.getElementById('tasks-show-manual').getAttribute('aria-pressed')");
+  if (manualShown !== 'true') { await js("document.getElementById('tasks-show-manual').click()"); await sleep(300); }
   const taskRows = JSON.parse(await js(
     "JSON.stringify([...document.querySelectorAll('#tasks-body tr')].map(tr=>tr.innerText.replace(/\\s+/g,' ')))"));
   check('任务表里有 seed/tick', taskRows.some((t) => t.includes('seed') && t.includes('tick')),

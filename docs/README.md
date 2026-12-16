@@ -1,12 +1,11 @@
 # panel-llrt
 
-用 [LLRT](https://github.com/awslabs/llrt)（Rust + QuickJS-ng）重写的插件面板。
+Rust（axum + SQLite）写的插件面板：插件与外部脚本都以独立 Node / Bun 子进程运行，
+面板管文件、调度、日志、通知与界面，不再内嵌 JS 运行时（LLRT 已下线）。
 **这是重写，不是重构**：基线是原 QuickJS 那一支（`rust-plugin-panel` 的 `b252bd0`），
 旧的有问题的东西直接抛弃：**不为上一代插件契约留适配层**。
 （注意范围：这条只管「迁就一个已经不用了的旧接口」。防挂死的超时、失败回退、
 可观测性日志这些**兜底**不在此列 —— 判据见 [AGENTS.md](../AGENTS.md) 工程纪律第 5 条。）
-
-核心动机：**不再自己拥有 JS 运行时语义**。能用 LLRT 的就不手写。
 
 ## 怎么把面板和插件分开（谁来写哪一层）
 
@@ -47,7 +46,7 @@
 ## 从零构建
 
 ```bash
-cargo build && cargo test      # 511 passed，零 warning
+cargo build && cargo test
 ```
 
 **离线可构建**：仓库里带了 `vendor/llrt/bundle/js`（168K）。它是 LLRT 的 JS 侧字节码源，
@@ -94,11 +93,14 @@ node tools/bundle/build.mjs                   # 重写 vendor/llrt/bundle/js
 
 ## 门禁（`scripts/`）
 
-`gate.sh` 一把跑完 16 道（`fast` 只跑不起面板的那几条）：`ui-check.mjs`、`ui-kit-check.mjs`、
-`check-docs.sh`、`check-pitfalls.sh`、`check-unsafe-budget.sh`、`check-web-build.sh`、
-`check-lazy-load.sh`、`check-wake.sh`、`check-catchup.sh`、`check-cron-owner.sh`、
-`check-task-delete.sh`、`check-token-change.sh`、`check-plugin-boundary.sh`、
-`check-plugin-style.mjs`、`check-css-tokens.py`、`deploy-daily.sh`（部署到 3030）。
+`gate.sh` 一把跑完（`fast` 只跑不起面板的 16 条：`cargo test`、`cargo test --features llrt`、
+`cargo clippy`、`check-docs.sh`、`check-pitfalls.sh`、`check-unsafe-budget.sh`、
+`check-css-tokens.py`、`check-plugin-style.mjs`、`check-phone-leak.mjs`、`check-ui-pack`、
+`check-plugin-shared.mjs`、`check-plugin-compat.mjs`、`check-plugin-host-exports.mjs`、
+`check-web-build.sh`、`check-ts.sh`、`schedule-check.mjs`）；完整模式另起面板跑
+`ui-kit-check.mjs`、`ui-check.mjs` 与 `check-wake` / `check-catchup` / `check-cron-owner` /
+`check-task-delete` / `check-token-change` / `check-plugin-boundary` /
+`check-single-instance` / `check-child-run` 端到端。
 提交前至少：cargo test + ui-check + check-docs + check-pitfalls。
 
 ## 本机实例与发版
@@ -145,7 +147,7 @@ node tools/bundle/build.mjs                   # 重写 vendor/llrt/bundle/js
 | [host-api.md](host-api.md) | host API：能力、限额、SSRF 门、日志脱敏 |
 | [plugins.md](plugins.md) | 插件生命周期、自带界面、上传规则、与旧面板的对照 |
 | [api.md](api.md) | HTTP API：请求体/查询参数（多余或写错一律 400）、鉴权与会话 |
-| [engine.md](engine.md) | LLRT 嵌入形态、隔离模型、两条预算、定时器坑 |
+| [engine.md](engine.md) | 引擎历史：LLRT 下线前的嵌入形态、隔离模型、两条预算、定时器坑 |
 | [scheduler.md](scheduler.md) | 调度：任务状态、熔断、时钟回拨、休眠补跑 |
 | [ui.md](ui.md) | 界面与界面门禁（scripts/ui-check.mjs / ui-e2e.mjs） |
 | [windows.md](windows.md) | Windows：现状、缺口、分步计划、验收表 |

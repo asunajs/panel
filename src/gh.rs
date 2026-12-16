@@ -163,7 +163,7 @@ pub async fn check_cli() -> Result<(), String> {
         for cand in rewrite_all(url) {
             let t0 = std::time::Instant::now();
             let mut req = client.get(&cand);
-            if !c.token.is_empty() {
+            if !c.token.is_empty() && cand == url {
                 req = req.header("authorization", format!("Bearer {}", c.token));
             }
             match req.send().await {

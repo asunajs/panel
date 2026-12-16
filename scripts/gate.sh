@@ -28,7 +28,8 @@ run() {  # run <名字> <命令...>
 # 两套都跑：默认（面板不带引擎）与被 gate 的 llrt 构建（panel-js / 引擎相关测试）。
 run "cargo test"        cargo test --offline
 run "cargo test llrt"   cargo test --offline --features llrt
-run "cargo clippy"      bash -c 'cargo clippy --offline --all-targets 2>&1 | grep -E "^(warning|error)[: ]" | grep -v vendor | grep -q . && exit 1 || exit 0'
+run "cargo clippy"      bash -c 'o=$(cargo clippy --offline --all-targets 2>&1); rc=$?; printf "%s\n" "$o" | grep -E "^(warning|error)[: ]" | grep -v vendor | grep -q . && exit 1; exit $rc'
+run "schedule-check"    node scripts/schedule-check.mjs
 run "check-docs"        bash scripts/check-docs.sh
 run "check-pitfalls"    bash scripts/check-pitfalls.sh
 run "check-unsafe-budget" bash scripts/check-unsafe-budget.sh
