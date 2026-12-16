@@ -715,6 +715,20 @@ console.log(await import('node:crypto').then(m => typeof m.createHash));</textar
       </div>
     </div>
 
+    <!-- 发现新版时自动弹一次：展示更新日志，让用户决定更新还是稍后。 -->
+    <div class="modal hidden" id="update-prompt" role="dialog" aria-modal="true" aria-labelledby="update-prompt-title">
+      <div class="modal-backdrop" data-close="1"></div>
+      <div class="modal-card wide">
+        <h2 id="update-prompt-title">发现新版本</h2>
+        <div class="changelog-body" id="update-prompt-body"></div>
+        <div class="modal-actions">
+          <button class="btn" type="button" id="update-prompt-skip">不再提示这个版本</button>
+          <button class="btn" type="button" data-close="1">稍后</button>
+          <button class="btn btn-primary" type="button" id="update-prompt-now">立即更新</button>
+        </div>
+      </div>
+    </div>
+
     <div class="modal hidden" id="confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
       <div class="modal-backdrop" data-close="1"></div>
       <div class="modal-card">

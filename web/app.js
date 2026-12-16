@@ -7181,6 +7181,7 @@ async function checkUpdate(force) {
 		};
 	}
 	renderUpdate();
+	maybePromptUpdate();
 	return state.update;
 }
 /// 顶栏那个 pill + 设置页那块，都从这一处渲染。
@@ -7453,11 +7454,7 @@ function pickChangelog(version) {
 * 以前用 pre 原样贴：**粗体** 和反引号代码在纯文本里就是一堆符号，像没排完版（2026-11-29 截图）。
 * 只认三种：## 标题、- 列表、**粗体** / 反引号代码。不 innerHTML、不外链。
 */
-function openChangelog(title, text, note) {
-	const box = $("changelog-body");
-	const t = $("changelog-title");
-	if (!box) return;
-	if (t) t.textContent = title || "更新内容";
+function renderChangelogBody(box, text, note) {
 	clear(box);
 	const body = String(text || "").trim();
 	if (note) box.append(el("p", "changelog-note", note));
@@ -7468,6 +7465,13 @@ function openChangelog(title, text, note) {
 		renderChangelog(doc, body);
 		box.append(doc);
 	}
+}
+function openChangelog(title, text, note) {
+	const box = $("changelog-body");
+	const t = $("changelog-title");
+	if (!box) return;
+	if (t) t.textContent = title || "更新内容";
+	renderChangelogBody(box, text, note);
 	$("changelog").classList.remove("hidden");
 }
 /** 行级只认 ## 与 - ；行内只认粗体与反引号代码。反引号用 fromCharCode 取，源码里不写它。 */
@@ -7515,30 +7519,42 @@ function renderChangelog(root, text) {
 		root.append(p);
 	}
 }
-/// 版本变了就自动弹一次更新内容（每个版本只弹一次，记在本机）。
-function maybeAnnounceVersion() {
-	const v = String(state.version || "").replace(/^v/, "");
+/// 检测到有新版本就弹一次：给出更新内容和「立即更新 / 稍后 / 不再提示」。
+/// 每个版本只自动弹一次（记在本机）；顶栏 pill 和设置页入口仍保留。
+function maybePromptUpdate() {
+	const u = state.update || {};
+	if (!u.has_update || u.skipped) return;
+	const v = String(u.latest || "").replace(/^v/, "");
 	if (!v) return;
 	let seen = "";
 	try {
-		seen = localStorage.getItem("panel.seen-version") || "";
+		seen = localStorage.getItem("panel.update-prompted") || "";
 	} catch (_) {
 		seen = "";
 	}
-	if (!seen) {
-		// 第一次打开不弹历史：只记下来，免得升级当天就糊一脸。
-		try {
-			localStorage.setItem("panel.seen-version", v);
-		} catch (_) {}
-		return;
-	}
 	if (seen === v) return;
-	const picked = pickChangelog(v);
 	try {
-		localStorage.setItem("panel.seen-version", v);
+		localStorage.setItem("panel.update-prompted", v);
 	} catch (_) {}
-	const note = picked.text && !picked.exact ? "没有 " + v + " 的单独说明，下面是 " + (picked.version || "上一版") + " 的：" : null;
-	openChangelog("已更新到 " + v, picked.text, note);
+	const picked = pickChangelog(v);
+	const meta = "当前 " + (u.current || state.version || "?") + " → " + v;
+	const note = picked.text && !picked.exact ? meta + "；没有 " + v + " 的单独说明，下面是 " + (picked.version || "上一版") + " 的：" : meta;
+	const title = $("update-prompt-title");
+	if (title) title.textContent = "发现新版本 " + v;
+	const box = $("update-prompt-body");
+	if (!box) return;
+	renderChangelogBody(box, picked.text, note);
+	const now = $("update-prompt-now");
+	if (now) now.onclick = () => {
+		$("update-prompt")?.classList.add("hidden");
+		downloadUpdate(null);
+	};
+	const skip = $("update-prompt-skip");
+	if (skip) skip.onclick = () => {
+		$("update-prompt")?.classList.add("hidden");
+		skipUpdate(v);
+	};
+	$("update-prompt")?.classList.remove("hidden");
 }
 /** 用本机已有的二进制暂存更新（自己构建的那台机器走这条，不绕 GitHub）。 */
 async function stageLocal(path, version, btn) {
@@ -8463,7 +8479,6 @@ async function refresh() {
 		$("topbar-logout").classList.toggle("hidden", !state.auth);
 		state.loaded = true;
 		setText($("version"), "v" + (state.version || "—"));
-		maybeAnnounceVersion();
 		setText($("auth-state"), state.auth ? "令牌已启用" : "未启用令牌");
 		// 能读到 /api/state 就说明凭据是通的（请求头或会话 cookie），不用再看 state.token
 		showGate(false);

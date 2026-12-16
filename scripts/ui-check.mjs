@@ -1918,7 +1918,27 @@ async function main() {
   check('设置页的更新说明渲染成 Markdown（不留 ** 与 ##）',
     notesBox.found && notesBox.strong && notesBox.items === 2 && !/\*\*|##/.test(notesBox.text),
     JSON.stringify(notesBox));
-  await js("state.update={};1");
+  const promptOpen = JSON.parse(await js(
+    "JSON.stringify((()=>{localStorage.removeItem('panel.update-prompted');" +
+    "state.update={current:'9.9.8',latest:'9.9.9',has_update:true,show:true,skipped:false," +
+    "notes_latest:'9.9.9（2026-01-01）\\n- 新版本的说明'};" +
+    "maybePromptUpdate();" +
+    "const m=document.getElementById('update-prompt');" +
+    "const b=document.getElementById('update-prompt-body');" +
+    "return {hidden:m.classList.contains('hidden'),title:document.getElementById('update-prompt-title').textContent," +
+    "text:b.textContent,buttons:[...m.querySelectorAll('.modal-actions button')].map(x=>x.textContent.trim())};})())"
+  ));
+  check('发现新版时自动弹窗给出更新说明与三个选择',
+    promptOpen.hidden === false && /9\.9\.9/.test(promptOpen.title) && /新版本的说明/.test(promptOpen.text) &&
+    promptOpen.buttons.join('|') === '不再提示这个版本|稍后|立即更新',
+    JSON.stringify(promptOpen));
+  const promptAgain = JSON.parse(await js(
+    "JSON.stringify((()=>{document.getElementById('update-prompt').classList.add('hidden');" +
+    "maybePromptUpdate();" +
+    "return {hidden:document.getElementById('update-prompt').classList.contains('hidden')};})())"
+  ));
+  check('同一版本只自动弹一次', promptAgain.hidden === true, JSON.stringify(promptAgain));
+  await js("localStorage.removeItem('panel.update-prompted');state.update={};1");
 
   check('点「更新内容」弹出更新日志（粗体/代码/列表都渲染出来，不留 ** 原文）',
     logModal.hidden === false && logModal.strong && logModal.code && logModal.list &&
