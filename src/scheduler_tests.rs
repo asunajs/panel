@@ -554,3 +554,71 @@ fn a_job_state_for_an_unloaded_plugin_is_replayed_once_it_loads() {
     t.blockers = vec!["没登录".to_string()];
     assert_eq!(t.blockers.len(), 1);
 }
+
+// ---------------------------------------------------------------- 子进程事件里的 early
+//
+// 一条任务一个进程之后，插件拿到的 `scheduledAt` 从事件里的 `early` + `lead_ms`
+// 合成（`now + (early ? lead : 0)`）。写死 false 时，09:58 醒来那一拍会被插件记成
+// 09:58，按整点匹配的计划全部不命中（兑换「一直不抢」的根因之一）。
+
+#[test]
+fn child_event_carries_early_when_dispatched_ahead_of_plan() {
+    let mut t = task("0 10 * * *");
+    t.next_fire = Local::now() + ChronoDuration::minutes(2);
+    t.lead_ms = 120_000;
+    // 触发时刻 = 计划时刻 − 提前量；在它到点之际派发，此时还没到计划时刻
+    let fire_now = trigger_at(&t);
+    assert!(fire_now < t.next_fire, "提前量那一拍本来就该早于计划时刻");
+
+    let evt = child_event("p", "t", false, None, fire_now < t.next_fire, t.lead_ms);
+    assert_eq!(
+        evt.get("early").and_then(Json::as_bool),
+        Some(true),
+        "提前量那一拍要 early=true：{evt}"
+    );
+    assert_eq!(evt.get("lead_ms").and_then(Json::as_u64), Some(120_000));
+    assert_eq!(evt.get("manual").and_then(Json::as_bool), Some(false));
+
+    // 到点后（或迟到补跑）派发不是提前：early=false
+    let late = t.next_fire + ChronoDuration::seconds(1);
+    let evt2 = child_event("p", "t", false, None, late < t.next_fire, t.lead_ms);
+    assert_eq!(
+        evt2.get("early").and_then(Json::as_bool),
+        Some(false),
+        "过了计划时刻不算提前"
+    );
+}
+
+// ---------------------------------------------------------------- 提前量派发之后要推进到下一拍
+//
+// 以前 `fire_due` 派发成功后调 `realign(now)`：带提前量时 now < next_fire，
+// `next_base(now)` 还是同一拍 ⇒ `trigger_at` 仍 <= now ⇒ 这一拍仍算到期，
+// 子进程一退就再派一次（2026-12-28 用户日志：09:59:56–10:00:02 六秒内 4 次「兑换」）。
+
+#[test]
+fn a_beat_dispatched_in_the_lead_window_advances_to_the_next_beat() {
+    let mut t = task("0 10,12,16,20 * * *");
+    let plan = t.next_fire;
+    t.lead_ms = 60_000;
+    let fire_now = trigger_at(&t);
+    assert!(fire_now < plan, "提前量那一拍本来就该早于计划时刻");
+
+    t.skip_fired_beat(fire_now);
+
+    assert!(t.next_fire > plan, "派发掉那一拍后要落到下一拍：{:?}", t.next_fire);
+    assert!(
+        trigger_at(&t) > fire_now,
+        "派发后不能再算到期（否则提前量窗口里会反复派发）"
+    );
+}
+
+#[test]
+fn a_beat_dispatched_on_time_also_advances_to_the_next_beat() {
+    // 没有提前量时 realign(now) 本来也对；这里钉住新方法在准点那条路同样成立
+    let mut t = task("0 10,12,16,20 * * *");
+    let plan = t.next_fire;
+    t.lead_ms = 0;
+    t.skip_fired_beat(plan);
+    assert!(t.next_fire > plan, "准点派发后也要落到下一拍");
+}
+

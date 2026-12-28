@@ -191,6 +191,29 @@ fn trigger_at(t: &Task) -> DateTime<Local> {
     t.next_fire - ChronoDuration::milliseconds(t.lead_ms.min(LEAD_MAX_MS) as i64)
 }
 
+/// 一条任务一个进程那一路交给插件的 `evt`。
+///
+/// `early` 必须是**派发时**算的 `now < next_fire`：插件据此把 `scheduledAt`
+/// 合成成「现在 + lead_ms」，提前量那一拍才落回真正的计划时刻。写死 false 时，
+/// 09:58 醒来也会被记成 09:58，按整点匹配的计划全部不命中。
+fn child_event(
+    plugin: &str,
+    task: &str,
+    manual: bool,
+    params: Option<&Json>,
+    early: bool,
+    lead_ms: u64,
+) -> Json {
+    serde_json::json!({
+        "task": task,
+        "plugin": plugin,
+        "manual": manual,
+        "params": params.cloned().unwrap_or(Json::Null),
+        "early": early,
+        "lead_ms": lead_ms,
+    })
+}
+
 #[derive(Debug)]
 struct Task {
     plugin: String,
@@ -550,6 +573,25 @@ impl Task {
             .unwrap_or_else(|| now + ChronoDuration::days(FALLBACK_DAYS));
         self.base_fire = base;
         self.next_fire = base;
+    }
+
+    /// 刚派发掉的是 `next_fire` 那一拍：把计划线推到**下一拍**。
+    ///
+    /// ⚠ 这里不能 `realign(now)`：带提前量（`lead_ms > 0`）时 now 早于 next_fire，
+    ///   `next_base(now)` 还是同一拍 ⇒ `trigger_at = next_fire - lead` 仍 <= now
+    ///   ⇒ 这一拍仍算「到期」，子进程一退就再派一次（提前量窗口里反复派发）。
+    ///   用户 2026-12-28 的日志：09:59:56–10:00:02 六秒内跑了 4 次「兑换」。
+    fn skip_fired_beat(&mut self, now: DateTime<Local>) {
+        let Some(schedule) = self.schedule.clone() else {
+            return;
+        };
+        let prev = self.next_fire;
+        let base = schedule
+            .next_base(prev)
+            .unwrap_or_else(|| now + ChronoDuration::days(FALLBACK_DAYS));
+        let (actual, _) = apply_jitter(&schedule, base, Some(prev));
+        self.base_fire = base;
+        self.next_fire = actual;
     }
 }
 
@@ -3614,7 +3656,9 @@ impl Inner {
                 continue;
             }
             self.tasks[i].last_beat_fired = Some(self.tasks[i].next_fire.timestamp_millis());
-            self.tasks[i].realign(now);
+            // 派发掉的是 next_fire 那一拍 → 推到下一拍（不能 realign(now)：带提前量时
+            // now < next_fire，realign 会算回同一拍，子进程一退就再派一次）。
+            self.tasks[i].skip_fired_beat(now);
             self.persist_task(i);
         }
         // 兜底：**在正常派发之后**再查「刚才那一拍是不是真的没跑」。
@@ -3863,7 +3907,9 @@ impl Inner {
             t.budget_ms,
             t.lead_ms,
         );
-        self.spawn_child_run(plugin, task, handler, budget, manual, params, lead)
+        // 提前量那一拍派发（now < 计划时刻）⇒ 事件里 early=true。
+        let early = Local::now() < t.next_fire;
+        self.spawn_child_run(plugin, task, handler, budget, manual, params, lead, early)
             .await
     }
 
@@ -3889,6 +3935,7 @@ impl Inner {
         manual: bool,
         params: Option<Json>,
         lead_ms: u64,
+        early: bool,
     ) -> Result<Option<i64>, String> {
         // 单测里**不起真进程**：`current_exe()` 那时是测试二进制，起出来只会是一堆噪音。
         // 真进程由 scripts/check-child-run.sh 端到端覆盖（那里有真二进制）。
@@ -3896,14 +3943,7 @@ impl Inner {
             return Ok(None);
         }
         let started = Local::now().timestamp_millis();
-        let evt = serde_json::json!({
-            "task": task,
-            "plugin": plugin,
-            "manual": manual,
-            "params": params.unwrap_or(Json::Null),
-            "early": false,
-            "lead_ms": lead_ms,
-        });
+        let evt = child_event(&plugin, &task, manual, params.as_ref(), early, lead_ms);
         // 运行时先定下来：运行记录要写上它（事后查「这次跑在哪」靠这一列）。
         let cfg_text = self.config.snapshot();
         let cfg_json: Json = serde_json::from_str(&cfg_text).unwrap_or(Json::Null);
