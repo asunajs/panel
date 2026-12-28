@@ -3554,7 +3554,17 @@ impl Inner {
             }
             let Some(sc) = t.schedule.as_ref() else { continue };
             let Some(nat) = sc.next_base(now) else { continue };
-            let ahead = t.next_fire.timestamp_millis() - nat.timestamp_millis();
+            // 带提前量时 `nat` 那一拍可能**已经派发过了**：`fire_due` 在「计划时刻 − lead」
+            // 就把它跑掉，`next_fire` 顺势落到再下一拍（2026-12-28 实测：`46 23 * * *` +
+            // lead 60s，23:45 派发后 next_fire 就是次日 23:46）。这时「应该在哪一拍」要
+            // 往后挪一格，否则每跑一次带提前量的任务就留一条假的「中间那一拍没跑」。
+            let mut want = nat;
+            if t.last_beat_fired.is_some_and(|f| f >= nat.timestamp_millis() - 300_000) {
+                if let Some(nb) = sc.next_base(nat) {
+                    want = nb;
+                }
+            }
+            let ahead = t.next_fire.timestamp_millis() - want.timestamp_millis();
             if ahead <= 3_600_000 {
                 continue;
             }
@@ -3564,7 +3574,7 @@ impl Inner {
             }
             self.beat_audit.insert(key, now_ms);
             let (p, n) = (t.plugin.clone(), t.name.clone());
-            let (stored, nat) = (t.next_fire.format("%m-%d %H:%M").to_string(), nat.format("%m-%d %H:%M").to_string());
+            let (stored, nat) = (t.next_fire.format("%m-%d %H:%M").to_string(), want.format("%m-%d %H:%M").to_string());
             self.log.emit(
                 &p,
                 None,
